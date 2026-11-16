@@ -568,6 +568,11 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         formField.addValue("all");
 
         pepServiceManager.process(pepService, subscriptionPacket);
+
+        // This subscription was created implicitly, as a result of a presence subscription, rather than through an
+        // explicit PubSub 'subscribe' request. Record this, so that notifications sent to this subscriber remain
+        // subject to XEP-0163 '+notify' CAPS filtering.
+        pepService.markPresenceBasedSubscriber(subscriber);
     }
 
     /**
@@ -588,6 +593,10 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         rootNode.getSubscriptionsByJID(unsubscriber).forEach(
             rootNode::cancelSubscription
         );
+
+        // As the presence subscription that caused this (implicit) subscription no longer exists, remove the
+        // record that marked it as presence-based.
+        pepService.unmarkPresenceBasedSubscriber(unsubscriber);
     }
 
     /**

@@ -104,6 +104,17 @@ public class PEPService implements PubSubService, Cacheable {
     private final Map<JID, Map<JID, String>> barePresences = new ConcurrentHashMap<>();
 
     /**
+     * Bare JIDs of entities whose subscription to this service's root collection node was created implicitly, as a
+     * result of a presence subscription (roster relationship) with the owner of this service, rather than through an
+     * explicit PubSub 'subscribe' request. As these subscriptions are ephemeral (they're tied to the lifecycle of the
+     * presence subscription, rather than being a deliberate, persistent request for notifications) notifications sent
+     * to them are subject to the 'interested resources' (XEP-0115 CAPS '+notify') filtering defined in XEP-0163.
+     * Entities that are not in this set are assumed to have an explicit subscription, for which such filtering does
+     * not apply.
+     */
+    private final Set<JID> presenceBasedSubscribers = ConcurrentHashMap.newKeySet();
+
+    /**
      * Manager that keeps the list of ad-hoc commands and processing command
      * requests.
      */
@@ -308,6 +319,38 @@ public class PEPService implements PubSubService, Cacheable {
         PubSubEngine.presenceSubscriptionRequired(this, node, user);
     }
 
+    /**
+     * Records that the subscription of the provided (bare) JID to this service's root collection node was (or is
+     * about to be) created implicitly, as a result of a presence subscription with the owner of this service.
+     * Notifications sent to such a JID are subject to XEP-0163 '+notify' CAPS filtering.
+     *
+     * @param subscriber the (bare) JID of the subscriber.
+     */
+    public void markPresenceBasedSubscriber(JID subscriber) {
+        presenceBasedSubscribers.add(subscriber.asBareJID());
+    }
+
+    /**
+     * Removes the record (if any) that marks the subscription of the provided (bare) JID as being presence-based.
+     *
+     * @param subscriber the (bare) JID of the subscriber.
+     */
+    public void unmarkPresenceBasedSubscriber(JID subscriber) {
+        presenceBasedSubscribers.remove(subscriber.asBareJID());
+    }
+
+    /**
+     * Checks if the subscription of the provided (bare) JID to this service's root collection node was created
+     * implicitly, as a result of a presence subscription with the owner of this service (rather than through an
+     * explicit PubSub 'subscribe' request).
+     *
+     * @param subscriber the JID (bare or full) of the subscriber.
+     * @return true when the subscription is presence-based (and thus subject to '+notify' CAPS filtering).
+     */
+    public boolean isPresenceBasedSubscriber(JID subscriber) {
+        return presenceBasedSubscribers.contains(subscriber.asBareJID());
+    }
+
     @Override
     public void send(Packet packet) {
         router.route(packet);
@@ -400,14 +443,19 @@ public class PEPService implements PubSubService, Cacheable {
                     itemID = itemElement.attributeValue("id");
                 }
 
-                // Check if the recipientFullJID is interested in notifications for this node.
+                // Check if the recipientFullJID is interested in notifications for this node, but only for
+                // subscriptions that were created implicitly (as a result of a presence subscription), as those
+                // are the only ones that XEP-0163 '+notify' CAPS filtering applies to. Explicit subscriptions
+                // (created through an actual PubSub 'subscribe' request) are not filtered this way.
                 // If the recipient has not yet requested any notification filtering, continue and send
                 // the notification.
-                EntityCapabilities entityCaps = entityCapsManager.getEntityCapabilities(deliveryAddress);
-                if (entityCaps != null) {
-                    if (!entityCaps.containsFeature(nodeID + "+notify")) {
-                        Log.trace( "Recipient '{}': Not sending notification to address '{}' that does not have CAPS {}+notify", recipientJID, deliveryAddress, nodeID );
-                        continue;
+                if (isPresenceBasedSubscriber(recipientJID)) {
+                    EntityCapabilities entityCaps = entityCapsManager.getEntityCapabilities(deliveryAddress);
+                    if (entityCaps != null) {
+                        if (!entityCaps.containsFeature(nodeID + "+notify")) {
+                            Log.trace( "Recipient '{}': Not sending notification to address '{}' that does not have CAPS {}+notify", recipientJID, deliveryAddress, nodeID );
+                            continue;
+                        }
                     }
                 }
 

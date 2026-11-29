@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -176,6 +176,13 @@ public class IQAdminHandler {
                     // In a members-only room members can get the list of members
                     if (room.isMembersOnly()
                             && Affiliation.member != senderAffiliation
+                            && Affiliation.admin != senderAffiliation
+                            && Affiliation.owner != senderAffiliation) {
+                        throw new ForbiddenException();
+                    }
+                    // In a semi-anonymous room the list (which exposes the real JID of each member) can only be
+                    // retrieved by admins and owners
+                    if (!room.canAnyoneDiscoverJID()
                             && Affiliation.admin != senderAffiliation
                             && Affiliation.owner != senderAffiliation) {
                         throw new ForbiddenException();

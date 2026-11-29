@@ -1,6 +1,6 @@
 <%--
   -
-  - Copyright (C) 2004-2010 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2004-2010 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -317,6 +317,11 @@
                     %>
                     <div id="jive-setup-language">
                         <p>
+                            <label for="bg">
+                                <input type="radio" name="localeCode" value="bg" ${locale eq 'bg' ? 'checked' : ''} id="bg" />
+                                <b>Български</b> (bg)
+                            </label><br>
+
                             <label for="cs_CZ">
                                 <input type="radio" name="localeCode" value="cs_CZ" ${locale eq 'cs_CZ' ? 'checked' : ''} id="cs_CZ" />
                                 <b>Czech</b> (cs_CZ)
@@ -325,6 +330,11 @@
                             <label for="de">
                                 <input type="radio" name="localeCode" value="de" ${locale eq 'de' ? 'checked' : ''} id="de" />
                                 <b>Deutsch</b> (de)
+                            </label><br>
+
+                            <label for="el">
+                                <input type="radio" name="localeCode" value="el" ${locale eq 'el' ? 'checked' : ''} id="el" />
+                                <b>Ελληνικά</b> (el)
                             </label><br>
 
                             <label for="en">
@@ -337,9 +347,19 @@
                                 <b>Espa&ntilde;ol</b> (es)
                             </label><br>
 
+                            <label for="et">
+                                <input type="radio" name="localeCode" value="et" ${locale eq 'et' ? 'checked' : ''} id="et" />
+                                <b>Eesti</b> (et)
+                            </label><br>
+
                             <label for="fa_IR">
                                 <input type="radio" name="localeCode" value="fa_IR" ${locale eq 'fa_IR' ? 'checked' : ''} id="fa_IR" />
                                 (fa_IR) <b>فارسی</b>
+                            </label><br>
+
+                            <label for="fi">
+                                <input type="radio" name="localeCode" value="fi" ${locale eq 'fi' ? 'checked' : ''} id="fi" />
+                                <b>Suomi</b> (fi)
                             </label><br>
 
                             <label for="fr">
@@ -352,6 +372,11 @@
                                 (he) <b>עברית</b>
                             </label><br>
 
+                            <label for="hu">
+                                <input type="radio" name="localeCode" value="hu" ${locale eq 'hu' ? 'checked' : ''} id="hu" />
+                                <b>Magyar</b> (hu)
+                            </label><br>
+
                             <label for="it_IT">
                                 <input type="radio" name="localeCode" value="it_IT" ${locale eq 'it_IT' ? 'checked' : ''} id="it_IT" />
                                 <b>Italiano</b> (it_IT)
@@ -360,6 +385,21 @@
                             <label for="ja_JP">
                                 <input type="radio" name="localeCode" value="ja_JP" ${locale eq 'ja_JP' ? 'checked' : ''} id="ja_JP" />
                                 <b>日本語</b> (ja_JP)
+                            </label><br>
+
+                            <label for="ko">
+                                <input type="radio" name="localeCode" value="ko" ${locale eq 'ko' ? 'checked' : ''} id="ko" />
+                                <b>한국어</b> (ko)
+                            </label><br>
+
+                            <label for="lt">
+                                <input type="radio" name="localeCode" value="lt" ${locale eq 'lt' ? 'checked' : ''} id="lt" />
+                                <b>Lietuvių</b> (lt)
+                            </label><br>
+
+                            <label for="lv">
+                                <input type="radio" name="localeCode" value="lv" ${locale eq 'lv' ? 'checked' : ''} id="lv" />
+                                <b>Latviešu</b> (lv)
                             </label><br>
 
                             <label for="nl">
@@ -380,6 +420,11 @@
                             <label for="pt_BR">
                                 <input type="radio" name="localeCode" value="pt_BR" ${locale eq 'pt_BR' ? 'checked' : ''} id="pt_BR" />
                                 <b>Portugu&ecirc;s Brasileiro</b> (pt_BR)
+                            </label><br>
+
+                            <label for="ro">
+                                <input type="radio" name="localeCode" value="ro" ${locale eq 'ro' ? 'checked' : ''} id="ro" />
+                                <b>Română</b> (ro)
                             </label><br>
 
                             <label for="ru_RU">
@@ -411,6 +456,11 @@
                                 <input type="radio" name="localeCode" value="zh_CN" ${locale eq 'zh_CN' ? 'checked' : ''} id="zh_CN" />
                                 <img src="../images/setup_language_zh_CN.gif" align="top" />
                                 <b>Simplified Chinese</b> (zh_CN)
+                            </label><br>
+
+                            <label for="zh_TW">
+                                <input type="radio" name="localeCode" value="zh_TW" ${locale eq 'zh_TW' ? 'checked' : ''} id="zh_TW" />
+                                <b>繁體中文</b> (zh_TW)
                             </label><br>
                         </p>
                     </div>

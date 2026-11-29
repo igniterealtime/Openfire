@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -1705,8 +1705,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
                 // Determine what stanza flavor to send to this occupant.
                 final Presence toSend;
-                if (occupant.getPresence().getFrom().equals(presence.getTo())) {
-                    // This occupant is the subject of the stanza. Send the 'self-presence' stanza.
+                if (occupant.getOccupantJID().equals(presence.getFrom())) {
+                    // This occupant is the subject of the stanza. Send the 'self-presence' stanza. Note that the subject
+                    // is identified by the 'from' address (which is set by the room) and not by the 'to' address (which
+                    // is whatever the client that sent the original stanza chose to address).
                     Log.trace( "Sending self-presence of '{}' to {}", presence.getFrom(), occupant.getUserAddress() );
                     toSend = selfPresence;
                 } else if ( !canAnyoneDiscoverJID && Role.moderator != occupant.getRole() ) {

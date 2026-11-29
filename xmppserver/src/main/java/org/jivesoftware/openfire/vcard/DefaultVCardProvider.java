@@ -57,37 +57,21 @@ public class DefaultVCardProvider implements VCardProvider {
 
     @Override
     public Element loadVCard(String username) {
-        final JID mutex;
-        if (username.contains("@")) {
-            // OF-2320: VCards are used for MUC rooms, to store their avatar. For this usecase, the 'username' is actually a (bare) JID value representing the room.
-            mutex = new JID(username);
-        } else {
-            mutex = XMPPServer.getInstance().createJID(username, null);
-        }
-        synchronized (userBaseMutex.intern(mutex)) {
+        synchronized (userBaseMutex.intern(getMutex(username))) {
             Connection con = null;
-            PreparedStatement pstmt = null;
-            ResultSet rs = null;
-            Element vCardElement = null;
+            VCardLoadResult result = null;
             try {
                 con = DbConnectionManager.getConnection();
-                pstmt = con.prepareStatement(LOAD_PROPERTIES);
-                pstmt.setString(1, username);
-                rs = pstmt.executeQuery();
-                while (rs.next()) {
-                    vCardElement = SAXReaderUtil.readRootElement(rs.getString(1));
-                }
+                result = readVCard(username, con);
             }
-            catch (Exception e) {
+            catch (SQLException e) {
                 Log.error("Error loading vCard of username: " + username, e);
-                if (e instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
             }
             finally {
-                DbConnectionManager.closeConnection(rs, pstmt, con);
+                DbConnectionManager.closeConnection(con);
             }
 
+            final Element vCardElement = result != null && result.status == VCardLoadStatus.LOADED ? result.element : null;
             if ( JiveGlobals.getBooleanProperty( PhotoResizer.PROPERTY_RESIZE_ON_LOAD, PhotoResizer.PROPERTY_RESIZE_ON_LOAD_DEFAULT ) )
             {
                 PhotoResizer.resizeAvatar( vCardElement );
@@ -99,36 +83,86 @@ public class DefaultVCardProvider implements VCardProvider {
 
     @Override
     public Element createVCard(String username, Element vCardElement) throws AlreadyExistsException {
-        if (loadVCard(username) != null) {
-            // The user already has a vCard
-            throw new AlreadyExistsException("Username " + username + " already has a vCard");
-        }
+        synchronized (userBaseMutex.intern(getMutex(username))) {
+            Connection con = null;
+            boolean abortTransaction = true;
+            try {
+                con = DbConnectionManager.getTransactionConnection();
+                final VCardLoadResult existing = readVCard(username, con);
+                if (existing.status == VCardLoadStatus.LOADED) {
+                    // The user already has a vCard
+                    throw new AlreadyExistsException("Username " + username + " already has a vCard");
+                }
 
-        // A stored vCard that cannot be loaded (for example, because it cannot be parsed) is not detected by the check
-        // above, but would cause the insert below to fail. Remove it, so that it cannot block the new vCard.
-        deleteVCard(username);
+                if ( JiveGlobals.getBooleanProperty( PhotoResizer.PROPERTY_RESIZE_ON_CREATE, PhotoResizer.PROPERTY_RESIZE_ON_CREATE_DEFAULT ) )
+                {
+                    PhotoResizer.resizeAvatar( vCardElement );
+                }
 
-        if ( JiveGlobals.getBooleanProperty( PhotoResizer.PROPERTY_RESIZE_ON_CREATE, PhotoResizer.PROPERTY_RESIZE_ON_CREATE_DEFAULT ) )
-        {
-            PhotoResizer.resizeAvatar( vCardElement );
-        }
-
-        Connection con = null;
-        PreparedStatement pstmt = null;
-        try {
-            con = DbConnectionManager.getConnection();
-            pstmt = con.prepareStatement(INSERT_PROPERTY);
-            pstmt.setString(1, username);
-            pstmt.setString(2, vCardElement.asXML());
-            pstmt.executeUpdate();
-        }
-        catch (SQLException e) {
-            Log.error("Error creating vCard for username: " + username, e);
-        }
-        finally {
-            DbConnectionManager.closeConnection(pstmt, con);
+                try (PreparedStatement pstmt = con.prepareStatement(DELETE_PROPERTIES)) {
+                    pstmt.setString(1, username);
+                    pstmt.executeUpdate();
+                }
+                try (PreparedStatement pstmt = con.prepareStatement(INSERT_PROPERTY)) {
+                    pstmt.setString(1, username);
+                    pstmt.setString(2, vCardElement.asXML());
+                    pstmt.executeUpdate();
+                }
+                abortTransaction = false;
+            }
+            catch (SQLException e) {
+                Log.error("Error creating vCard for username: " + username, e);
+            }
+            finally {
+                DbConnectionManager.closeTransactionConnection(con, abortTransaction);
+            }
         }
         return vCardElement;
+    }
+
+    private JID getMutex(String username) {
+        if (username.contains("@")) {
+            // OF-2320: VCards are used for MUC rooms, to store their avatar. For this usecase, the 'username' is actually a (bare) JID value representing the room.
+            return new JID(username);
+        }
+        return XMPPServer.getInstance().createJID(username, null);
+    }
+
+    private VCardLoadResult readVCard(String username, Connection con) throws SQLException {
+        try (PreparedStatement pstmt = con.prepareStatement(LOAD_PROPERTIES)) {
+            pstmt.setString(1, username);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (!rs.next()) {
+                    return new VCardLoadResult(VCardLoadStatus.ABSENT, null);
+                }
+                final String vCard = rs.getString(1);
+                try {
+                    final Element element = SAXReaderUtil.readRootElement(vCard);
+                    return element == null
+                        ? new VCardLoadResult(VCardLoadStatus.UNPARSABLE, null)
+                        : new VCardLoadResult(VCardLoadStatus.LOADED, element);
+                } catch (Exception e) {
+                    Log.error("Error loading vCard of username: " + username, e);
+                    return new VCardLoadResult(VCardLoadStatus.UNPARSABLE, null);
+                }
+            }
+        }
+    }
+
+    private enum VCardLoadStatus {
+        LOADED,
+        ABSENT,
+        UNPARSABLE
+    }
+
+    private static class VCardLoadResult {
+        private final VCardLoadStatus status;
+        private final Element element;
+
+        private VCardLoadResult(VCardLoadStatus status, Element element) {
+            this.status = status;
+            this.element = element;
+        }
     }
 
     @Override

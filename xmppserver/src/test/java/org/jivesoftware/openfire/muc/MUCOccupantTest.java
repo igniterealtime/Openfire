@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -107,5 +107,58 @@ public class MUCOccupantTest
 
         // TODO Worry why the cached sizes differ (it's caused by the presence and extendedInformation element sizes).
         // assertEquals(input.getCachedSize(), ((MUCOccupant) result).getCachedSize());
+    }
+
+    /**
+     * Verifies that the stored presence of an occupant is addressed to the occupant itself, and does not retain the
+     * 'to' address that was chosen by the client that sent the presence update.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3454">OF-3454</a>
+     */
+    @Test
+    public void testSetPresenceReplacesClientChosenTo() throws Exception
+    {
+        // Setup test fixture.
+        final JID userAddress = new JID("unittest@example.org/desktop");
+        final Presence join = new Presence();
+        join.setFrom(userAddress);
+        join.setTo(new JID("testroom", "conference.example.org", "alice"));
+        final MUCOccupant occupant = new MUCOccupant(mockRoom, "alice", Role.participant, Affiliation.none, userAddress, join);
+
+        final Presence update = new Presence();
+        update.setFrom(userAddress);
+        update.setTo(new JID("testroom", "conference.example.org", "bob")); // Addresses a different occupant.
+
+        // Execute system under test.
+        occupant.setPresence(update);
+
+        // Verify result.
+        final Presence result = occupant.getPresence();
+        assertEquals(occupant.getOccupantJID(), result.getFrom(), "The stored presence of an occupant should be from the occupant's own room address.");
+        assertEquals(occupant.getOccupantJID(), result.getTo(), "The stored presence of an occupant should be addressed to the occupant's own room address, not to the address chosen by the client.");
+    }
+
+    /**
+     * Verifies that after a nickname change, the stored presence of an occupant is both from and addressed to the new
+     * room address of the occupant.
+     */
+    @Test
+    public void testChangeNicknameUpdatesPresenceAddresses() throws Exception
+    {
+        // Setup test fixture.
+        final JID userAddress = new JID("unittest@example.org/desktop");
+        final Presence join = new Presence();
+        join.setFrom(userAddress);
+        join.setTo(new JID("testroom", "conference.example.org", "alice"));
+        final MUCOccupant occupant = new MUCOccupant(mockRoom, "alice", Role.participant, Affiliation.none, userAddress, join);
+
+        // Execute system under test.
+        occupant.changeNickname("alicia");
+
+        // Verify result.
+        final JID expected = new JID("testroom", "conference.example.org", "alicia");
+        final Presence result = occupant.getPresence();
+        assertEquals(expected, result.getFrom(), "After a nickname change, the stored presence should be from the new room address of the occupant.");
+        assertEquals(expected, result.getTo(), "After a nickname change, the stored presence should be addressed to the new room address of the occupant.");
     }
 }

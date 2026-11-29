@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -214,6 +214,10 @@ public class MUCOccupant implements Cacheable, Externalizable {
     /**
      * Set the current presence status of a user in a chatroom.
      *
+     * The 'from' and 'to' addresses of the stored presence are both set to the room address of the occupant, replacing
+     * whatever addresses the provided stanza had. The 'to' address of a stanza sent by a client is chosen by that
+     * client, and must not be used to determine who the presence is about.
+     *
      * @param newPresence The presence of the user in the room.
      */
     public synchronized void setPresence(Presence newPresence) {
@@ -224,8 +228,12 @@ public class MUCOccupant implements Cacheable, Externalizable {
             .forEach(presenceEl::remove);
 
         synchronized (this) {
+            if (newPresence.getTo() != null && !newPresence.getTo().equals(getOccupantJID())) {
+                Log.trace("Replacing 'to' address '{}' of the presence of occupant '{}' (user '{}') with the occupant's own address.", newPresence.getTo(), getOccupantJID(), userJid);
+            }
             this.presence = newPresence;
             this.presence.setFrom(getOccupantJID());
+            this.presence.setTo(getOccupantJID()); // Do not retain a client-chosen address (OF-3454).
             updatePresence();
         }
     }
@@ -394,9 +402,10 @@ public class MUCOccupant implements Cacheable, Externalizable {
 
     private void setRoleAddress(JID jid) {
         occupantJID = jid;
-        // Set the new sender of the user presence in the room
+        // Set the new sender (and addressee) of the user presence in the room
         synchronized (this) {
             presence.setFrom(jid);
+            presence.setTo(jid);
             cacheSize = -1;
         }
     }

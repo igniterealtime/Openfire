@@ -104,6 +104,10 @@ public class DefaultVCardProvider implements VCardProvider {
             throw new AlreadyExistsException("Username " + username + " already has a vCard");
         }
 
+        // A stored vCard that cannot be loaded (for example, because it cannot be parsed) is not detected by the check
+        // above, but would cause the insert below to fail. Remove it, so that it cannot block the new vCard.
+        deleteVCard(username);
+
         if ( JiveGlobals.getBooleanProperty( PhotoResizer.PROPERTY_RESIZE_ON_CREATE, PhotoResizer.PROPERTY_RESIZE_ON_CREATE_DEFAULT ) )
         {
             PhotoResizer.resizeAvatar( vCardElement );

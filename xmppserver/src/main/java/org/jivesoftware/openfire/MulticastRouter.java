@@ -33,6 +33,8 @@ import com.google.common.collect.Interners;
 import org.dom4j.Element;
 import org.jivesoftware.openfire.container.BasicModule;
 import org.jivesoftware.openfire.disco.ServerFeaturesProvider;
+import org.jivesoftware.openfire.session.ConnectionSettings;
+import org.jivesoftware.util.JiveGlobals;
 import org.jivesoftware.util.cache.Cache;
 import org.jivesoftware.util.cache.CacheFactory;
 import org.slf4j.Logger;
@@ -117,6 +119,14 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
         Packet localBroadcast = packet.createCopy();
         Element addresses = getAddresses(localBroadcast);
         String localDomain = "@" + server.getServerInfo().getXMPPDomain();
+        // Anonymous local users are (by default) not allowed to send data to other domains. The routing table enforces
+        // this when a packet is routed, by looking up the session of its sender. Packets for remote domains are
+        // normally routed only after that domain answered service discovery, by which time the sender's session may
+        // have ended (after which the sender is no longer recognized as being anonymous). Packets of anonymous senders
+        // are therefore not parked, but routed immediately, while the routing table can still apply its rule.
+        boolean routeImmediately = packet.getFrom() != null
+            && !JiveGlobals.getBooleanProperty(ConnectionSettings.Server.ALLOW_ANONYMOUS_OUTBOUND_DATA, false)
+            && server.getSessionManager().isAnonymousClientSession(packet.getFrom());
         // Build the <addresses> element to be included for local users and identify
         // remote domains that should receive the packet too
         for (Iterator<Element> it=addresses.elementIterator("address");it.hasNext();) {
@@ -130,6 +140,9 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
             if (jid.contains(localDomain) && address.attributeValue("delivered") == null) {
                 targets.add(jid);
             }
+            else if (!jid.contains(localDomain) && routeImmediately && server.isRemote(new JID(jid))) {
+                targets.add(jid);
+            }
             else if (!jid.contains(localDomain)) {
                 remoteServers.add(new JID(jid).getDomain());
             }
@@ -140,7 +153,7 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
                 it.remove();
             }
         }
-        // Send the packet to local target users
+        // Send the packet to local target users (and, for anonymous senders, to remote addresses)
         for (String jid : targets) {
             localBroadcast.setTo(jid);
             packetRouter.route(localBroadcast);

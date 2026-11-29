@@ -108,6 +108,49 @@ public class AdHocCommandManagerTest
     }
 
     /**
+     * Verifies that a command session that was refused because its owner lost permission is released, so that it no
+     * longer counts towards the owner's limit of simultaneous sessions, even when permission is restored afterwards.
+     */
+    @Test
+    public void testSessionReleasedAfterPermissionRevoked() {
+        // Setup test fixture.
+        final String sessionId = start();
+        command.permitted = false;
+        manager.process(createContinueRequest(OWNER, sessionId, "complete"));
+        command.permitted = true;
+
+        // Execute system under test.
+        final IQ result = manager.process(createContinueRequest(OWNER, sessionId, "complete"));
+
+        // Verify result.
+        assertEquals(IQ.Type.error, result.getType(), "A command session that was refused after its owner lost permission should not be usable any more.");
+        assertEquals(PacketError.Condition.bad_request, result.getError().getCondition(), "A released command session should be reported as unknown ('bad-request').");
+        assertFalse(command.executed, "The command should not have been executed using a released session.");
+    }
+
+    /**
+     * Verifies that a command session is released when its owner tries to use it after the command was removed, so
+     * that it does not stay behind when the command is added again later.
+     */
+    @Test
+    public void testSessionReleasedAfterCommandRemoved() {
+        // Setup test fixture.
+        final String sessionId = start();
+        manager.removeCommand(command);
+        final IQ refused = manager.process(createContinueRequest(OWNER, sessionId, "complete"));
+        manager.addCommand(command);
+
+        // Execute system under test.
+        final IQ result = manager.process(createContinueRequest(OWNER, sessionId, "complete"));
+
+        // Verify result.
+        assertEquals(PacketError.Condition.forbidden, refused.getError().getCondition(), "Continuing a command session after its command was removed should be refused with 'forbidden'.");
+        assertEquals(IQ.Type.error, result.getType(), "A command session that was refused after its command was removed should not be usable any more.");
+        assertEquals(PacketError.Condition.bad_request, result.getError().getCondition(), "A released command session should be reported as unknown ('bad-request').");
+        assertFalse(command.executed, "The command should not have been executed using a released session.");
+    }
+
+    /**
      * Verifies that a command session cannot be completed by an entity other than the one that started it, even when
      * that entity has permission to execute the command, and that the owner can still complete it afterwards.
      */

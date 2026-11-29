@@ -116,12 +116,13 @@ public class Bind2Request {
         Element bound = successElement.addElement(new QName("bound", new Namespace("", NAMESPACE)));
         final Set<String> succeeded = new LinkedHashSet<>();
         final Set<String> processed = new HashSet<>();
+        int ignored = 0;
 
         for (Element element : featureRequests) {
             String namespace = element.getNamespaceURI();
             if (!processed.add(namespace)) {
                 // The peer must not control how often a handler is invoked (and how much it adds to the response and logs).
-                Log.debug("Ignoring repeated inline feature request for namespace: {} for session: {}", namespace, clientSession);
+                ignored++;
                 continue;
             }
             Bind2InlineHandler handler = elementHandlers.get(namespace);
@@ -143,6 +144,10 @@ public class Bind2Request {
                 Log.debug("No handler registered/enabled for namespace: {} for session: {}", namespace, clientSession);
                 // We don't fail here because there's no obvious way we could fail.
             }
+        }
+
+        if (ignored > 0) {
+            Log.debug("Ignored {} repeated inline feature request(s) for session: {}", ignored, clientSession);
         }
 
         negotiatedFeatureNamespaces = Collections.unmodifiableSet(succeeded);

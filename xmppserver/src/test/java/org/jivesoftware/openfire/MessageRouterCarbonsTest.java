@@ -28,7 +28,9 @@ import org.mockito.ArgumentCaptor;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
+import org.xmpp.packet.Presence;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -52,6 +54,7 @@ public class MessageRouterCarbonsTest
 
     private MessageRouter messageRouter;
     private RoutingTable routingTable;
+    private OfflineMessageStrategy offlineMessageStrategy;
     private LocalClientSession senderLaptop;
 
     /**
@@ -65,7 +68,8 @@ public class MessageRouterCarbonsTest
 
     /**
      * Creates a message router for a sender that has two carbons-enabled sessions. The routing table that it uses
-     * removes the private element of a message that it routes, as delivery to a local recipient does.
+     * removes the private element of a message that it routes, as delivery to a local recipient does. The recipient
+     * has no other sessions, unless a test adds them.
      */
     @BeforeEach
     public void setUp() {
@@ -86,7 +90,10 @@ public class MessageRouterCarbonsTest
             return null;
         }).when(routingTable).routePacket(eq(RECIPIENT), any(Packet.class));
 
+        offlineMessageStrategy = mock(OfflineMessageStrategy.class);
+
         final XMPPServer xmppServer = Fixtures.mockXMPPServer();
+        doReturn(offlineMessageStrategy).when(xmppServer).getOfflineMessageStrategy();
         doReturn(sessionManager).when(xmppServer).getSessionManager();
         doReturn(routingTable).when(xmppServer).getRoutingTable();
         XMPPServer.setInstance(xmppServer);
@@ -136,6 +143,34 @@ public class MessageRouterCarbonsTest
         final ArgumentCaptor<Packet> captor = ArgumentCaptor.forClass(Packet.class);
         verify(senderLaptop, description("A message should be carbon-copied to the other carbons-enabled sessions of the sender.")).process(captor.capture());
         assertNotNull(captor.getValue().getElement().element(QName.get("sent", CARBONS_NAMESPACE)), "The copy that the other session of the sender receives should be a 'sent' carbon.");
+    }
+
+    /**
+     * Verifies that a private message that could not be delivered to a full JID, and that is retried to the bare JID,
+     * keeps its private element for that retry.
+     */
+    @Test
+    public void testPrivateElementKeptWhenRetriedToBareJID() {
+        // Setup test fixture.
+        final Message message = createMessage(true);
+        final JID otherResource = new JID(RECIPIENT.getNode(), RECIPIENT.getDomain(), "laptop");
+        final LocalClientSession otherSession = mockSession(otherResource);
+        doReturn(new Presence()).when(otherSession).getPresence();
+        doReturn(List.of(otherResource)).when(routingTable).getRoutes(eq(RECIPIENT.asBareJID()), any(JID.class));
+        doReturn(otherSession).when(routingTable).getClientRoute(otherResource);
+        final List<String> retried = new ArrayList<>(); // Records the message as it is when it is retried.
+        doAnswer(invocation -> {
+            retried.add(invocation.getArgument(1, Packet.class).toXML());
+            return null;
+        }).when(routingTable).routePacket(eq(RECIPIENT.asBareJID()), any(Packet.class));
+
+        // Execute system under test.
+        messageRouter.routingFailed(RECIPIENT, message);
+
+        // Verify result.
+        verify(offlineMessageStrategy, never().description("A message that is retried should not be stored offline.")).storeOffline(any(Message.class));
+        assertEquals(1, retried.size(), "A chat message that could not be delivered to a full JID should be retried to the bare JID exactly once.");
+        assertTrue(retried.get(0).contains(CARBONS_NAMESPACE), "The private element should be kept when delivery is retried, so that the retry honours it.");
     }
 
     /**

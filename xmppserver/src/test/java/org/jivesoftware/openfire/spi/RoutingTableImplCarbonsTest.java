@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.spi;
 
 import org.jivesoftware.Fixtures;
+import org.jivesoftware.openfire.MessageRouter;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.cluster.NodeID;
@@ -26,7 +27,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
@@ -55,6 +55,7 @@ public class RoutingTableImplCarbonsTest
     private static final JID RECIPIENT_LAPTOP = new JID("john", Fixtures.XMPP_DOMAIN, "laptop");
 
     private RoutingTableImpl routingTable;
+    private MessageRouter messageRouter;
     private LocalClientSession desktop;
     private LocalClientSession laptop;
 
@@ -79,6 +80,8 @@ public class RoutingTableImplCarbonsTest
 
         final XMPPServer xmppServer = Fixtures.mockXMPPServer();
         doReturn(NodeID.getInstance(UUID.randomUUID().toString().getBytes())).when(xmppServer).getNodeID();
+        messageRouter = mock(MessageRouter.class);
+        doReturn(messageRouter).when(xmppServer).getMessageRouter();
         XMPPServer.setInstance(xmppServer);
 
         routingTable = new RoutingTableImpl();
@@ -148,6 +151,29 @@ public class RoutingTableImplCarbonsTest
         // Verify result.
         assertEquals(1, delivered.size(), "The addressed session should receive the message exactly once.");
         assertFalse(delivered.get(0).contains(CARBONS_NAMESPACE), "The private element should be removed before the message is delivered.");
+    }
+
+    /**
+     * Verifies that a private message that could not be delivered to the full JID of a local user is handed to the
+     * failure handling (which may retry delivery to the bare JID) with its private element intact.
+     */
+    @Test
+    public void testPrivateElementKeptWhenDeliveryToFullJIDFails() {
+        // Setup test fixture.
+        final Message message = createMessage(RECIPIENT_DESKTOP, true);
+        doThrow(new IllegalStateException("Session closed (test fixture)")).when(desktop).process(any(Packet.class));
+        final List<String> failed = new ArrayList<>(); // Records the message as it is when the failure handling receives it.
+        doAnswer(invocation -> {
+            failed.add(invocation.getArgument(1, Packet.class).toXML());
+            return null;
+        }).when(messageRouter).routingFailed(eq(RECIPIENT_DESKTOP), any(Packet.class));
+
+        // Execute system under test.
+        routingTable.routePacket(RECIPIENT_DESKTOP, message);
+
+        // Verify result.
+        assertEquals(1, failed.size(), "A message that could not be delivered should be handed to the failure handling exactly once.");
+        assertTrue(failed.get(0).contains(CARBONS_NAMESPACE), "The private element should still be present when delivery failed, so that a retry honours it.");
     }
 
     /**

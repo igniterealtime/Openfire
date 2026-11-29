@@ -383,7 +383,7 @@ public class RoutingTableImpl extends BasicModule implements RoutingTable, Clust
 
                     // The receiving server SHOULD remove the <private/> element before delivering to the recipient. This is
                     // done only now, as the carbons eligibility (evaluated above) depends on the presence of that element.
-                    removeCarbonsPrivateElement(packet);
+                    final List<Element> removedPrivateElements = removeCarbonsPrivateElement(packet);
 
                     // This is a route to a local user hosted in this node
                     try {
@@ -391,6 +391,8 @@ public class RoutingTableImpl extends BasicModule implements RoutingTable, Clust
                         routed = true;
                     } catch (Throwable e) {
                         Log.error("Unable to route packet {}", packet.toXML(), e);
+                        // Restore the <private/> element, so that it is honoured when delivery is retried (OF-3468).
+                        removedPrivateElements.forEach(packet.getElement()::add);
                     }
                 }
                 else {
@@ -462,10 +464,13 @@ public class RoutingTableImpl extends BasicModule implements RoutingTable, Clust
      * this must not be invoked before that eligibility has been evaluated.
      *
      * @param packet the packet to remove the <private/> element from.
+     * @return the elements that were removed (possibly empty).
      */
-    private static void removeCarbonsPrivateElement(Packet packet) {
+    private static List<Element> removeCarbonsPrivateElement(Packet packet) {
         final Element packetEl = packet.getElement();
-        packetEl.elements(QName.get("private", Received.NAMESPACE)).forEach(packetEl::remove);
+        final List<Element> privateElements = packetEl.elements(QName.get("private", Received.NAMESPACE));
+        privateElements.forEach(packetEl::remove);
+        return privateElements;
     }
 
     private ClientRoute getClientRouteForLocalUser(JID jid) {

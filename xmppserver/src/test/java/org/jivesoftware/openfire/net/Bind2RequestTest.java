@@ -23,6 +23,7 @@ import org.dom4j.QName;
 import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.disco.IQDiscoInfoHandler;
+import org.jivesoftware.openfire.session.LocalClientSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +33,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -58,8 +60,16 @@ public class Bind2RequestTest {
         XMPPServer.setInstance(xmppServer);
     }
 
+    private static final String NAMESPACE_A = "urn:example:unittest:bind2:a";
+    private static final String NAMESPACE_B = "urn:example:unittest:bind2:b";
+
+    private final List<Bind2InlineHandler> registeredHandlers = new ArrayList<>();
+
     @AfterEach
     public void tearDown() {
+        // The registry of inline element handlers is static: remove what a test added.
+        registeredHandlers.forEach(Bind2Request::unregisterElementHandler);
+        registeredHandlers.clear();
         Fixtures.clearExistingProperties();
     }
 
@@ -224,5 +234,89 @@ public class Bind2RequestTest {
         // Verify result.
         assertNotNull(result);
         assertFalse(result.getFeatureRequests().stream().anyMatch(e -> e.getNamespaceURI().equals("urn:xmpp:mam:2")));
+    }
+
+    /**
+     * Verifies that when a request repeats an inline feature request in the same namespace, the handler for that
+     * namespace is invoked only once.
+     */
+    @Test
+    public void testRepeatedFeatureRequestIsProcessedOnce() {
+        // Setup test fixture.
+        final CountingHandler handler = register(new CountingHandler(NAMESPACE_A));
+        final Bind2Request request = new Bind2Request(null, List.of(createElement("enable", NAMESPACE_A), createElement("enable", NAMESPACE_A), createElement("enable", NAMESPACE_A)));
+        final Element success = DocumentHelper.createElement("success");
+
+        // Execute system under test.
+        final Element bound = request.processFeatureRequests(mock(LocalClientSession.class), success);
+
+        // Verify result.
+        assertEquals(1, handler.invocations, "The handler for a namespace should be invoked only once, also when the request repeats a feature request in that namespace.");
+        assertEquals(1, bound.elements().size(), "The response should hold the outcome of only one feature request per namespace.");
+        assertEquals(Set.of(NAMESPACE_A), request.getNegotiatedFeatureNamespaces(), "The namespace of the processed feature request should be recorded as negotiated.");
+    }
+
+    /**
+     * Verifies that inline feature requests in different namespaces are each processed by their own handler.
+     */
+    @Test
+    public void testFeatureRequestsInDifferentNamespacesAreEachProcessed() {
+        // Setup test fixture.
+        final CountingHandler handlerA = register(new CountingHandler(NAMESPACE_A));
+        final CountingHandler handlerB = register(new CountingHandler(NAMESPACE_B));
+        final Bind2Request request = new Bind2Request(null, List.of(createElement("enable", NAMESPACE_A), createElement("enable", NAMESPACE_B)));
+        final Element success = DocumentHelper.createElement("success");
+
+        // Execute system under test.
+        request.processFeatureRequests(mock(LocalClientSession.class), success);
+
+        // Verify result.
+        assertEquals(1, handlerA.invocations, "The handler for the first namespace should have been invoked once.");
+        assertEquals(1, handlerB.invocations, "The handler for the second namespace should have been invoked once.");
+        assertEquals(Set.of(NAMESPACE_A, NAMESPACE_B), request.getNegotiatedFeatureNamespaces(), "The namespaces of both processed feature requests should be recorded as negotiated.");
+    }
+
+    /**
+     * Registers an inline element handler, and remembers it so that it is unregistered after the test.
+     */
+    private <H extends Bind2InlineHandler> H register(final H handler) {
+        Bind2Request.registerElementHandler(handler);
+        registeredHandlers.add(handler);
+        return handler;
+    }
+
+    /**
+     * Creates an element with the provided name in the provided namespace.
+     */
+    private static Element createElement(final String name, final String namespace) {
+        return DocumentHelper.createElement(QName.get(name, Namespace.get(namespace)));
+    }
+
+    /**
+     * An inline element handler that counts how often it is invoked, and adds an element to the response each time.
+     */
+    private static class CountingHandler implements Bind2InlineHandler
+    {
+        private final String namespace;
+        private int invocations = 0;
+
+        /**
+         * Creates a handler for the provided namespace.
+         */
+        CountingHandler(final String namespace) {
+            this.namespace = namespace;
+        }
+
+        @Override
+        public String getNamespace() {
+            return namespace;
+        }
+
+        @Override
+        public boolean handleElement(final LocalClientSession session, final Element bound, final Element element) {
+            invocations++;
+            bound.addElement(QName.get("enabled", Namespace.get(namespace)));
+            return true;
+        }
     }
 }

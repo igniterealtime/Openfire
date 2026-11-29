@@ -163,7 +163,7 @@
                             <label for="message"><fmt:message key="system.smstest.message" />:</label>
                         </td>
                         <td>
-                            <textarea id="message" name="message" cols="45" rows="5" maxlength="140" wrap="virtual"><c:out value="${message}"/></textarea>
+                            <textarea id="message" name="message" cols="45" rows="5" maxlength="140"><c:out value="${message}"/></textarea>
                         </td>
                     </tr>
 

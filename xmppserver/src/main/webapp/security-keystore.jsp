@@ -428,7 +428,7 @@
                                   <span class="jive-description">
                                   <label for="reply"><fmt:message key="ssl.certificates.truststore.ca-reply"/></label>
                                   </span>
-                                        <textarea id="reply" name="reply" rows="8" style="width:100%;font-size:8pt;" wrap="virtual"></textarea>
+                                        <textarea id="reply" name="reply" rows="8" style="width:100%;font-size:8pt;"></textarea>
                                     </td>
                                     <td style="vertical-align: bottom">
                                         <input type="submit" name="install" value="<fmt:message key="global.save"/>">

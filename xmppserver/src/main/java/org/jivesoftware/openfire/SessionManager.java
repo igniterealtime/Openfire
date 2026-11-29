@@ -505,6 +505,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
                     presence.setType(Presence.Type.unavailable);
                     presence.setFrom(session.getAddress());
                     router.route(presence);
+                } else {
+                    // The session already is unavailable to the user's subscribers, but it may have sent directed
+                    // presences after it became unavailable. Send an unavailable presence to the entities that
+                    // received those (which also stops the directed presences from being tracked indefinitely).
+                    server.getPresenceUpdateHandler().broadcastUnavailableForDirectedPresences(session.getAddress());
                 }
             } finally {
                 try {
@@ -1885,6 +1890,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
                     presence.setFrom(session.getAddress());
 
                     router.route(presence);
+                } else if (isRouteOwner(session)) {
+                    // The session already is unavailable to the user's subscribers, but it may have sent directed
+                    // presences after it became unavailable. Send an unavailable presence to the entities that
+                    // received those (which also stops the directed presences from being tracked indefinitely).
+                    server.getPresenceUpdateHandler().broadcastUnavailableForDirectedPresences(session.getAddress());
                 }
             });
 

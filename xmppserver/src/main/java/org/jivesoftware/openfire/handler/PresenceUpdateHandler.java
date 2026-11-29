@@ -487,6 +487,23 @@ public class PresenceUpdateHandler extends BasicModule implements ChannelHandler
         }
     }
 
+    /**
+     * Sends an unavailable presence to the entities to which a local user sent a directed (available) presence, and
+     * stops keeping track of those directed presences.
+     *
+     * This is to be used when a session of the user ends without an unavailable presence being routed on its behalf,
+     * as is the case for a session that sent directed presences after it became unavailable. Processing an unavailable
+     * presence that was sent by (or on behalf of) the user already takes care of this.
+     *
+     * @param sender the full JID of the session from which the directed presences were sent.
+     */
+    public void broadcastUnavailableForDirectedPresences(JID sender) {
+        Presence unavailable = new Presence();
+        unavailable.setType(Presence.Type.unavailable);
+        unavailable.setFrom(sender);
+        broadcastUnavailableForDirectedPresences(unavailable);
+    }
+
     public boolean hasDirectPresence(JID ownerJID, JID recipientJID) {
         if (recipientJID == null) {
             return false;

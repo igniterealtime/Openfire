@@ -84,14 +84,22 @@ public class StanzaIDUtil
 
         // Stanza ID generating entities, which encounter a <stanza-id/> element where the 'by' attribute matches the 'by'
         // attribute they would otherwise set, MUST delete that element even if they are not adding their own stanza ID.
+        int removed = 0;
         final Iterator<Element> existingElementIterator = parentElement.elementIterator( QName.get( "stanza-id", "urn:xmpp:sid:0" ) );
         while (existingElementIterator.hasNext()) {
             final Element element = existingElementIterator.next();
 
             if (self.toString().equals( element.attributeValue( "by" ) ) ) {
-                Log.warn( "Removing a 'stanza-id' element from an inbound stanza, as its 'by' attribute value matches the value that we would set. Offending stanza: {}", packet );
                 existingElementIterator.remove();
+                removed++;
             }
+        }
+
+        // A stanza can hold many of these elements, all of which are controlled by the sender. Log once per stanza (not
+        // once per removed element) and do not log the stanza itself, to prevent the amount of work and log output from
+        // growing with the number of removed elements.
+        if ( removed > 0 ) {
+            Log.warn( "Removed {} 'stanza-id' element(s) from an inbound stanza from '{}', as their 'by' attribute value matches the value that we would set: '{}'", removed, packet.getFrom(), self );
         }
 
         final String id = UUID.randomUUID().toString();

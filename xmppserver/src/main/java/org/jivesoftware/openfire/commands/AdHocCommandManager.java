@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,8 @@ import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.util.StringUtils;
 import org.jivesoftware.util.SystemProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.xmpp.forms.DataForm;
 import org.xmpp.forms.FormField;
 import org.xmpp.packet.IQ;
@@ -45,6 +47,8 @@ import java.util.concurrent.locks.Lock;
  * @author Gaston Dombiak
  */
 public class AdHocCommandManager {
+
+    private static final Logger Log = LoggerFactory.getLogger(AdHocCommandManager.class);
 
     /**
      * The maximum allowed simultaneous command sessions per user.
@@ -217,6 +221,21 @@ public class AdHocCommandManager {
                 // Answer a bad_request error (bad-sessionid)
                 reply.setChildElement(iqCommand.createCopy());
                 reply.setError(PacketError.Condition.bad_request);
+                return reply;
+            }
+
+            // Check that the session is being continued by the entity (full JID) that started it, and
+            // that the requester still has enough permission to execute the command, as the permission
+            // might have been revoked after the session was started. Answer forbidden error otherwise
+            final boolean isOwner = session.getOwner().equals(packet.getFrom());
+            if (command == null || !isOwner || !command.hasPermission(packet.getFrom())) {
+                Log.debug("Refusing to continue ad-hoc command session '{}' for node '{}' requested by '{}' (session owner: '{}', command exists: {}).", sessionid, commandCode, from, session.getOwner(), command != null);
+                if (isOwner) {
+                    // The command was removed or the owner lost permission: the session can never be continued or cancelled, so release it (OF-3450).
+                    removeSessionData(sessionid, from);
+                }
+                reply.setChildElement(iqCommand.createCopy());
+                reply.setError(PacketError.Condition.forbidden);
                 return reply;
             }
 

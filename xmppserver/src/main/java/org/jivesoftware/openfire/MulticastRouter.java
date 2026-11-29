@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -89,10 +89,12 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
      * Packets that include recipients that belong to remote servers are not processed by
      * the main thread since extra work is required. This variable holds the list of packets
      * pending to be sent to remote servers. Note: key=domain, value=collection of packet
-     * pending to be sent.
+     * pending to be sent, together with the sender's acceptance-time remote-delivery restriction.
      */
-    private Map<String, Collection<Packet>> remotePackets =
+    private Map<String, Collection<PendingPacket>> remotePackets =
             new HashMap<>();
+
+    private record PendingPacket(Packet packet, boolean restrictRemoteDelivery) {}
     /**
      * Keeps the list of nodes discovered in remote servers. This information is used
      * when discovering whether remote servers support multicast service or not.
@@ -119,12 +121,8 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
         Packet localBroadcast = packet.createCopy();
         Element addresses = getAddresses(localBroadcast);
         String localDomain = "@" + server.getServerInfo().getXMPPDomain();
-        // Anonymous local users are (by default) not allowed to send data to other domains. The routing table enforces
-        // this when a packet is routed, by looking up the session of its sender. Packets for remote domains are
-        // normally routed only after that domain answered service discovery, by which time the sender's session may
-        // have ended (after which the sender is no longer recognized as being anonymous). Packets of anonymous senders
-        // are therefore not parked, but routed immediately, while the routing table can still apply its rule.
-        boolean routeImmediately = packet.getFrom() != null
+        // Retain the acceptance-time restriction even if local delivery ends the sender's session.
+        boolean restrictRemoteDelivery = packet.getFrom() != null
             && !JiveGlobals.getBooleanProperty(ConnectionSettings.Server.ALLOW_ANONYMOUS_OUTBOUND_DATA, false)
             && server.getSessionManager().isAnonymousClientSession(packet.getFrom());
         // Build the <addresses> element to be included for local users and identify
@@ -137,10 +135,10 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
             }
             String jid = address.attributeValue("jid");
             // Only send to local users and if packet has not already been delivered
-            if (jid.contains(localDomain) && address.attributeValue("delivered") == null) {
-                targets.add(jid);
+            if (restrictRemoteDelivery && server.isRemote(new JID(jid))) {
+                logRestrictedRemoteDelivery(packet, jid);
             }
-            else if (!jid.contains(localDomain) && routeImmediately && server.isRemote(new JID(jid))) {
+            else if (jid.contains(localDomain) && address.attributeValue("delivered") == null) {
                 targets.add(jid);
             }
             else if (!jid.contains(localDomain)) {
@@ -153,7 +151,7 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
                 it.remove();
             }
         }
-        // Send the packet to local target users (and, for anonymous senders, to remote addresses)
+        // Send the packet to local target users.
         for (String jid : targets) {
             localBroadcast.setTo(jid);
             packetRouter.route(localBroadcast);
@@ -163,14 +161,14 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
         for (String domain : remoteServers) {
             boolean shouldDiscover = false;
             synchronized (domainMutex.intern(new JID(null, domain, null))) {
-                Collection<Packet> packets = remotePackets.get(domain);
+                Collection<PendingPacket> packets = remotePackets.get(domain);
                 if (packets == null) {
                     packets = new ArrayList<>();
                     remotePackets.put(domain, packets);
                     shouldDiscover = true;
                 }
                 // Add that this packet should be sent to the requested remote server
-                packets.add(packet);
+                packets.add(new PendingPacket(packet, restrictRemoteDelivery));
             }
             if (shouldDiscover) {
                 // First time a packet is sent to this remote server so start the extra work
@@ -182,6 +180,10 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
         // TODO Add thread that checks every 5 minutes if packets to remote servers were not
         // TODO sent because no disco response was received. So assume that remote server does
         // TODO not support JEP-33 and send pending packets
+    }
+
+    private void logRestrictedRemoteDelivery(Packet packet, String jid) {
+        Log.info("The anonymous user '{}' attempted to send data to '{}', which is on a remote domain. Openfire is configured to not allow anonymous users to send data to remote domains.", packet.getFrom(), jid);
     }
 
     /**
@@ -239,7 +241,7 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
      * @param multicastService address of the discovered multicast service.
      */
     private void sendToRemoteServer(String domain, String multicastService) {
-        Collection<Packet> packets = null;
+        Collection<PendingPacket> packets = null;
         // Get the packets to send to the remote entity
         synchronized (domainMutex.intern(new JID(null, domain, null))) {
             packets = remotePackets.remove(domain);
@@ -248,7 +250,12 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
         if (multicastService != null && !multicastService.trim().isEmpty()) {
             // Remote server has a multicast service so send pending packets to the
             // multicast service
-            for (Packet packet : packets) {
+            for (PendingPacket pending : packets) {
+                final Packet packet = pending.packet();
+                if (pending.restrictRemoteDelivery() && server.isRemote(new JID(multicastService))) {
+                    logRestrictedRemoteDelivery(packet, multicastService);
+                    continue;
+                }
                 Element addresses = getAddresses(packet);
                 for (Iterator<Element> it=addresses.elementIterator("address");it.hasNext();) {
                     Element address = it.next();
@@ -271,7 +278,8 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
         else {
             // Remote server does not have a multicast service so send pending packets
             // to each address
-            for (Packet packet : packets) {
+            for (PendingPacket pending : packets) {
+                final Packet packet = pending.packet();
                 Element addresses = getAddresses(packet);
                 List<String> targets = new ArrayList<>();
 
@@ -292,6 +300,10 @@ public class MulticastRouter extends BasicModule implements ServerFeaturesProvid
 
                 // Send the packet to each remote user
                 for (String jid : targets) {
+                    if (pending.restrictRemoteDelivery() && server.isRemote(new JID(jid))) {
+                        logRestrictedRemoteDelivery(packet, jid);
+                        continue;
+                    }
                     packet.setTo(jid);
                     packetRouter.route(packet);
                 }

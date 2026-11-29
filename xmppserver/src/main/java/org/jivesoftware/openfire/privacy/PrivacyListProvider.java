@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2021 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -38,9 +38,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class PrivacyListProvider {
 
-    private static final PrivacyListProvider instance = new PrivacyListProvider();
-    
+    // Declared before the instance, which uses it while it is created.
     private static final Logger Log = LoggerFactory.getLogger(PrivacyListProvider.class);
+
+    private static final PrivacyListProvider instance = new PrivacyListProvider();
 
     private static final String PRIVACY_LIST_COUNT =
             "SELECT count(*) from ofPrivacyList";

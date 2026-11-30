@@ -536,19 +536,7 @@ public class SocketUtil
 
         Map.Entry<SocketChannel, Boolean> result = null;
         try {
-            while (result == null && r.isAlive()) {
-                try {
-                    final Duration maxWait = Duration.between(Instant.now(), deadline);
-                    if (maxWait.isNegative()) {
-                        break;
-                    }
-                    final long wait = Math.min(maxWait.toMillis(), Duration.ofSeconds(2).toMillis()); // OF-3068: Periodically check if it continues to make sense to wait for the completionService to yield a result.
-                    final Future<Map.Entry<SocketChannel, Boolean>> poll = completionService.poll(wait, TimeUnit.MILLISECONDS);
-                    result = poll == null ? null : poll.get();
-                } catch (ExecutionException e) {
-                    Log.debug("Resolution of XMPP domain '{}' threw an exception (that is being ignored).", xmppDomain, e);
-                }
-            }
+            result = awaitConnection(r, resolvedHostsQueue, futures, deadline, xmppDomain);
         } catch (InterruptedException e) {
             Log.debug("Resolution of XMPP domain '{}' got interrupted. Aborting...", xmppDomain, e);
             // OF-2425: Keep the interrupt, so that the caller does not start another attempt to connect.
@@ -580,6 +568,35 @@ public class SocketUtil
             Log.debug("Successfully created a socket connection to XMPP domain '{}', using: {} ({})", xmppDomain, result.getKey().socket().getRemoteSocketAddress(), result.getValue() ? "directTLS" : "not directTLS" );
             return new AbstractMap.SimpleEntry<>(result.getKey().socket(), result.getValue());
         }
+    }
+
+    @VisibleForTesting
+    @Nullable
+    static Map.Entry<SocketChannel, Boolean> awaitConnection(
+        final Thread resolver, final BlockingQueue<Future<Map.Entry<SocketChannel, Boolean>>> completed,
+        final List<Future<Map.Entry<SocketChannel, Boolean>>> futures, final Instant deadline, final String xmppDomain
+    ) throws InterruptedException
+    {
+        Map.Entry<SocketChannel, Boolean> result = null;
+        int consumed = 0;
+        // A Future can complete before the completion service publishes it, even after the resolver has finished.
+        while (result == null && (resolver.isAlive() || consumed < futures.size())) {
+            try {
+                final Duration maxWait = Duration.between(Instant.now(), deadline);
+                if (maxWait.isNegative()) {
+                    break;
+                }
+                final long wait = Math.min(maxWait.toMillis(), Duration.ofSeconds(2).toMillis());
+                final Future<Map.Entry<SocketChannel, Boolean>> future = completed.poll(wait, TimeUnit.MILLISECONDS);
+                if (future != null) {
+                    consumed++;
+                    result = future.get();
+                }
+            } catch (ExecutionException e) {
+                Log.debug("Resolution of XMPP domain '{}' threw an exception (that is being ignored).", xmppDomain, e);
+            }
+        }
+        return result;
     }
 
     /**

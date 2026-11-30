@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -86,6 +86,12 @@ public class Forwarded extends PacketExtension {
      */
     public static boolean isEligibleForCarbonsDelivery(final Message stanza)
     {
+        // A <message/> containing a carbons <private/> child element is not eligible.
+        if (containsChildElement(stanza, Set.of("private"), "urn:xmpp:carbons"))
+        {
+            return false;
+        }
+
         // To properly handle messages exchanged with a MUC (or similar service), the server must be able to identify MUC-related messages.
         // This can be accomplished by tracking the clients' presence in MUCs, or by checking for the <x xmlns="http://jabber.org/protocol/muc#user">
         // element in messages. The following rules apply to MUC-related messages:
@@ -128,8 +134,8 @@ public class Forwarded extends PacketExtension {
             return false;
         }
 
-        // A <message/> is eligible for carbons delivery if it does not contain a <private/> child element...
-        if (containsChildElement(stanza, Set.of("private", "received"), "urn:xmpp:carbons"))
+        // A <message/> is eligible for carbons delivery if it does not contain a carbons <received/> child element.
+        if (containsChildElement(stanza, Set.of("received"), "urn:xmpp:carbons"))
         {
             return false;
         }
@@ -172,10 +178,10 @@ public class Forwarded extends PacketExtension {
      * @return true if matching child element is found, otherwise false.
      */
     static boolean containsChildElement(final Packet stanza, final Set<String> elementNames, final String namespaceUriPrefix) {
-        for (final String elementName : elementNames) {
-            if (stanza.getElement().element(elementName) != null
-             && stanza.getElement().element(elementName).getNamespaceURI() != null
-             && stanza.getElement().element(elementName).getNamespaceURI().startsWith(namespaceUriPrefix)) {
+        for (final Element element : stanza.getElement().elements()) {
+            if (elementNames.contains(element.getName())
+             && element.getNamespaceURI() != null
+             && element.getNamespaceURI().startsWith(namespaceUriPrefix)) {
                 return true;
             }
         }

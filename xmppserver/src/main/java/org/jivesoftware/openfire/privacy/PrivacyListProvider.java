@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -79,7 +80,7 @@ public class PrivacyListProvider {
 
         // Checks if the PrivacyLists database is empty. 
         // In that case, we can optimize away many database calls. 
-        databaseContainsPrivacyLists = new AtomicBoolean(false);
+        databaseContainsPrivacyLists = new AtomicBoolean(true);
         loadDatabaseContainsPrivacyLists();
     }
 
@@ -355,7 +356,9 @@ public class PrivacyListProvider {
             con = DbConnectionManager.getConnection();
             pstmt = con.prepareStatement(PRIVACY_LIST_COUNT);
             rs = pstmt.executeQuery();
-            rs.next();
+            if (!rs.next()) {
+                throw new SQLException("Privacy list count query returned no rows");
+            }
             databaseContainsPrivacyLists.set(rs.getInt(1) != 0);
         }
         catch (Exception e) {

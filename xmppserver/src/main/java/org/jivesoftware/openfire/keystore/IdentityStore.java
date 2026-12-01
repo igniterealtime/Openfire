@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.keystore;
 
+import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.operator.OperatorCreationException;
@@ -647,7 +648,9 @@ public class IdentityStore extends CertificateStore
         final String domain = XMPPServer.getInstance().getServerInfo().getXMPPDomain();
 
         final X500NameBuilder builder = new X500NameBuilder();
-        builder.addRDN( BCStyle.CN, domain );
+        // Added as an encoded value, as Bouncy Castle refuses a String longer than 64 characters (the RFC 5280 upper
+        // bound for a common name), but an XMPP domain name can be longer (OF-3484). The encoding is the same either way.
+        builder.addRDN( BCStyle.CN, new DERUTF8String( domain ) );
         builder.addRDN( BCStyle.OU, organizationalUnit );
         builder.addRDN( BCStyle.O, organization );
         builder.addRDN( BCStyle.L, city );

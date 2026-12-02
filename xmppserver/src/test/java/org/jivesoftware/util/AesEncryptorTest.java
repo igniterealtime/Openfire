@@ -19,8 +19,13 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.Security;
+import java.util.Base64;
 import java.util.UUID;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -31,6 +36,14 @@ import static org.junit.jupiter.api.Assertions.*;
 public class AesEncryptorTest {
 
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /**
+     * A plaintext and its encrypted form without an IV, as written by earlier versions of Openfire before and after the
+     * Base64 change in 4.9.0 (the same values are used in testBase64DecodeValuePriorTo490 and testBase64DecodeValuePastTo490).
+     */
+    private static final String LOREM = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod";
+    private static final String LEGACY_ENCRYPTED_LOREM_PRIOR_TO_490 = "PwwA2Ejt1HDS0xwbEg4qMzk/E9fDA1aA6TdL2zBPMVtwW9C2UnUafAmm/twRZxY89euheVg0rxoQ Vfo5to825asMcx/bJNPY136oZstULDU=";
+    private static final String LEGACY_ENCRYPTED_LOREM = "PwwA2Ejt1HDS0xwbEg4qMzk/E9fDA1aA6TdL2zBPMVtwW9C2UnUafAmm/twRZxY89euheVg0rxoQVfo5to825asMcx/bJNPY136oZstULDU=";
 
     @BeforeAll
     static void setupBouncyCastle() {
@@ -305,5 +318,101 @@ public class AesEncryptorTest {
         // The key point is that the original plaintext should NOT be recovered.
         assertNotEquals(plaintext, decrypted,
                         "Tampered ciphertext should not decrypt to original plaintext");
+    }
+
+    /**
+     * Asserts that values encrypted without an IV by earlier versions of Openfire, before and after the Base64 change
+     * in 4.9.0, can be decrypted on a JVM where the Bouncy Castle provider is not registered.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testLegacyDecryptWithoutBouncyCastle() throws Throwable
+    {
+        // Setup test fixture.
+        final AesEncryptor encryptor = new AesEncryptor();
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test.
+            final String resultPriorTo490 = encryptor.decrypt(LEGACY_ENCRYPTED_LOREM_PRIOR_TO_490);
+            final String resultPastTo490 = encryptor.decrypt(LEGACY_ENCRYPTED_LOREM);
+
+            // Verify results.
+            assertEquals(LOREM, resultPriorTo490, "A value encrypted without an IV by Openfire before 4.9.0 is expected to be decrypted without the Bouncy Castle provider.");
+            assertEquals(LOREM, resultPastTo490, "A value encrypted without an IV by Openfire 4.9.0 or later is expected to be decrypted without the Bouncy Castle provider.");
+        });
+    }
+
+    /**
+     * Asserts that a value encrypted with AES-CBC and a random IV, as Openfire stored database properties from OF-1533
+     * (2018) until OF-3077, can be decrypted on a JVM where the Bouncy Castle provider is not registered.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testCbcFallbackWithoutBouncyCastle() throws Throwable
+    {
+        // Setup test fixture: a value generated with AES/CBC/PKCS7Padding from the Bouncy Castle provider.
+        final AesEncryptor encryptor = new AesEncryptor("openfire-of-3488");
+        final byte[] iv = "0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        final String cbcEncrypted = "7YtuTGDn05jUQRiUQD2Duz95v4EsuCvPhqKfdKSEkxY=";
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test.
+            final String result = encryptor.decrypt(cbcEncrypted, iv);
+
+            // Verify results.
+            assertEquals("legacy-database-password", result, "A value encrypted with AES-CBC and a random IV is expected to be decrypted without the Bouncy Castle provider.");
+        });
+    }
+
+    /**
+     * Asserts that the deprecated {@link AesEncryptor#encrypt(String)} works on a JVM where the Bouncy Castle provider
+     * is not registered, and produces the same value as earlier versions of Openfire.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testDeprecatedEncryptWithoutBouncyCastle() throws Throwable
+    {
+        // Setup test fixture.
+        final AesEncryptor encryptor = new AesEncryptor();
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test.
+            final String result = encryptor.encrypt(LOREM);
+
+            // Verify results.
+            assertEquals(LEGACY_ENCRYPTED_LOREM, result, "Encryption without an IV and without the Bouncy Castle provider is expected to produce the same value as earlier versions of Openfire.");
+        });
+    }
+
+    /**
+     * Asserts that values encrypted with AES/CBC/PKCS7Padding from the Bouncy Castle provider, which earlier versions of
+     * Openfire used, are decrypted through the CBC fallback for every padding length.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testCbcFallbackMatchesBouncyCastlePkcs7() throws Exception
+    {
+        // Setup test fixture: plaintexts of 0 to 33 bytes cover every padding length, including a full padding block.
+        final AesEncryptor encryptor = new AesEncryptor();
+        final String source = "abcdefghijklmnopqrstuvwxyz0123456";
+
+        for (int length = 0; length <= source.length(); length++) {
+            final String plaintext = source.substring(0, length);
+            final byte[] iv = generateRandomIV();
+            final Cipher reference = Cipher.getInstance("AES/CBC/PKCS7Padding", new BouncyCastleProvider());
+            reference.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(LegacyEncryptionConstants.LEGACY_KEY, "AES"), new IvParameterSpec(iv));
+            final String cbcEncrypted = Base64.getEncoder().encodeToString(reference.doFinal(plaintext.getBytes(StandardCharsets.UTF_8)));
+
+            // Execute system under test.
+            final String result = encryptor.decrypt(cbcEncrypted, iv);
+
+            // Verify results.
+            assertEquals(plaintext, result, "A " + length + "-byte value encrypted with Bouncy Castle's AES/CBC/PKCS7Padding is expected to be decrypted through the CBC fallback.");
+        }
     }
 }

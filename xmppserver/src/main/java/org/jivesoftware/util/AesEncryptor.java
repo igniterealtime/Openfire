@@ -38,7 +38,9 @@ import java.util.Base64;
 public class AesEncryptor implements Encryptor {
 
     private static final Logger log = LoggerFactory.getLogger(AesEncryptor.class);
-    private static final String ALGORITHM_CBC = "AES/CBC/PKCS7Padding";
+    // For AES, PKCS5Padding is the JDK's name for the padding that Bouncy Castle calls PKCS7Padding. Both produce the same
+    // bytes, so values written under either name remain readable. Every Java implementation is required to support it.
+    private static final String ALGORITHM_CBC = "AES/CBC/PKCS5Padding";
     private static final String ALGORITHM_GCM = "AES/GCM/NoPadding";
     private static final int GCM_TAG_LENGTH_BITS = 128;
 
@@ -271,7 +273,10 @@ public class AesEncryptor implements Encryptor {
         return result;
     }
 
-    /** Installs the required security provider(s) */
+    /**
+     * Registers the Bouncy Castle provider. This class does not need it, but other parts of Openfire may rely on it
+     * being registered.
+     */
     private synchronized void initialize()
     {
         if (!isInitialized)

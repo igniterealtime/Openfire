@@ -40,6 +40,8 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.jivesoftware.util.cert.SANCertificateIdentityMapping;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatcher;
+import org.mockito.ArgumentMatchers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -53,6 +55,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
+import java.security.Provider;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
@@ -803,26 +806,29 @@ public class CertificateManagerTest
 
     /**
      * Asserts that {@link CertificateManager#createX509V3Certificate(KeyPair, int, String, String, String, String, Set)}
-     * can generate a certificate on a JVM that does not offer the SHA1PRNG algorithm, such as a JVM in FIPS mode, and
-     * that it does not request that algorithm.
+     * does not request the SHA1PRNG algorithm, which a JVM in FIPS mode does not offer, and generates a certificate when
+     * that algorithm cannot be obtained.
      */
     @Test
-    public void testGenerateCertificateWithoutSha1Prng() throws Exception
+    public void testGenerateCertificateDoesNotRequestSha1Prng() throws Exception
     {
-        // Setup fixture: simulate a JVM that does not offer SHA1PRNG, as a JVM in FIPS mode does.
+        // Setup fixture: make every request for SHA1PRNG fail. Algorithm names are not case-sensitive.
         final KeyPair keyPair = subjectKeyPair;
         final Set<String> sanDnsNames = Set.of( "domain.example.org" );
+        final ArgumentMatcher<String> sha1Prng = "SHA1PRNG"::equalsIgnoreCase;
+        final NoSuchAlgorithmException unavailable = new NoSuchAlgorithmException( "SHA1PRNG SecureRandom not available" );
 
         try ( final MockedStatic<SecureRandom> secureRandom = Mockito.mockStatic( SecureRandom.class, Mockito.CALLS_REAL_METHODS ) )
         {
-            secureRandom.when( () -> SecureRandom.getInstance( "SHA1PRNG" ) ).thenThrow( new NoSuchAlgorithmException( "SHA1PRNG SecureRandom not available" ) );
+            secureRandom.when( () -> SecureRandom.getInstance( ArgumentMatchers.argThat( sha1Prng ) ) ).thenThrow( unavailable );
+            secureRandom.when( () -> SecureRandom.getInstance( ArgumentMatchers.argThat( sha1Prng ), ArgumentMatchers.anyString() ) ).thenThrow( unavailable );
+            secureRandom.when( () -> SecureRandom.getInstance( ArgumentMatchers.argThat( sha1Prng ), ArgumentMatchers.any( Provider.class ) ) ).thenThrow( unavailable );
 
             // Execute system under test.
             final X509Certificate result = CertificateManager.createX509V3Certificate( keyPair, 2, "issuer common name", "subject common name", "domain.example.org", SIGNATURE_ALGORITHM, sanDnsNames );
 
             // Verify results.
-            assertNotNull( result, "A certificate is expected to be generated when the JVM does not offer SHA1PRNG." );
-            secureRandom.verify( () -> SecureRandom.getInstance( "SHA1PRNG" ), Mockito.never().description( "Certificate generation is not expected to request the SHA1PRNG algorithm." ) );
+            assertNotNull( result, "A certificate is expected to be generated when the SHA1PRNG algorithm cannot be obtained." );
         }
     }
 

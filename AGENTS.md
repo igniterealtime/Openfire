@@ -14,6 +14,8 @@ Guidance for AI coding agents contributing to Openfire. These are conventions, n
 - UK English in comments and documentation (organisation, behaviour, colour).
 - New files carry the current-year Apache 2.0 header (Ignite Realtime Foundation); bump the end year on existing files you change.
 - Javadoc on new public classes and methods, following the surrounding style: HTML paragraph tags (`<p>`) between paragraphs and inline tags (`{@code}`, `{@link}`) are both common. `@author` on new classes.
+- Write Javadoc for the people who call the code: what it does, its parameters, return value and exceptions, and any thread-safety or side effects they need to know about. Keep it short; one sentence is enough for a simple method.
+- Leave out how the code works and how it came to be written that way. Put design reasoning in the commit message, and explain non-obvious code with a short `//` comment in the method body.
 - Prefer constants to magic strings; check `JiveGlobals` for an existing key first.
 - Expose tunables as a `SystemProperty` (with a description in the i18n files), not raw `JiveGlobals.getXxxProperty(...)`.
 - Match surrounding style in legacy code; use modern idioms (try-with-resources, `java.nio.file`, `java.time`) in new code; don't refactor working code for style alone.

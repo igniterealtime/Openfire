@@ -18,7 +18,6 @@ package org.jivesoftware.openfire.sasl;
 import org.jivesoftware.openfire.fast.FastTokenManager;
 import org.jivesoftware.openfire.session.LocalSession;
 import org.junit.jupiter.api.Test;
-import org.xmpp.packet.JID;
 
 import javax.security.sasl.SaslException;
 import java.util.Collections;

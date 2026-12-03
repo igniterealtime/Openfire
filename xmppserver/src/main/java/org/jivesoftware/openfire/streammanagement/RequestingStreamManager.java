@@ -37,7 +37,6 @@ import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
-import org.xmpp.packet.StreamError;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;

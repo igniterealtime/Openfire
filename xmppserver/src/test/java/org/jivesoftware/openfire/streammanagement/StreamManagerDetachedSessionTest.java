@@ -17,7 +17,6 @@ package org.jivesoftware.openfire.streammanagement;
 
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.session.LocalSession;
-import org.jivesoftware.util.JiveGlobals;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;

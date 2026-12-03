@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -164,6 +164,29 @@ public class ObfuscatorTest {
 
             // Verify results.
             assertEquals(OBFUSCATED_LOREM, result, "Obfuscation without the Bouncy Castle provider is expected to produce the same value as earlier versions of Openfire.");
+        });
+    }
+
+    /**
+     * Asserts that an empty or whitespace-only stored value cannot be deobfuscated, as in earlier versions of Openfire,
+     * with or without the Bouncy Castle provider registered. Deobfuscation removes whitespace first, so these values
+     * reach the cipher as zero bytes.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testDeobfuscateEmptyValueReturnsNull() throws Throwable {
+        // Setup test fixture.
+        final Obfuscator obfuscator = new Obfuscator();
+
+        // Execute system under test and verify results, with the Bouncy Castle provider registered.
+        assertNull(obfuscator.deobfuscate(""), "An empty value is expected to be unreadable.");
+        assertNull(obfuscator.deobfuscate("  \n "), "A whitespace-only value is expected to be unreadable.");
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test and verify results, without the Bouncy Castle provider.
+            assertNull(obfuscator.deobfuscate(""), "An empty value is expected to be unreadable without the Bouncy Castle provider.");
+            assertNull(obfuscator.deobfuscate("  \n "), "A whitespace-only value is expected to be unreadable without the Bouncy Castle provider.");
         });
     }
 

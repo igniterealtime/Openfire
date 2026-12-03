@@ -29,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * Construct the class under test before calling {@link #run(Executable)}, so that any Bouncy Castle registration in its
  * constructor has already happened. The provider is restored at its original position afterwards. Surefire runs each
  * test class in its own JVM, so other test classes are not affected.
+ *
+ * @author Carsten Piepel
  */
 final class WithoutBouncyCastle
 {

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -45,7 +45,8 @@ public class AesEncryptorTest {
 
     @BeforeAll
     static void setupBouncyCastle() {
-        // Register BouncyCastle provider to enable PKCS7Padding (consistent with AesEncryptor)
+        // Register BouncyCastle so that tests can create reference ciphertext with AES/CBC/PKCS7Padding, as earlier
+        // versions of Openfire did.
         Security.addProvider(new BouncyCastleProvider());
     }
 
@@ -381,6 +382,33 @@ public class AesEncryptorTest {
 
             // Verify results.
             assertEquals(LEGACY_ENCRYPTED_LOREM, result, "Encryption without an IV and without the Bouncy Castle provider is expected to produce the same value as earlier versions of Openfire.");
+        });
+    }
+
+    /**
+     * Asserts that an empty or whitespace-only stored value cannot be decrypted, as in earlier versions of Openfire,
+     * with or without the Bouncy Castle provider registered. Decryption removes whitespace first, so these values reach
+     * the cipher as zero bytes.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testDecryptEmptyValueReturnsNull() throws Throwable
+    {
+        // Setup test fixture.
+        final AesEncryptor encryptor = new AesEncryptor();
+        final byte[] iv = generateRandomIV();
+
+        // Execute system under test and verify results, with the Bouncy Castle provider registered.
+        assertNull(encryptor.decrypt(""), "An empty value without an IV is expected to be unreadable.");
+        assertNull(encryptor.decrypt("  \n "), "A whitespace-only value without an IV is expected to be unreadable.");
+        assertNull(encryptor.decrypt("", iv), "An empty value with an IV is expected to be unreadable.");
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test and verify results, without the Bouncy Castle provider.
+            assertNull(encryptor.decrypt(""), "An empty value without an IV is expected to be unreadable without the Bouncy Castle provider.");
+            assertNull(encryptor.decrypt("  \n "), "A whitespace-only value without an IV is expected to be unreadable without the Bouncy Castle provider.");
+            assertNull(encryptor.decrypt("", iv), "An empty value with an IV is expected to be unreadable without the Bouncy Castle provider.");
         });
     }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.crypto.Cipher;
+import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -205,6 +206,11 @@ public class AesEncryptor implements Encryptor {
         byte[] result = null;
         try
         {
+            if (mode == Cipher.DECRYPT_MODE && attribute.length == 0) {
+                // An empty ciphertext is not valid CBC output. Bouncy Castle rejects it; the JDK's provider returns an
+                // empty result. Reject it here, so that an empty stored value stays unreadable whichever provider is used.
+                throw new IllegalBlockSizeException("Ciphertext is empty");
+            }
             Key aesKey = new SecretKeySpec(key, "AES");
             Cipher aesCipher = Cipher.getInstance(ALGORITHM_CBC);
             aesCipher.init(mode, aesKey, new IvParameterSpec(iv));

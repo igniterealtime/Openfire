@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.crypto.Cipher;
+import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -176,6 +177,12 @@ public class Obfuscator {
     private byte[] cipher(byte[] data, int mode) {
         byte[] result = null;
         try {
+            if (mode == Cipher.DECRYPT_MODE && data.length == 0) {
+                // An empty ciphertext is not valid CBC output. Bouncy Castle rejects it; the JDK's provider returns an
+                // empty result. Reject it here, so that an empty stored value stays unreadable whichever provider is used.
+                throw new IllegalBlockSizeException("Ciphertext is empty");
+            }
+
             // Create AES encryption key
             Key aesKey = new SecretKeySpec(LegacyEncryptionConstants.LEGACY_KEY, "AES");
 

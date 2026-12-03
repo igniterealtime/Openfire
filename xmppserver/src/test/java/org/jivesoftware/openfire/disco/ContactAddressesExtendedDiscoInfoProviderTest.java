@@ -17,8 +17,6 @@ package org.jivesoftware.openfire.disco;
 
 import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.XMPPServer;
-import org.jivesoftware.openfire.user.UserManager;
-import org.jivesoftware.util.JiveGlobals;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

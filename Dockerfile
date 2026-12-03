@@ -70,8 +70,7 @@ RUN apt-get update -qq \
     && rm -rf /var/lib/apt/lists/* \
     && mv ${OPENFIRE_DIR}/conf ${OPENFIRE_DIR}/conf_org \
     && mv ${OPENFIRE_DIR}/plugins ${OPENFIRE_DIR}/plugins_org \
-    && mv ${OPENFIRE_DIR}/resources/security ${OPENFIRE_DIR}/resources/security_org \
-    && mv ${OPENFIRE_DIR}/embedded-db ${OPENFIRE_DIR}/embedded-db_org
+    && mv ${OPENFIRE_DIR}/resources/security ${OPENFIRE_DIR}/resources/security_org
 
 LABEL org.opencontainers.image.authors="dave@cridland.net,dan@caseley.me.uk"
 WORKDIR /usr/local/openfire

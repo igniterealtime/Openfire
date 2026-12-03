@@ -22,9 +22,6 @@ initialize_data_dir() {
     cp -a ${OPENFIRE_DIR}/plugins_org ${OPENFIRE_DATA_DIR}/plugins
     cp -a ${OPENFIRE_DIR}/resources/security_org ${OPENFIRE_DATA_DIR}/conf/security
   fi
-  if [[ ! -d ${OPENFIRE_DATA_DIR}/embedded-db ]]; then
-    cp -a ${OPENFIRE_DIR}/embedded-db_org ${OPENFIRE_DATA_DIR}/embedded-db
-  fi
   if [[ ! -f ${OPENFIRE_DATA_DIR}/conf/log4j2.xml && -f ${OPENFIRE_DIR}/lib/log4j2.xml ]]; then
     cp -a ${OPENFIRE_DIR}/lib/log4j2.xml ${OPENFIRE_DATA_DIR}/conf/log4j2.xml
   fi

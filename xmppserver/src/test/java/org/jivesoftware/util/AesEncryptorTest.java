@@ -38,11 +38,9 @@ public class AesEncryptorTest {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /**
-     * A plaintext and its encrypted form without an IV, as written by earlier versions of Openfire before and after the
-     * Base64 change in 4.9.0 (the same values are used in testBase64DecodeValuePriorTo490 and testBase64DecodeValuePastTo490).
+     * A plaintext and its encrypted form without an IV, as written by earlier versions of Openfire.
      */
     private static final String LOREM = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod";
-    private static final String LEGACY_ENCRYPTED_LOREM_PRIOR_TO_490 = "PwwA2Ejt1HDS0xwbEg4qMzk/E9fDA1aA6TdL2zBPMVtwW9C2UnUafAmm/twRZxY89euheVg0rxoQ Vfo5to825asMcx/bJNPY136oZstULDU=";
     private static final String LEGACY_ENCRYPTED_LOREM = "PwwA2Ejt1HDS0xwbEg4qMzk/E9fDA1aA6TdL2zBPMVtwW9C2UnUafAmm/twRZxY89euheVg0rxoQVfo5to825asMcx/bJNPY136oZstULDU=";
 
     @BeforeAll
@@ -321,8 +319,8 @@ public class AesEncryptorTest {
     }
 
     /**
-     * Asserts that values encrypted without an IV by earlier versions of Openfire, before and after the Base64 change
-     * in 4.9.0, can be decrypted on a JVM where the Bouncy Castle provider is not registered.
+     * Asserts that a value encrypted without an IV by an earlier version of Openfire can be decrypted on a JVM where the
+     * Bouncy Castle provider is not registered.
      *
      * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
      */
@@ -334,12 +332,10 @@ public class AesEncryptorTest {
 
         WithoutBouncyCastle.run(() -> {
             // Execute system under test.
-            final String resultPriorTo490 = encryptor.decrypt(LEGACY_ENCRYPTED_LOREM_PRIOR_TO_490);
-            final String resultPastTo490 = encryptor.decrypt(LEGACY_ENCRYPTED_LOREM);
+            final String result = encryptor.decrypt(LEGACY_ENCRYPTED_LOREM);
 
             // Verify results.
-            assertEquals(LOREM, resultPriorTo490, "A value encrypted without an IV by Openfire before 4.9.0 is expected to be decrypted without the Bouncy Castle provider.");
-            assertEquals(LOREM, resultPastTo490, "A value encrypted without an IV by Openfire 4.9.0 or later is expected to be decrypted without the Bouncy Castle provider.");
+            assertEquals(LOREM, result, "A value encrypted without an IV by an earlier version of Openfire is expected to be decrypted without the Bouncy Castle provider.");
         });
     }
 

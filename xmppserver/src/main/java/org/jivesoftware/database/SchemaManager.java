@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -68,7 +68,7 @@ public class SchemaManager {
     /**
      * Current Openfire database schema version.
      */
-    private static final int DATABASE_VERSION = 41;
+    private static final int DATABASE_VERSION = 42;
 
     /**
      * Checks the Openfire database schema to ensure that it's installed and up to date.
@@ -368,7 +368,7 @@ public class SchemaManager {
      * @throws IOException if an IOException occurs.
      * @throws SQLException if an SQLException occurs.
      */
-    private static void executeSQLScript(Connection con, InputStream resource, Boolean autoreplace) throws IOException,
+    static void executeSQLScript(Connection con, InputStream resource, Boolean autoreplace) throws IOException,
             SQLException
     {
         try (BufferedReader in = new BufferedReader(new InputStreamReader(resource))) {

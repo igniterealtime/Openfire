@@ -2416,7 +2416,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
     }
 
     @Override
-    public void addSysadmin(final JID userJID) {
+    public synchronized void addSysadmin(final JID userJID) {
         final JID bareJID = userJID.asBareJID();
 
         if (!sysadmins.contains(userJID)) {
@@ -2437,10 +2437,10 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
     }
 
     @Override
-    public void removeSysadmin(final JID userJID) {
+    public synchronized void removeSysadmin(final JID userJID) {
         final JID bareJID = userJID.asBareJID();
 
-        sysadmins.remove(bareJID);
+        sysadmins.removeAll(Collections.singleton(bareJID));
 
         // Update the config.
         final String[] jids = new String[sysadmins.size()];
@@ -2553,7 +2553,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
     }
 
     @Override
-    public void removeUsersAllowedToCreate(final Collection<JID> userJIDs) {
+    public synchronized void removeUsersAllowedToCreate(final Collection<JID> userJIDs) {
         boolean listChanged = false;
 
         for(final JID userJID: userJIDs) {

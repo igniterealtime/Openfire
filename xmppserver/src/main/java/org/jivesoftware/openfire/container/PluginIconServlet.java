@@ -42,21 +42,26 @@ public class PluginIconServlet extends HttpServlet {
     }
 
     @Override
-    public void doGet(HttpServletRequest request, HttpServletResponse response) throws ServletException {
+    public void doGet(HttpServletRequest request, HttpServletResponse response) throws ServletException, IOException {
         String canonicalName = ParamUtils.getParameter(request, "plugin");
         PluginManager pluginManager = XMPPServer.getInstance().getPluginManager();
         PluginMetadata metadata = pluginManager.getMetadata( canonicalName );
         if (metadata != null) {
             final URL icon = metadata.getIcon();
             if ( icon != null ) {
-                // Clear any empty lines added by the JSP declaration. This is required to show
-                // the image in resin!
-                response.reset();
-                if ( icon.toExternalForm().toLowerCase().endsWith( ".png" )) {
+                // The response is not reset before the icon is written: that would discard the headers that the
+                // admin console's filters set, such as X-Content-Type-Options and the Content Security Policy.
+                final String iconName = icon.toExternalForm().toLowerCase();
+                if ( iconName.endsWith( ".png" )) {
                     response.setContentType("image/png");
                 }
-                else if (icon.toExternalForm().toLowerCase().endsWith( ".gif" )) {
+                else if ( iconName.endsWith( ".gif" )) {
                     response.setContentType("image/gif");
+                }
+                else {
+                    // An icon without a declared content type leaves the browser to guess what the content is.
+                    response.sendError(HttpServletResponse.SC_NOT_FOUND);
+                    return;
                 }
                 try (InputStream in = icon.openStream()) {
                     try (OutputStream ost = response.getOutputStream()) {

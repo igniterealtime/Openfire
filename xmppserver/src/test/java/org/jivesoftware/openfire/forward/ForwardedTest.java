@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2023-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2023-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,6 +26,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.xmpp.forms.DataForm;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
+
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -109,6 +111,29 @@ public class ForwardedTest
 
         // Verify results.
         assertFalse(result);
+    }
+
+    @Test
+    public void testContainsChildElementFindsLaterMatchingNamespace()
+    {
+        final Message input = new Message();
+        input.getElement().addElement("private", "urn:example:other");
+        input.getElement().addElement("private", "urn:xmpp:carbons:2");
+
+        assertTrue(Forwarded.containsChildElement(input, Set.of("private", "received"), "urn:xmpp:carbons"),
+            "A matching child must be found even after a same-named child in another namespace");
+    }
+
+    @Test
+    public void testContainsChildElementReturnsFalseWithoutMatchingDirectChild()
+    {
+        final Message input = new Message();
+        input.getElement().addElement("private", "urn:example:other")
+            .addElement("private", "urn:xmpp:carbons:2");
+        input.getElement().addElement("other", "urn:xmpp:carbons:2");
+
+        assertFalse(Forwarded.containsChildElement(input, Set.of("private", "received"), "urn:xmpp:carbons"),
+            "A different name, namespace or nested child must not count as a matching direct child");
     }
 
     /**
@@ -224,6 +249,80 @@ public class ForwardedTest
 
         // Verify results.
         assertTrue(result);
+    }
+
+    @Test
+    public void testCarbonsPrivateMucMessageSentIsNotEligible()
+    {
+        final Message input = new Message();
+        input.setTo("room@domain/nick");
+        input.setFrom(new JID("user", Fixtures.XMPP_DOMAIN, "resource"));
+        input.setType(Message.Type.chat);
+        input.getElement().addElement("x", "http://jabber.org/protocol/muc#user");
+        input.getElement().addElement("private", "urn:example:other");
+        input.getElement().addElement("private", "urn:xmpp:carbons:2");
+
+        assertFalse(Forwarded.isEligibleForCarbonsDelivery(input),
+            "A carbons private element must prevent copying a sent MUC message, even after an unrelated private element");
+    }
+
+    @Test
+    public void testCarbonsPrivateMediatedInvitationIsNotEligible()
+    {
+        final Message input = new Message();
+        input.getElement().addElement("x", "http://jabber.org/protocol/muc#user").addElement("invite");
+        input.getElement().addElement("private", "urn:xmpp:carbons:2");
+
+        assertFalse(Forwarded.isEligibleForCarbonsDelivery(input),
+            "A carbons private element must prevent copying a mediated MUC invitation");
+    }
+
+    @Test
+    public void testCarbonsPrivateDirectInvitationIsNotEligible()
+    {
+        final Message input = new Message();
+        input.getElement().addElement("x", "http://jabber.org/protocol/muc#user");
+        input.getElement().addElement("x", "jabber:x:conference");
+
+        assertTrue(Forwarded.isEligibleForCarbonsDelivery(input),
+            "A direct MUC invitation without a carbons private element should be eligible");
+        input.getElement().addElement("private", "urn:xmpp:carbons:2");
+        assertFalse(Forwarded.isEligibleForCarbonsDelivery(input),
+            "A carbons private element must prevent copying a direct MUC invitation");
+    }
+
+    @Test
+    public void testUnrelatedPrivateElementDoesNotPreventMucInvitation()
+    {
+        final Message input = new Message();
+        input.getElement().addElement("x", "http://jabber.org/protocol/muc#user").addElement("invite");
+        input.getElement().addElement("private", "urn:example:other");
+
+        assertTrue(Forwarded.isEligibleForCarbonsDelivery(input),
+            "An unrelated private element must not prevent copying a MUC invitation");
+    }
+
+    @Test
+    public void testReceivedElementDoesNotChangeMucInvitationEligibility()
+    {
+        final Message input = new Message();
+        input.getElement().addElement("x", "http://jabber.org/protocol/muc#user").addElement("invite");
+        input.getElement().addElement("received", "urn:xmpp:carbons:2");
+
+        assertTrue(Forwarded.isEligibleForCarbonsDelivery(input),
+            "A carbons received element must not change the existing MUC invitation rule");
+    }
+
+    @Test
+    public void testReceivedElementStillPreventsChatCarbons()
+    {
+        final Message input = new Message();
+        input.setType(Message.Type.chat);
+        input.getElement().addElement("received", "urn:example:other");
+        input.getElement().addElement("received", "urn:xmpp:carbons:2");
+
+        assertFalse(Forwarded.isEligibleForCarbonsDelivery(input),
+            "A chat message with a carbons received element must remain ineligible after an unrelated received element");
     }
 
     /**

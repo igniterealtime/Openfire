@@ -39,6 +39,7 @@ import org.xmpp.packet.JID;
 import org.xmpp.packet.PacketError;
 import org.xmpp.packet.StreamError;
 
+import javax.annotation.Nonnull;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import java.io.*;
@@ -105,7 +106,6 @@ public class ServerDialback {
     private Connection connection;
     private DomainPair domainPair;
     private final SessionManager sessionManager = SessionManager.getInstance();
-    private final RoutingTable routingTable = XMPPServer.getInstance().getRoutingTable();
 
     /**
      * Returns true if server dialback is enabled. When enabled remote servers may connect to this
@@ -158,9 +158,10 @@ public class ServerDialback {
      * {@link #createIncomingSession(org.dom4j.io.XMPPPacketReader)} for creating a new server
      * session used for receiving packets from the remote server. Use
      * {@link #validateRemoteDomain(org.dom4j.Element, org.jivesoftware.openfire.StreamID)} for
-     * validating subsequent domains and use
+     * validating the domain that the remote server requests and use
      * {@link #authenticateDomain(OutgoingServerSocketReader, String)} for
-     * registering new domains that are allowed to send packets to the remote server.<p>
+     * authenticating the local domain with the remote server when establishing an outgoing connection. A connection is
+     * authenticated for one domain of the remote server: each further domain uses a connection of its own.<p>
      *
      * For validating domains a new TCP connection will be established to the Authoritative Server.
      * The Authoritative Server may be the same Originating Server or some other machine in the
@@ -265,6 +266,8 @@ public class ServerDialback {
                     session.setAuthenticationMethod(ServerSession.AuthenticationMethod.DIALBACK);
                     // Set the remote domain as the address of the session.
                     session.setAddress(new JID(null, domainPair.getRemote(), null));
+                    // OF-2425: this stream has no features, so Stream Management cannot be offered on it, and the session need not wait for its negotiation.
+                    session.getStreamManager().skipEnable();
                     log.debug( "Successfully created new outgoing session!" );
                     return session;
                 }
@@ -380,11 +383,9 @@ public class ServerDialback {
 
     /**
      * Returns a new {@link IncomingServerSession} with a domain validated by the Authoritative
-     * Server. New domains may be added to the returned IncomingServerSession after they have
-     * been validated. See
-     * {@link LocalIncomingServerSession#validateSubsequentDomain(org.dom4j.Element)}. The remote
-     * server will be able to send packets through this session whose domains were previously
-     * validated.<p>
+     * Server. The remote server will be able to send packets from that domain through this session. A dialback request
+     * for another sending domain on the session is refused; see
+     * {@link LocalIncomingServerSession#validateSubsequentDomain(org.dom4j.Element)}.<p>
      *
      * When acting as an Authoritative Server this method will verify the requested key
      * and will return null since the underlying TCP connection will be closed after sending the
@@ -426,17 +427,17 @@ public class ServerDialback {
                     String recipient = doc.attributeValue("to");
                     Log.debug("ServerDialback: RS - Validating remote domain for incoming session from {} to {}", hostname, recipient);
                     try {
-                        validateRemoteDomain(doc, streamID);
+                        final String localDomain = validateRemoteDomain(doc, streamID);
                         Log.debug("ServerDialback: RS - Validation of remote domain for incoming session from {} to {} was successful.", hostname, recipient);
                         // Create a server Session for the remote server
                         LocalIncomingServerSession session = sessionManager.
                             createIncomingServerSession(connection, streamID, hostname);
                         // Add the validated domain as a valid domain
-                        session.addValidatedDomain(hostname);
+                        session.addValidatedDomain(hostname, ServerSession.AuthenticationMethod.DIALBACK);
                         session.setAuthenticationMethod(ServerSession.AuthenticationMethod.DIALBACK);
                         // Set the domain or subdomain of the local server used when
                         // validating the session
-                        session.setLocalDomain(recipient);
+                        session.setLocalDomain(localDomain);
                         // After the session has been created, inform all listeners as well.
                         ServerSessionEventDispatcher.dispatchEvent(session, ServerSessionEventDispatcher.EventType.session_created);
                         return session;
@@ -502,27 +503,23 @@ public class ServerDialback {
     }
 
     /**
-     * Returns true if the domain requested by the remote server was validated by the Authoritative
-     * Server. To validate the domain a new TCP connection will be established to the
-     * Authoritative Server. The Authoritative Server may be the same Originating Server or
-     * some other machine in the Originating Server's network.<p>
+     * Checks a dialback request that the remote server sent against the configuration of this server, without verifying
+     * its key: the request must name its sending and its target domain, dialback must be allowed on the connection, the
+     * sending domain must be allowed to connect, and the target domain must be hosted here.
      *
-     * If the domain was not valid or some error occurred while validating the domain then the
-     * underlying TCP connection may be closed.
-     *
-     * @param doc the request for validating the new domain.
-     * @param streamID the stream id generated by this server for the Originating Server.
-     * @throws StreamErrorException when validation did not succeed.
+     * @param doc the dialback request (a 'db:result' element).
+     * @return the target domain of the request, normalised to the form in which the local XMPP service knows it.
+     * @throws StreamErrorException when the request does not name its sending or its target domain, or the configuration of this server does not allow the request.
+     * @throws ServerDialbackErrorException when the target domain is not hosted here.
      */
-    public void validateRemoteDomain(Element doc, StreamID streamID) throws StreamErrorException, ServerDialbackErrorException, ServerDialbackKeyInvalidException
+    public String checkRequest(@Nonnull final Element doc) throws StreamErrorException, ServerDialbackErrorException
     {
-        StringBuilder sb;
-        String recipient = doc.attributeValue("to");
-        String remoteDomain = doc.attributeValue("from");
+        final String recipient = doc.attributeValue("to");
+        final String remoteDomain = doc.attributeValue("from");
 
-        final Logger log = LoggerFactory.getLogger( Log.getName() + "[Acting as Receiving Server: Validate domain: " + recipient + "(id " + streamID + ") for OS: " + remoteDomain + "]" );
-
-        log.debug( "Validating domain...");
+        if (remoteDomain == null || remoteDomain.isEmpty() || recipient == null || recipient.isEmpty()) {
+            throw new StreamErrorException(new StreamError(StreamError.Condition.improper_addressing, "The dialback request must name its sending and its target domain."));
+        }
 
         if (!ServerDialback.isEnabled() && !ServerDialback.isEnabledForSelfSigned()) {
             throw new StreamErrorException(new StreamError(StreamError.Condition.policy_violation, "Dialback has been disabled by configuration."));
@@ -535,127 +532,166 @@ public class ServerDialback {
         if (!RemoteServerManager.canAccess(remoteDomain)) {
             throw new StreamErrorException(new StreamError(StreamError.Condition.policy_violation, "Remote domain is not allowed to establish a connection to this server."));
         }
-        else if (isHostUnknown(recipient)) {
+        if (isHostUnknown(recipient)) {
             throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.item_not_found, PacketError.Type.cancel, "Service not hosted here"));
         }
+        return JID.domainprep(recipient);
+    }
+
+    /**
+     * Validates the domain requested by the remote server with the Authoritative Server, and returns that domain in
+     * normalised form. To validate the domain a new TCP connection will be established to the
+     * Authoritative Server. The Authoritative Server may be the same Originating Server or
+     * some other machine in the Originating Server's network.<p>
+     *
+     * If the domain was not valid or some error occurred while validating the domain then the
+     * underlying TCP connection may be closed.
+     *
+     * @param doc the request for validating the new domain.
+     * @param streamID the stream id generated by this server for the Originating Server.
+     * @return the validated domain, normalised to the form in which the local XMPP service knows it.
+     * @throws StreamErrorException when validation did not succeed.
+     */
+    public String validateRemoteDomain(Element doc, StreamID streamID) throws StreamErrorException, ServerDialbackErrorException, ServerDialbackKeyInvalidException
+    {
+        StringBuilder sb;
+        String recipient = doc.attributeValue("to");
+        String remoteDomain = doc.attributeValue("from");
+
+        final Logger log = LoggerFactory.getLogger( Log.getName() + "[Acting as Receiving Server: Validate domain: " + recipient + "(id " + streamID + ") for OS: " + remoteDomain + "]" );
+
+        log.debug( "Validating domain...");
+
+        // The domain is serviced. Continue with, and return, its normalised form, so that the session is created
+        // for, and the result is reported from, the domain as the local XMPP service knows it.
+        recipient = checkRequest(doc);
+
+        log.debug( "Check if the remote domain already has a connection to the target domain/subdomain" );
+        boolean alreadyExists = false;
+        for (IncomingServerSession session : sessionManager.getIncomingServerSessions(remoteDomain)) {
+            if (recipient.equals(session.getLocalDomain())) {
+                // OF-2425: A detached session has no connection. It can only be resumed on a new connection, after that is authenticated.
+                if (!sessionManager.isMultipleServerConnectionsAllowed() && session.isDetached()) {
+                    log.debug( "Not counting detached session {} as an existing connection.", session.getStreamID() );
+                    continue;
+                }
+                // OF-2425: The remote server can authenticate a domain again on the connection that it already uses for it, for example after resumption.
+                if (!sessionManager.isMultipleServerConnectionsAllowed() && session instanceof LocalSession localSession && localSession.getConnection() == connection) {
+                    log.debug( "Not counting session {}, which uses this connection, as an existing connection.", session.getStreamID() );
+                    continue;
+                }
+                alreadyExists = true;
+            }
+        }
+        if (alreadyExists && !sessionManager.isMultipleServerConnectionsAllowed()) {
+            throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.resource_constraint, PacketError.Type.cancel, "Incoming session already exists"));
+        }
         else {
-            log.debug( "Check if the remote domain already has a connection to the target domain/subdomain" );
-            boolean alreadyExists = false;
-            for (IncomingServerSession session : sessionManager.getIncomingServerSessions(remoteDomain)) {
-                if (recipient.equals(session.getLocalDomain())) {
-                    alreadyExists = true;
-                }
+            log.debug( "Checking to see if the remote server provides stronger authentication based on SASL. If that's the case, dialback-based authentication can be skipped." );
+            if (SASLAuthentication.verifyCertificates(connection.getPeerCertificates(), remoteDomain, true)) {
+                log.debug( "Host authenticated based on SASL. Weaker dialback-based authentication is skipped." );
+                log.debug( "Domain validated successfully!" );
+                return recipient;
             }
-            if (alreadyExists && !sessionManager.isMultipleServerConnectionsAllowed()) {
-                throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.resource_constraint, PacketError.Type.cancel, "Incoming session already exists"));
+
+            log.debug( "Unable to authenticate host based on stronger SASL. Proceeding with dialback..." );
+
+            String key = doc.getTextTrim();
+
+            final Map.Entry<Socket, Boolean> socketToXmppDomain = SocketUtil.createSocketToXmppDomain( remoteDomain, RemoteServerManager.getPortForServer(remoteDomain) );
+
+            if ( socketToXmppDomain == null )
+            {
+                throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.remote_server_not_found, PacketError.Type.cancel, "No server available for verifying key of remote server."));
             }
-            else {
-                log.debug( "Checking to see if the remote server provides stronger authentication based on SASL. If that's the case, dialback-based authentication can be skipped." );
-                if (SASLAuthentication.verifyCertificates(connection.getPeerCertificates(), remoteDomain, true)) {
-                    log.debug( "Host authenticated based on SASL. Weaker dialback-based authentication is skipped." );
-                    log.debug( "Domain validated successfully!" );
-                    return;
-                }
 
-                log.debug( "Unable to authenticate host based on stronger SASL. Proceeding with dialback..." );
+            Socket socket = socketToXmppDomain.getKey();
+            boolean directTLS = socketToXmppDomain.getValue();
 
-                String key = doc.getTextTrim();
-
-                final Map.Entry<Socket, Boolean> socketToXmppDomain = SocketUtil.createSocketToXmppDomain( remoteDomain, RemoteServerManager.getPortForServer(remoteDomain) );
-
-                if ( socketToXmppDomain == null )
-                {
-                    throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.remote_server_not_found, PacketError.Type.cancel, "No server available for verifying key of remote server."));
-                }
-
-                Socket socket = socketToXmppDomain.getKey();
-                boolean directTLS = socketToXmppDomain.getValue();
-
-                VerifyResult result;
+            VerifyResult result;
+            try {
+                log.debug( "Verifying dialback key..." );
+                final SocketAddress socketAddress = socket.getRemoteSocketAddress();
+                log.debug( "Opening a new connection to {} {}.", socketAddress, directTLS ? "using directTLS" : "that is initially not encrypted" );
                 try {
-                    log.debug( "Verifying dialback key..." );
-                    final SocketAddress socketAddress = socket.getRemoteSocketAddress();
-                    log.debug( "Opening a new connection to {} {}.", socketAddress, directTLS ? "using directTLS" : "that is initially not encrypted" );
-                    try {
-                        result = verifyKey( key, streamID, recipient, remoteDomain, socket, directTLS, directTLS );
-                    }
-                    catch (SSLHandshakeException e)
+                    result = verifyKey( key, streamID, recipient, remoteDomain, socket, directTLS, directTLS );
+                }
+                catch (SSLHandshakeException e)
+                {
+                    result = VerifyResult.error;
+                    log.debug( "Verification of dialback key failed due to TLS failure.", e );
+
+                    // The receiving entity is expected to close the socket *without* sending any more data (<failure/> nor </stream>).
+                    // It is probably (see OF-794) best if we, as the initiating entity, therefor don't send any data either.
+                    final SocketAddress oldAddress = socket.getRemoteSocketAddress();
+                    socket.close();
+
+                    if ( !directTLS )
                     {
-                        result = VerifyResult.error;
-                        log.debug( "Verification of dialback key failed due to TLS failure.", e );
+                        log.debug( "Retry without StartTLS... Re-opening socket (with the same remote peer)..." );
 
-                        // The receiving entity is expected to close the socket *without* sending any more data (<failure/> nor </stream>).
-                        // It is probably (see OF-794) best if we, as the initiating entity, therefor don't send any data either.
-                        final SocketAddress oldAddress = socket.getRemoteSocketAddress();
-                        socket.close();
+                        // Retry, without TLS.
+                        socket = new Socket();
+                        socket.connect( oldAddress, RemoteServerManager.getSocketTimeout() );
+                        log.debug( "Successfully re-opened socket! Try to validate dialback key again (without TLS this time)..." );
 
-                        if ( !directTLS )
-                        {
-                            log.debug( "Retry without StartTLS... Re-opening socket (with the same remote peer)..." );
-
-                            // Retry, without TLS.
-                            socket = new Socket();
-                            socket.connect( oldAddress, RemoteServerManager.getSocketTimeout() );
-                            log.debug( "Successfully re-opened socket! Try to validate dialback key again (without TLS this time)..." );
-
-                            result = verifyKey( key, streamID, recipient, remoteDomain, socket, true, directTLS );
-                        }
-                    } catch ( SSLException ex ) {
-                        if ( JiveGlobals.getBooleanProperty(ConnectionSettings.Server.TLS_ON_PLAIN_DETECTION_ALLOW_NONDIRECTTLS_FALLBACK, true) && ex.getMessage().contains( "plaintext connection?" ) ) {
-                            Log.warn( "Plaintext detected on a new connection that is was started in DirectTLS mode (socket address: {}). Attempting to restart the connection in non-DirectTLS mode.", socketAddress );
-                            try {
-                                // Close old socket
-                                socket.close();
-                            } catch ( Exception e ) {
-                                Log.debug( "An exception occurred (and is ignored) while trying to close a socket that was already in an error state.", e );
-                            }
-                            socket = new Socket();
-                            socket.connect( socketAddress, RemoteServerManager.getSocketTimeout() );
-                            result = verifyKey( key, streamID, recipient, remoteDomain, socket, false, false );
-                            directTLS = false; // No error this time? directTLS apparently is 'false'. Change it's value for future usage (if any)
-                            Log.info( "Re-established connection to {}. Proceeding without directTLS.", socketAddress );
-                        } else {
-                            // Do not retry as non-DirectTLS, rethrow the exception.
-                            throw ex;
-                        }
+                        result = verifyKey( key, streamID, recipient, remoteDomain, socket, true, directTLS );
                     }
-
-                    switch(result) {
-                        case valid:
-                            log.debug( "Successfully validated domain!" );
-                            return;
-
-                        case invalid:
-                            throw new ServerDialbackKeyInvalidException(recipient, remoteDomain);
-
-                        default:
-                            break;
+                } catch ( SSLException ex ) {
+                    if ( JiveGlobals.getBooleanProperty(ConnectionSettings.Server.TLS_ON_PLAIN_DETECTION_ALLOW_NONDIRECTTLS_FALLBACK, true) && ex.getMessage().contains( "plaintext connection?" ) ) {
+                        Log.warn( "Plaintext detected on a new connection that is was started in DirectTLS mode (socket address: {}). Attempting to restart the connection in non-DirectTLS mode.", socketAddress );
+                        try {
+                            // Close old socket
+                            socket.close();
+                        } catch ( Exception e ) {
+                            Log.debug( "An exception occurred (and is ignored) while trying to close a socket that was already in an error state.", e );
+                        }
+                        socket = new Socket();
+                        socket.connect( socketAddress, RemoteServerManager.getSocketTimeout() );
+                        result = verifyKey( key, streamID, recipient, remoteDomain, socket, false, false );
+                        directTLS = false; // No error this time? directTLS apparently is 'false'. Change it's value for future usage (if any)
+                        Log.info( "Re-established connection to {}. Proceeding without directTLS.", socketAddress );
+                    } else {
+                        // Do not retry as non-DirectTLS, rethrow the exception.
+                        throw ex;
                     }
-                    throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError( PacketError.Condition.remote_server_timeout, PacketError.Type.cancel, "Key verification did not complete (the Authoritative Server likely returned an error or a time out occurred)."));
                 }
-                catch (ServerDialbackKeyInvalidException | ServerDialbackErrorException e) {
-                    throw e;
+
+                switch(result) {
+                    case valid:
+                        log.debug( "Successfully validated domain!" );
+                        return recipient;
+
+                    case invalid:
+                        throw new ServerDialbackKeyInvalidException(recipient, remoteDomain);
+
+                    default:
+                        break;
                 }
-                catch (Exception e) {
-                    throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.remote_server_timeout, PacketError.Type.cancel, "Authoritative server failed"), e);
-                }
+                throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError( PacketError.Condition.remote_server_timeout, PacketError.Type.cancel, "Key verification did not complete (the Authoritative Server likely returned an error or a time out occurred)."));
+            }
+            catch (ServerDialbackKeyInvalidException | ServerDialbackErrorException e) {
+                throw e;
+            }
+            catch (Exception e) {
+                throw new ServerDialbackErrorException(recipient, remoteDomain, new PacketError(PacketError.Condition.remote_server_timeout, PacketError.Type.cancel, "Authoritative server failed"), e);
             }
         }
     }
 
-    private boolean isHostUnknown(String recipient) {
-        boolean host_unknown = !domainPair.getLocal().equals(recipient);
-        // If the recipient does not match the local domain then check if it matches a subdomain. This
-        // trick is useful when subdomains of this server are registered in the DNS so remote
-        // servers may establish connections directly to a subdomain of this server
-        if (host_unknown && recipient.contains(domainPair.getLocal())) {
-            host_unknown = !routingTable.hasComponentRoute(new JID(recipient));
-        }
-
-        if (host_unknown) {
-            host_unknown = !Trunking.isTrunkingEnabledFor(recipient);
-        }
-        return host_unknown;
+    /**
+     * Checks if the domain that the remote server addresses is not serviced by the local XMPP service. Subdomains of its
+     * XMPP domain are serviced when they have a component route, which is useful when they are registered in the DNS so
+     * that remote servers can establish connections directly to them.
+     *
+     * XEP-0220 requires the 'to' attribute on dialback requests, so a request that has none is for an unknown host.
+     *
+     * @param recipient the domain addressed by the remote server (can be null).
+     * @return true if the domain is not serviced by the local XMPP service.
+     * @see ServerStanzaHandler#isLocallyServiced(String)
+     */
+    boolean isHostUnknown(String recipient) {
+        return recipient == null || !ServerStanzaHandler.isLocallyServiced(recipient);
     }
 
     private VerifyResult sendVerifyKey(String key, StreamID streamID, String recipient, String remoteDomain, Writer writer, XMPPPacketReader reader, Socket socket, boolean skipTLS, boolean directTLS) throws IOException, XmlPullParserException, RemoteConnectionFailedException {

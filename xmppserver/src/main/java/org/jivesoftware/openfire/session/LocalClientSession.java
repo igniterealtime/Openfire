@@ -32,6 +32,7 @@ import org.jivesoftware.openfire.nio.XMLLightweightParser;
 import org.jivesoftware.openfire.privacy.PrivacyList;
 import org.jivesoftware.openfire.privacy.PrivacyListManager;
 import org.jivesoftware.openfire.roster.RosterManager;
+import org.jivesoftware.openfire.streammanagement.AnsweringStreamManager;
 import org.jivesoftware.openfire.streammanagement.StreamManager;
 import org.jivesoftware.openfire.user.PresenceEventDispatcher;
 import org.jivesoftware.openfire.user.UserNotFoundException;
@@ -830,6 +831,17 @@ public class LocalClientSession extends LocalSession implements ClientSession {
         }
     }
 
+    /**
+     * Get XEP-0198 Stream manager for session. On this type of session, Openfire answers requests of the peer.
+     *
+     * @return The StreamManager for the session.
+     */
+    @Override
+    public AnsweringStreamManager getStreamManager() {
+        // OF-2425: StreamManager#forSession creates an AnsweringStreamManager for this type of session.
+        return (AnsweringStreamManager) super.getStreamManager();
+    }
+
     @Override
     public List<Element> getAvailableStreamFeatures() {
         final Connection connection = conn;
@@ -1041,16 +1053,18 @@ public class LocalClientSession extends LocalSession implements ClientSession {
         if (!streamManager.isEnabled()) {
             // Push stanzas to the client.
             for (final Packet stanzaToPush : stanzasToPush) {
-                if (conn != null) {
-                    conn.deliver(stanzaToPush);
+                final Connection connection = conn; // Read once, as the session can be detached at any time.
+                if (connection != null) {
+                    connection.deliver(stanzaToPush);
                 }
             }
         } else {
             synchronized (streamManager) {
                 // Push stanzas to the client.
                 for (final Packet stanzaToPush : stanzasToPush) {
-                    if (conn != null) {
-                        conn.deliver(stanzaToPush);
+                    final Connection connection = conn; // Read once, as the session can be detached at any time.
+                    if (connection != null) {
+                        connection.deliver(stanzaToPush);
                     }
                     streamManager.sentStanza(stanzaToPush);
                 }

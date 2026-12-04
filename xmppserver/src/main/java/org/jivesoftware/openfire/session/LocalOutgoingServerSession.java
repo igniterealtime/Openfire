@@ -17,8 +17,6 @@
 package org.jivesoftware.openfire.session;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.Interner;
-import com.google.common.collect.Interners;
 import org.dom4j.Element;
 import org.jivesoftware.openfire.*;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
@@ -27,10 +25,13 @@ import org.jivesoftware.openfire.nio.NettySessionInitializer;
 import org.jivesoftware.openfire.nio.NetworkEntityUnreachableException;
 import org.jivesoftware.openfire.server.OutgoingServerSocketReader;
 import org.jivesoftware.openfire.server.RemoteServerManager;
-import org.jivesoftware.openfire.server.ServerDialback;
+import org.jivesoftware.openfire.server.diagnostics.AttemptRecorder;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
 import org.jivesoftware.openfire.spi.ConnectionListener;
 import org.jivesoftware.openfire.spi.ConnectionType;
+import org.jivesoftware.openfire.streammanagement.OutboundResumeRequest;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
+import org.jivesoftware.openfire.streammanagement.StreamManager;
 import org.jivesoftware.util.SystemProperty;
 import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
@@ -39,17 +40,24 @@ import org.slf4j.helpers.MessageFormatter;
 import org.xmpp.packet.*;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.TimerTask;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 /**
@@ -65,11 +73,11 @@ import java.util.stream.Collectors;
  * to the remote server. The remote server will reject and close the connection if a
  * non-authenticated domain tries to send a packet through this connection.<p>
  *
- * Once the connection has been established with the remote server and at least a domain has been
- * authenticated then a new route will be added to the routing table for this connection. For
- * optimization reasons the same outgoing connection will be used even if the remote server has
- * several hostnames. However, different routes will be created in the routing table for each
- * hostname of the remote server.
+ * Once the connection has been established with the remote server, at least a domain has been
+ * authenticated, and negotiation of Stream Management has finished, then a new route will be added
+ * to the routing table for this connection. For optimization reasons the same outgoing connection
+ * will be used even if the remote server has several hostnames. However, different routes will be
+ * created in the routing table for each hostname of the remote server.
  *
  * @author Gaston Dombiak
  */
@@ -77,7 +85,6 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
 
     private static final Logger Log = LoggerFactory.getLogger(LocalOutgoingServerSession.class);
 
-    private static final Interner<JID> remoteAuthMutex = Interners.newWeakInterner();
 
     /**
      * Controls the S2S outgoing session initialise timeout time in seconds
@@ -87,6 +94,22 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
         .setDefaultValue(Duration.ofSeconds(10))
         .setMinValue(Duration.ZERO)
         .setChronoUnit(ChronoUnit.SECONDS)
+        .setDynamic(true)
+        .build();
+
+    /**
+     * Maximum time to wait, after authentication of a new outgoing server session, for the remote server to answer a
+     * request to enable Stream Management. The session is not used before it answers or this time has passed. This is
+     * also the time to wait for the remote server to answer a request to resume the stream of a detached session on a
+     * new connection, after which that connection is closed and another attempt is made, until the detach timeout of
+     * the session has passed (see {@link #resumeOnNewConnection()}), and the longest time to spend connecting to the
+     * location that the remote server named for resuming the stream (see {@link #getLocationForResumptionAttempt()}).
+     */
+    public static final SystemProperty<Duration> STREAM_MANAGEMENT_NEGOTIATION_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.server.session.stream-management-negotiation-timeout")
+        .setDefaultValue(Duration.ofSeconds(5))
+        .setMinValue(Duration.ZERO)
+        .setChronoUnit(ChronoUnit.MILLIS)
         .setDynamic(true)
         .build();
 
@@ -101,20 +124,63 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
         .setDynamic(true)
         .build();
 
-    private OutgoingServerSocketReader socketReader;
-    private final Collection<DomainPair> outgoingDomainPairs = new HashSet<>();
+    /**
+     * Runs the attempts to resume the stream of a detached session on a new connection (see {@link #startResumption()}).
+     */
+    @VisibleForTesting
+    static volatile Executor resumptionExecutor = task -> TaskEngine.getInstance().submit(task);
+
+    /**
+     * The time to wait after the first failed attempt to resume the stream of a detached session on a new connection,
+     * before the next attempt. It doubles after each failed attempt, up to {@link #RESUMPTION_RETRY_MAXIMUM_DELAY}.
+     */
+    private static final Duration RESUMPTION_RETRY_INITIAL_DELAY = Duration.ofSeconds(1);
+
+    /**
+     * The longest time to wait after a failed attempt to resume the stream of a detached session, before the next attempt.
+     */
+    private static final Duration RESUMPTION_RETRY_MAXIMUM_DELAY = Duration.ofSeconds(30);
+
+    /**
+     * Runs a task once the provided time has passed: the next attempt to resume the stream of a detached session on a
+     * new connection, after an attempt failed (see {@link #resumeOnNewConnection()}).
+     */
+    @VisibleForTesting
+    static volatile BiConsumer<Runnable, Duration> resumptionRetryScheduler = (task, delay) -> TaskEngine.getInstance().schedule(new TimerTask() {
+        @Override
+        public void run() {
+            task.run();
+        }
+    }, delay);
+
+    /**
+     * The domain pairs that are authenticated on this session. They are added by the threads that authenticate them, and
+     * read by other threads, such as those that route stanzas, the close listener and cluster tasks (OF-3420).
+     */
+    private final Collection<DomainPair> outgoingDomainPairs = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The moment from which the time that this session is kept while it is detached is measured (see
+     * {@link #getDetachedSince()}), or null when it has never been detached.
+     */
+    private volatile Instant detachedSince;
+
+    /**
+     * The number of attempts to resume the stream of this session that failed since it was most recently detached.
+     * Reset when the first attempt starts, and otherwise changed only by the thread that runs an attempt, as one attempt
+     * runs at a time.
+     */
+    private volatile int failedResumptionAttempts;
 
     /**
      * Authenticates the local domain to the remote domain. Once authenticated the remote domain can be expected to
      * start accepting data from the local domain.
      *
-     * This implementation will attempt to re-use an existing connection. A connection is deemed re-usable when it is either:
-     * <ul>
-     *     <li>authenticated to the remote domain itself, or:</li>
-     *     <li>authenticated to a sub- or superdomain of the remote domain AND offers dialback.</li>
-     * </ul>
+     * An existing connection is re-used when it is authenticated for the domain pair. Otherwise, a new connection is
+     * created: a connection is not used to authenticate a domain pair other than those it was authenticated for.
      *
-     * When no re-usable connection exists, a new connection will be created.
+     * A session that is detached, while its stream can be resumed, stays the route for its domain pair, which is then
+     * authenticated already. Any other domain pair gets a new connection, as it does while that session is connected.
      *
      * DNS will be used to find hosts for the remote domain. When DNS records do not specify a port, port 5269 will be
      * used unless this default is overridden by the <b>xmpp.server.socket.remotePort</b> property.
@@ -125,11 +191,42 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
      */
     public static DomainAuthResult authenticateDomain(final DomainPair domainPair)
     {
+        // The recorder needs both domains; a missing one is refused below, as an invalid remote domain, or later.
+        return authenticateDomain(domainPair, new AttemptRecorder(Objects.requireNonNullElse(domainPair.getLocal(), ""), Objects.requireNonNullElse(domainPair.getRemote(), "")));
+    }
+
+    /**
+     * Authenticates the local domain to the remote domain, as {@link #authenticateDomain(DomainPair)}, recording the
+     * attempt's milestones and outcome in the given recorder. The recorded milestones are also appended to the
+     * returned diagnostic log.
+     *
+     * @param domainPair the local and remote domain for which authentication is to be established.
+     * @param recorder records the milestones and outcome of this attempt; may be read by other threads meanwhile.
+     * @return a {@link DomainAuthResult} indicating whether authentication succeeded, with the diagnostic log.
+     */
+    public static DomainAuthResult authenticateDomain(@Nonnull final DomainPair domainPair, @Nonnull final AttemptRecorder recorder)
+    {
+        final DomainAuthResult result = authenticateDomain(domainPair, recorder, new ArrayList<>());
+        AttemptRecorder.safely(() -> {
+            if (!result.isSuccess()) {
+                recorder.finish(AttemptRecorder.Outcome.FAILED);
+            } else if (recorder.getOutcome() == AttemptRecorder.Outcome.IN_PROGRESS) {
+                // Success without a new connection: an existing session was used.
+                recorder.finish(AttemptRecorder.Outcome.REUSED_SESSION);
+            }
+        });
+        final List<String> diagnosticLog = new ArrayList<>(result.getDiagnosticLog());
+        diagnosticLog.addAll(AttemptRecorder.safely(recorder::describe, List.of()));
+        // Recorded last: it marks the attempt as finished for anyone waiting on it.
+        AttemptRecorder.safely(() -> recorder.diagnosticLog(diagnosticLog));
+        return result.isSuccess() ? DomainAuthResult.success(diagnosticLog) : DomainAuthResult.failure(diagnosticLog);
+    }
+
+    private static DomainAuthResult authenticateDomain(final DomainPair domainPair, final AttemptRecorder recorder, final List<String> diagnosticLog)
+    {
         final String localDomain = domainPair.getLocal();
         final String remoteDomain = domainPair.getRemote();
         final Logger log = LoggerFactory.getLogger( Log.getName() + "[Authenticate local domain: '" + localDomain + "' to remote domain: '" + remoteDomain + "']" );
-
-        final List<String> diagnosticLog = new ArrayList<>();
 
         log.debug( "Start domain authentication ..." );
         diagnosticLog.add("DEBUG: Start domain authentication ...");
@@ -149,7 +246,6 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
 
             log.debug( "Searching for pre-existing outgoing sessions to the remote domain (if one exists, it will be re-used) ..." );
             diagnosticLog.add("DEBUG: Searching for pre-existing outgoing sessions to the remote domain (if one exists, it will be re-used) ...");
-            OutgoingServerSession session;
             SessionManager sessionManager = SessionManager.getInstance();
             if (sessionManager == null) {
                 // Server is shutting down while we are trying to create a new s2s connection
@@ -157,129 +253,56 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
                 diagnosticLog.add("WARN: Unable to authenticate: a SessionManager instance is not available. This should not occur unless Openfire is starting up or shutting down.");
                 return DomainAuthResult.failure(diagnosticLog);
             }
-            session = sessionManager.getOutgoingServerSession(domainPair);
-            if (session != null && session.checkOutgoingDomainPair(domainPair))
+            final OutgoingServerSession existing = sessionManager.getOutgoingServerSession(domainPair);
+            if (existing != null && existing.checkOutgoingDomainPair(domainPair))
             {
                 // Do nothing since the domain has already been authenticated.
                 log.debug( "Authentication successful (domain was already authenticated in the pre-existing session)." );
                 diagnosticLog.add("DEBUG: Authentication successful (domain was already authenticated in the pre-existing session).");
                 //inform all listeners as well.
-                ServerSessionEventDispatcher.dispatchEvent(session, ServerSessionEventDispatcher.EventType.session_created);
+                ServerSessionEventDispatcher.dispatchEvent(existing, ServerSessionEventDispatcher.EventType.session_created);
                 return DomainAuthResult.success(diagnosticLog);
             }
-            if (session != null && !session.isUsingServerDialback() )
-            {
-                log.debug( "Dialback was not used for '{}'. This session cannot be re-used.", domainPair );
-                diagnosticLog.add("DEBUG: " + fmt("Dialback was not used for '{}'. This session cannot be re-used.", domainPair));
-                session = null;
-            }
+            // OF-3470: each domain pair gets a connection of its own. An existing connection is not used to authenticate
+            // another domain pair on it (dialback multiplexing, XEP-0220 section 2.6).
+            OutgoingServerSession session = null;
+            try {
+                log.debug("No existing session is authenticated for this domain pair. Creating a new session ...");
+                diagnosticLog.add("DEBUG: No existing session is authenticated for this domain pair. Creating a new session ...");
+                int port = RemoteServerManager.getPortForServer(remoteDomain);
+                session = createOutgoingSession(domainPair, port, diagnosticLog, recorder);
+                if (session != null) {
+                    log.debug("Created a new session.");
+                    diagnosticLog.add("DEBUG: Created a new session.");
 
-            if (session == null)
-            {
-                log.debug( "There are no pre-existing outgoing sessions to the remote domain itself. Searching for pre-existing outgoing sessions to super- or subdomains of the remote domain (if one exists, it might be re-usable) ..." );
-                diagnosticLog.add("DEBUG: There are no pre-existing outgoing sessions to the remote domain itself. Searching for pre-existing outgoing sessions to super- or subdomains of the remote domain (if one exists, it might be re-usable) ...");
-
-                for ( IncomingServerSession incomingSession : sessionManager.getIncomingServerSessions( remoteDomain ) )
-                {
-                    // These are the remote domains that are allowed to send data to the local domain - expected to be sub- or superdomains of remoteDomain
-                    for ( String otherRemoteDomain : incomingSession.getValidatedDomains() )
-                    {
-                        // See if there's an outgoing session to any of the (other) domains hosted by the remote domain.
-                        session = sessionManager.getOutgoingServerSession( new DomainPair(localDomain, otherRemoteDomain) );
-                        if (session != null)
-                        {
-                            log.debug( "An outgoing session to a different domain ('{}') hosted on the remote domain was found.", otherRemoteDomain );
-                            diagnosticLog.add("DEBUG: " + fmt("An outgoing session to a different domain ('{}') hosted on the remote domain was found.", otherRemoteDomain));
-
-                            // As this sub/superdomain is different from the original remote domain, we need to check if it supports dialback.
-                            if ( session.isUsingServerDialback() )
-                            {
-                                log.debug( "Dialback was used for '{}'. This session can be re-used.", otherRemoteDomain );
-                                diagnosticLog.add("DEBUG: " + fmt("Dialback was used for '{}'. This session can be re-used.", otherRemoteDomain));
-                                break;
-                            }
-                            else
-                            {
-                                log.debug( "Dialback was not used for '{}'. This session cannot be re-used.", otherRemoteDomain );
-                                diagnosticLog.add("DEBUG: " + fmt("Dialback was not used for '{}'. This session cannot be re-used.", otherRemoteDomain));
-                                session = null;
-                            }
+                    session.addOutgoingDomainPair(domainPair);
+                    try {
+                        sessionManager.outgoingServerSessionCreated((LocalOutgoingServerSession) session);
+                    } catch (Exception e) {
+                        log.debug("Failed to register close listener for newly created session to '{}'. Rolling back route registration to prevent an orphaned route.", remoteDomain, e);
+                        diagnosticLog.add("DEBUG: " + fmt("Failed to register close listener for newly created session to '{}'. Rolling back route registration to prevent an orphaned route.", remoteDomain) + " - " + e);
+                        // Explicitly remove all routes that were just added, as the close listener that would normally do so may never have been registered.
+                        for (DomainPair pair : session.getOutgoingDomainPairs()) {
+                            XMPPServer.getInstance().getRoutingTable().removeServerRoute(pair);
                         }
+                        throw e;
                     }
-                }
 
-                if (session == null) {
-                    log.debug( "There are no pre-existing session to other domains hosted on the remote domain." );
-                    diagnosticLog.add("DEBUG: There are no pre-existing session to other domains hosted on the remote domain.");
-                }
-            }
-
-            if ( session != null )
-            {
-                log.debug( "A pre-existing session can be re-used. The session was established using server dialback so it is possible to do piggybacking to authenticate more domains." );
-                diagnosticLog.add("DEBUG: A pre-existing session can be re-used. The session was established using server dialback so it is possible to do piggybacking to authenticate more domains.");
-                if ( session.checkOutgoingDomainPair(domainPair) )
-                {
-                    // Do nothing since the domain has already been authenticated.
-                    log.debug( "Authentication successful (domain was already authenticated in the pre-existing session)." );
-                    diagnosticLog.add("DEBUG: Authentication successful (domain was already authenticated in the pre-existing session).");
+                    log.debug("Authentication successful.");
+                    diagnosticLog.add("DEBUG: Authentication successful.");
+                    //inform all listeners as well.
+                    ServerSessionEventDispatcher.dispatchEvent(session, ServerSessionEventDispatcher.EventType.session_created);
                     return DomainAuthResult.success(diagnosticLog);
-                }
-
-                // A session already exists so authenticate the domain using that session.
-                if ( session.authenticateSubdomain(domainPair) )
-                {
-                    log.debug( "Authentication successful (domain authentication was added using a pre-existing session)." );
-                    diagnosticLog.add("DEBUG: Authentication successful (domain authentication was added using a pre-existing session).");
-                    return DomainAuthResult.success(diagnosticLog);
-                }
-                else
-                {
-                    log.warn( "Unable to authenticate: Unable to add authentication to pre-exising session." );
-                    diagnosticLog.add("WARN: Unable to authenticate: Unable to add authentication to pre-exising session.");
+                } else {
+                    log.warn("Unable to authenticate: Fail to create new session.");
+                    diagnosticLog.add("WARN: Unable to authenticate: Fail to create new session.");
                     return DomainAuthResult.failure(diagnosticLog);
                 }
-            }
-            else
-            {
-                try {
-                    log.debug("Unable to re-use an existing session. Creating a new session ...");
-                    diagnosticLog.add("DEBUG: Unable to re-use an existing session. Creating a new session ...");
-                    int port = RemoteServerManager.getPortForServer(remoteDomain);
-                    session = createOutgoingSession(domainPair, port, diagnosticLog);
-                    if (session != null) {
-                        log.debug("Created a new session.");
-                        diagnosticLog.add("DEBUG: Created a new session.");
-
-                        session.addOutgoingDomainPair(domainPair);
-                        try {
-                            sessionManager.outgoingServerSessionCreated((LocalOutgoingServerSession) session);
-                        } catch (Exception e) {
-                            log.debug("Failed to register close listener for newly created session to '{}'. Rolling back route registration to prevent an orphaned route.", remoteDomain, e);
-                            diagnosticLog.add("DEBUG: " + fmt("Failed to register close listener for newly created session to '{}'. Rolling back route registration to prevent an orphaned route.", remoteDomain) + " - " + e);
-                            // Explicitly remove all routes that were just added, as the close listener that would normally do so may never have been registered.
-                            for (DomainPair pair : session.getOutgoingDomainPairs()) {
-                                XMPPServer.getInstance().getRoutingTable().removeServerRoute(pair);
-                            }
-                            throw e;
-                        }
-
-                        log.debug("Authentication successful.");
-                        diagnosticLog.add("DEBUG: Authentication successful.");
-                        //inform all listeners as well.
-                        ServerSessionEventDispatcher.dispatchEvent(session, ServerSessionEventDispatcher.EventType.session_created);
-                        return DomainAuthResult.success(diagnosticLog);
-                    } else {
-                        log.warn("Unable to authenticate: Fail to create new session.");
-                        diagnosticLog.add("WARN: Unable to authenticate: Fail to create new session.");
-                        return DomainAuthResult.failure(diagnosticLog);
-                    }
-                } catch (Exception e) {
-                    if (session != null) {
-                        session.close();
-                    }
-                    throw e;
+            } catch (Exception e) {
+                if (session != null) {
+                    session.close();
                 }
+                throw e;
             }
         }
         catch (Exception e)
@@ -306,11 +329,12 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
      *
      * @param domainPair the local and remote domain for which a session is to be established.
      * @param port default port to use to establish the connection.
+     * @param recorder records the milestones of the attempt, and whether it produced a session.
      * @return new outgoing session to a remote domain, or null.
      */
     @VisibleForTesting
-    static LocalOutgoingServerSession createOutgoingSession(@Nonnull final DomainPair domainPair, int port) {
-        return createOutgoingSession(domainPair, port, new ArrayList<>());
+    static LocalOutgoingServerSession createOutgoingSession(@Nonnull final DomainPair domainPair, int port, @Nonnull final AttemptRecorder recorder) {
+        return createOutgoingSession(domainPair, port, new ArrayList<>(), recorder);
     }
 
     /**
@@ -320,9 +344,16 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
      * @param domainPair    the local and remote domain for which a session is to be established.
      * @param port          default port to use to establish the connection.
      * @param diagnosticLog mutable list to which human-readable, level-prefixed diagnostic entries are appended.
+     * @param recorder      records the milestones of the attempt, and whether it produced a session.
      * @return new outgoing session to a remote domain, or null.
      */
-    private static LocalOutgoingServerSession createOutgoingSession(@Nonnull final DomainPair domainPair, int port, @Nonnull final List<String> diagnosticLog) {
+    private static LocalOutgoingServerSession createOutgoingSession(@Nonnull final DomainPair domainPair, int port, @Nonnull final List<String> diagnosticLog, @Nonnull final AttemptRecorder recorder) {
+        final LocalOutgoingServerSession session = connect(domainPair, port, diagnosticLog, recorder);
+        AttemptRecorder.safely(() -> recorder.finish(session == null ? AttemptRecorder.Outcome.FAILED : AttemptRecorder.Outcome.NEW_SESSION));
+        return session;
+    }
+
+    private static LocalOutgoingServerSession connect(@Nonnull final DomainPair domainPair, int port, @Nonnull final List<String> diagnosticLog, @Nonnull final AttemptRecorder recorder) {
         final Logger log = LoggerFactory.getLogger(Log.getName() + "[Create outgoing session for: " + domainPair + "]");
 
         log.debug("Creating new session...");
@@ -332,11 +363,16 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
             .getInstance()
             .getConnectionManager()
             .getListener(ConnectionType.SOCKET_S2S, false);
-        NettySessionInitializer sessionInitialiser = new NettySessionInitializer(domainPair, port);
+        NettySessionInitializer sessionInitialiser = new NettySessionInitializer(domainPair, port, recorder);
         try {
             // Wait for the future to give us a session...
             // Set a read timeout so that we don't keep waiting forever
-            return (LocalOutgoingServerSession) sessionInitialiser.init(listener).get(INITIALISE_TIMEOUT_SECONDS.getValue().getSeconds(), TimeUnit.SECONDS);
+            final LocalOutgoingServerSession session = (LocalOutgoingServerSession) sessionInitialiser.init(listener).get(INITIALISE_TIMEOUT_SECONDS.getValue().getSeconds(), TimeUnit.SECONDS);
+            if (session != null && !awaitStreamManagementNegotiation(session, log, diagnosticLog)) {
+                sessionInitialiser.stop();
+                return null;
+            }
+            return session;
         } catch (NetworkEntityUnreachableException e) {
             Log.warn("Cannot connect to XMPP domain '{}' (from '{}'): Unable to create a socket connection to a host that associated " +
                 "to the domain. This is typically caused by an outage (the remote server may be turned off) or a network configuration " +
@@ -348,6 +384,8 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
                 "network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.).",
                 domainPair.getRemote(), domainPair.getLocal(), INITIALISE_TIMEOUT_SECONDS.getValue());
             diagnosticLog.add("WARN: " + fmt("Cannot connect to XMPP domain '{}' (from '{}'): The connection attempt timed out after {}. This is typically caused by a network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.).", domainPair.getRemote(), domainPair.getLocal(), INITIALISE_TIMEOUT_SECONDS.getValue()));
+            // Recorded before stopping, so that the close that follows is not taken for the remote closing the connection.
+            AttemptRecorder.safely(() -> recorder.gaveUpWaiting(INITIALISE_TIMEOUT_SECONDS.getValue()));
             sessionInitialiser.stop();
         } catch (Exception e) {
             // This might be RFC6120, section 5.4.2.2 "Failure Case" or even an unrelated problem. Handle 'normally'.
@@ -359,13 +397,60 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
         return null;
     }
 
+    /**
+     * Waits until negotiation of Stream Management on a new, authenticated session has finished, so that the session is
+     * not used before then: until the remote server enabled or refused Stream Management, or Openfire decided not to ask
+     * for it, for example because the remote server does not offer it. The wait ends early when the connection closes,
+     * and ends after {@link #STREAM_MANAGEMENT_NEGOTIATION_TIMEOUT} otherwise.
+     *
+     * When Stream Management is disabled for servers, and has not been requested on the session, this does not wait.
+     *
+     * @param session       the new session.
+     * @param log           the logger to log the outcome to.
+     * @param diagnosticLog mutable list to which human-readable, level-prefixed diagnostic entries are appended.
+     * @return false if the connection closed before negotiation finished, otherwise true.
+     * @throws InterruptedException if the thread is interrupted while waiting.
+     */
+    private static boolean awaitStreamManagementNegotiation(@Nonnull final LocalOutgoingServerSession session, @Nonnull final Logger log, @Nonnull final List<String> diagnosticLog) throws InterruptedException
+    {
+        final RequestingStreamManager streamManager = session.getStreamManager();
+        final CompletableFuture<RequestingStreamManager.EnableRequestStatus> outcome = streamManager.getNegotiationOutcome();
+        // OF-2425: after SASL EXTERNAL, the features that tell whether Stream Management is offered may not have arrived yet. Without the setting, there is no need to know.
+        if (!outcome.isDone() && !StreamManager.SERVER_ACTIVE.getValue() && streamManager.getEnableRequestStatus() == RequestingStreamManager.EnableRequestStatus.NOT_SENT) {
+            log.trace("Not waiting for negotiation of Stream Management on session {}, as it is disabled for servers and was not requested.", session);
+            return true;
+        }
+
+        final Duration timeout = STREAM_MANAGEMENT_NEGOTIATION_TIMEOUT.getValue();
+        final CompletableFuture<Void> closed = session.getConnection().getCloseFuture().toCompletableFuture();
+        try {
+            CompletableFuture.anyOf(outcome, closed).get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            log.debug("Negotiation of Stream Management did not finish within {} (request status: {}). Using session {} without waiting further.", timeout, streamManager.getEnableRequestStatus(), session);
+            diagnosticLog.add("DEBUG: " + fmt("Negotiation of Stream Management did not finish within {} (request status: {}). Using the session without waiting further.", timeout, streamManager.getEnableRequestStatus()));
+            return true;
+        } catch (ExecutionException e) {
+            // Only the close future can complete exceptionally. That also means that the connection closed.
+            log.trace("The close future of session {} completed exceptionally.", session, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        }
+
+        if (!outcome.isDone()) {
+            log.debug("The connection of session {} closed before negotiation of Stream Management finished (request status: {}). The session is not used.", session, streamManager.getEnableRequestStatus());
+            diagnosticLog.add("DEBUG: " + fmt("The connection closed before negotiation of Stream Management finished (request status: {}). The session is not used.", streamManager.getEnableRequestStatus()));
+            return false;
+        }
+        return true;
+    }
+
     private static boolean configDoesNotRequireTls(ConnectionConfiguration listenerConfiguration) {
         return listenerConfiguration.getTlsPolicy() != Connection.TLSPolicy.required;
     }
 
     public LocalOutgoingServerSession(String localDomain, Connection connection, OutgoingServerSocketReader socketReader, StreamID streamID) {
         super(localDomain, connection, streamID);
-        this.socketReader = socketReader;
         socketReader.setSession(this);
     }
 
@@ -376,24 +461,53 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
     @Override
     boolean canDeliver(@Nonnull final Packet stanza) {
         final DomainPair domainPair = new DomainPair(stanza.getFrom().getDomain(), stanza.getTo().getDomain());
-        boolean processed = true;
-        synchronized (remoteAuthMutex.intern(new JID(null, domainPair.getRemote(), null))) {
-            if (!checkOutgoingDomainPair(domainPair) && !authenticateSubdomain(domainPair)) {
-                // Return error since sender domain was not validated by remote server
-                processed = false;
-            }
-        }
-        if (!processed) {
+        if (!checkOutgoingDomainPair(domainPair)) {
+            // OF-3470: the domain pair is not authenticated on this session, and is not authenticated on it now either.
+            Log.debug("Not sending stanza {} on session {}, which is not authenticated for domain pair {}. Returning an error to the sender.", stanza.getID(), getStreamID(), domainPair);
             returnErrorToSenderAsync(stanza);
+            return false;
         }
-        return processed;
+        return true;
     }
 
+    /**
+     * Delivers a stanza to the remote server.
+     *
+     * While the connection of the session is broken and its stream can be resumed, and while the session is detached,
+     * the stanza is queued on the stream manager, behind the unacknowledged stanzas, rather than sent (see
+     * {@link RequestingStreamManager#queue(Packet, boolean)}), until the stream is resumed and the queued stanzas are
+     * sent (see {@link RequestingStreamManager#onResume(JID, long)}). Otherwise, a stanza for a connection that is closed, or
+     * for a session that has ended, is routed again once the connection is torn down.
+     *
+     * @param packet the stanza to deliver.
+     * @throws UnauthorizedException if the connection refuses the stanza.
+     */
     @Override
     void deliver(Packet packet) throws UnauthorizedException {
-        if (!conn.isClosed()) {
-            conn.deliver(packet);
+        final RequestingStreamManager streamManager = getStreamManager();
+        // OF-2425: read once, as detaching the session sets it to null.
+        final Connection connection = conn;
+        final boolean open = connection != null && !connection.isClosed();
+        // OF-2425: as for clients (OF-2921), the lock is only taken while sent stanzas are counted, so that they are numbered in the order in which they are sent.
+        // Also while Stream Management can still be requested, so that a stanza is counted exactly when the peer counts it: when it follows <enable/>.
+        final RequestingStreamManager.EnableRequestStatus status = streamManager.getEnableRequestStatus();
+        if (open && !streamManager.isEnabled() && (status == RequestingStreamManager.EnableRequestStatus.REFUSED || status == RequestingStreamManager.EnableRequestStatus.SKIPPED)) {
+            connection.deliver(packet);
             return;
+        }
+        synchronized (streamManager) {
+            // OF-2425: read again under the lock, as the session may have been resumed on a new connection meanwhile, which happens under this lock.
+            final Connection current = conn;
+            final boolean currentOpen = current != null && !current.isClosed();
+            // OF-2425: decided under the lock, so that no stanza is sent once stanzas are queued (ADR-013).
+            if (streamManager.queue(packet, !currentOpen)) {
+                return;
+            }
+            if (currentOpen) {
+                current.deliver(packet);
+                streamManager.sentStanza(packet);
+                return;
+            }
         }
 
         // Guard against a double bounce: if re-routing this error stanza fails (i.e. the remote server is still
@@ -411,8 +525,10 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
         Log.info("Connection to {} is closed; will attempt re-delivery once teardown completes.", packet.getTo());
 
         final Packet stanza = packet.createCopy(); // Make a defensive copy before scheduling the callback to ensure that the original data gets rescheduled.
+        RequestingStreamManager.copyRoutedAgainMarker(packet, stanza); // OF-2425: a stanza that was sent again must not be sent again a second time.
         final long timeoutSeconds = REDELIVERY_TIMEOUT_SECONDS.getValue().toSeconds();
-        final CompletableFuture<Void> closeFuture = conn.getCloseFuture().toCompletableFuture();
+        // OF-2425: a session that was detached and then ended has no connection, and its routes are removed already.
+        final CompletableFuture<Void> closeFuture = connection == null ? CompletableFuture.completedFuture(null) : connection.getCloseFuture().toCompletableFuture();
         final CompletableFuture<Void> timeoutFuture = new CompletableFuture<>();
         CompletableFuture.delayedExecutor(timeoutSeconds, TimeUnit.SECONDS)
             .execute(() -> timeoutFuture.completeExceptionally(new TimeoutException("Timed out waiting for connection teardown.")));
@@ -438,20 +554,18 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
             });
     }
 
+    /**
+     * Does not authenticate the domain pair: a session is not used to authenticate a domain pair other than those it was
+     * authenticated for. A new session is created for it instead, by {@link #authenticateDomain(DomainPair)}.
+     *
+     * @param domainPair the local and remote domain for which authentication was requested.
+     * @return false
+     * @deprecated A session is no longer used to authenticate more domain pairs (dialback multiplexing).
+     */
     @Override
+    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
     public boolean authenticateSubdomain(@Nonnull final DomainPair domainPair) {
-        if (!isUsingServerDialback()) {
-            /*
-             * We cannot do this reliably; but this code should be unreachable.
-             */
-            return false;
-        }
-        ServerDialback method = new ServerDialback(getConnection(), domainPair);
-        if (method.authenticateDomain(socketReader, getStreamID().getID())) {
-            // Add the validated domain as an authenticated domain
-            addOutgoingDomainPair(domainPair);
-            return true;
-        }
+        Log.debug("Not authenticating domain pair {} on session {}: a session is not used to authenticate more domain pairs.", domainPair, getStreamID());
         return false;
     }
 
@@ -508,6 +622,317 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
                 Log.error("Error returning error to sender. Original packet: {}", packet, e);
             }
         });
+    }
+
+    /**
+     * Sets the session to detached mode, indicating that the underlying connection has been closed. From then on,
+     * stanzas that are delivered to the session are queued rather than sent. The routes of the session are kept.
+     *
+     * The time that the session is kept while detached is measured from this moment, unless the session was resumed
+     * before, and the remote server did not acknowledge anything on the resumed stream (see
+     * {@link #getDetachedSince()}).
+     */
+    @Override
+    public void setDetached() {
+        // OF-2425: Started before the connection is released, so that no stanza that is delivered meanwhile is sent instead of queued.
+        getStreamManager().startQueueing();
+        super.setDetached();
+    }
+
+    /**
+     * Sets the session to detached mode, as {@link #setDetached()} does, but only when the session still uses the
+     * provided connection, which must be closed (see {@link LocalSession#setDetachedIfConnectionIs(Connection)}).
+     * Stanzas are queued from the moment at which the session is detached.
+     *
+     * @param connection the closed connection that the session must still use to be detached.
+     * @return true if the session is detached, false if it no longer uses the provided connection.
+     */
+    @Override
+    public boolean setDetachedIfConnectionIs(@Nonnull final Connection connection) {
+        if (!super.setDetachedIfConnectionIs(connection)) {
+            return false;
+        }
+        // OF-2425: Started after detaching, as the stream manager lock is not taken under the session lock. Until then, stanzas are queued as the connection is closed.
+        getStreamManager().startQueueing();
+        return true;
+    }
+
+    @Override
+    protected void beforeDetached() {
+        // OF-2425: Set before the session is registered as detached, as the cleanup task measures from it (ADR-013).
+        if (detachedSince == null || getStreamManager().isAcknowledgedSinceResumption()) {
+            detachedSince = Instant.now();
+        } else {
+            Log.debug("Session '{}' ({}) is detached again before its resumed stream was acknowledged. It is kept while detached for as long as when it was detached at {}.", address, streamID, detachedSince);
+        }
+    }
+
+    /**
+     * Returns the moment from which the time that this session is kept while it is detached is measured, which also
+     * limits the attempts to resume its stream (see {@link SessionManager#getDetachTimeout(LocalSession)}).
+     *
+     * This is the moment at which the session was most recently detached, unless it was resumed before that, and the
+     * remote server did not acknowledge anything on the resumed stream before it broke again (see
+     * {@link RequestingStreamManager#isAcknowledgedSinceResumption()}). It is then the moment at which it was detached
+     * before it was resumed, so that a stream that is resumed and breaks again before it works is not kept for longer
+     * than one detach timeout in total.
+     *
+     * @return the moment from which the time that this session is detached is measured, or null if it was never detached.
+     */
+    public Instant getDetachedSince()
+    {
+        return detachedSince;
+    }
+
+    /**
+     * Returns how much longer this session is kept while it is detached, before it is ended: the time until its detach
+     * timeout (see {@link SessionManager#getDetachTimeout(LocalSession)}) has passed since {@link #getDetachedSince()}.
+     *
+     * @return the time left, which is zero when that time has passed, or null when the session was never detached.
+     */
+    @Nullable
+    public Duration getTimeLeftWhileDetached()
+    {
+        final Duration timeout = sessionManager.getDetachTimeout(this);
+        final Instant since = detachedSince;
+        if (since == null) {
+            return null;
+        }
+        final Duration left = Duration.between(Instant.now(), since.plus(timeout));
+        return left.isNegative() ? Duration.ZERO : left;
+    }
+
+    /**
+     * Starts an attempt to resume the stream of this session, which is detached, on a new connection, on another thread
+     * (see {@link #resumeOnNewConnection()}).
+     */
+    public void startResumption()
+    {
+        Log.debug("Starting an attempt to resume the stream of detached session {} on a new connection.", this);
+        failedResumptionAttempts = 0;
+        resumptionExecutor.execute(this::resumeOnNewConnection);
+    }
+
+    /**
+     * The outcome of an attempt to resume the stream of a detached session on a new connection.
+     */
+    private enum ResumptionOutcome {
+        /**
+         * The remote server answered the request to resume the stream, and the processing of that answer takes care of
+         * the session.
+         */
+        ANSWERED,
+
+        /**
+         * The attempt failed in a way that another attempt may not, such as a connection that could not be opened or
+         * authenticated, or a request that the remote server did not answer in time.
+         */
+        TRY_AGAIN,
+
+        /**
+         * The attempt failed in a way that another attempt would too, such as a remote domain that may not be accessed,
+         * or a remote server that does not offer the version of Stream Management of the stream.
+         */
+        GIVE_UP
+    }
+
+    /**
+     * Attempts to resume the stream of this session, which is detached, on a new connection (XEP-0198 § 5).
+     *
+     * A new connection is opened from this cluster node to the remote domain of this session, and the domain pair of the
+     * local and remote domain for which this session was created is authenticated on it, as for a new session. In the
+     * first attempt, the location that the remote server named is connected to first (see
+     * {@link #getLocationForResumptionAttempt()}). The remote server is then asked to resume the stream of this session,
+     * instead of enabling Stream Management (see
+     * {@link OutboundResumeRequest#send(LocalOutgoingServerSession, Collection)}). The session of the new connection is
+     * not made a route, and no event is dispatched for it: when the stream is resumed, the connection is attached to
+     * this session (see {@link #resumeWithConnectionOf(LocalOutgoingServerSession, long)}).
+     *
+     * When no connection can be opened or authenticated, or the remote server does not answer within
+     * {@link #STREAM_MANAGEMENT_NEGOTIATION_TIMEOUT}, the new connection is closed, and another attempt is made after a
+     * delay that doubles after each failed attempt (see {@link #scheduleNextResumptionAttempt()}). When the remote domain
+     * is not accessible, or the remote server does not offer the version of Stream Management of this stream, the new
+     * connection is closed, and this session is ended, as when it is not resumed in time (see
+     * {@link SessionManager#terminateDetached(LocalSession)}). When the remote server answers, the processing of that
+     * answer takes care of this session: {@code <failed/>} ends it, without another attempt. Before the new connection
+     * is closed after a failed attempt, the request to resume the stream on it is given up (see
+     * {@link NettySessionInitializer#abandonResume()}), so that an answer that arrives later is ignored. An attempt is
+     * not made for a session that is no longer detached.
+     */
+    @VisibleForTesting
+    void resumeOnNewConnection()
+    {
+        if (!isDetached()) {
+            Log.debug("Not attempting to resume session {}, as it is no longer detached: it was resumed or ended.", this);
+            return;
+        }
+        final DomainPair domainPair = new DomainPair(getServerName(), getAddress().getDomain());
+        NettySessionInitializer initialiser = null;
+        ResumptionOutcome outcome = ResumptionOutcome.TRY_AGAIN;
+        try {
+            if (!RemoteServerManager.canAccess(domainPair.getRemote())) {
+                Log.debug("Not resuming detached session {}, as remote domain '{}' is not accessible according to the configuration.", this, domainPair.getRemote());
+                outcome = ResumptionOutcome.GIVE_UP;
+                return;
+            }
+            final int port = RemoteServerManager.getPortForServer(domainPair.getRemote());
+            final ConnectionListener listener = XMPPServer.getInstance().getConnectionManager().getListener(ConnectionType.SOCKET_S2S, false);
+            initialiser = new NettySessionInitializer(domainPair, port, this, getLocationForResumptionAttempt());
+            final LocalSession provider = initialiser.init(listener).get(INITIALISE_TIMEOUT_SECONDS.getValue().getSeconds(), TimeUnit.SECONDS);
+            if (!(provider instanceof LocalOutgoingServerSession connectionProvider)) {
+                Log.debug("Unable to resume detached session {}, as no new connection for {} could be authenticated: {}", this, domainPair, provider);
+                return;
+            }
+            outcome = awaitResumption(connectionProvider);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Log.debug("Interrupted while resuming detached session {} on a new connection for {}.", this, domainPair, e);
+            outcome = ResumptionOutcome.GIVE_UP;
+        } catch (Exception e) {
+            // OF-2425: Connecting keeps an interrupt, and reports it as another exception: not attempted again then, as when interrupted while waiting.
+            if (Thread.currentThread().isInterrupted()) {
+                outcome = ResumptionOutcome.GIVE_UP;
+            }
+            Log.debug("Unable to resume detached session {} on a new connection for {} (interrupted: {}).", this, domainPair, outcome == ResumptionOutcome.GIVE_UP, e);
+        } finally {
+            // OF-2425: Given up before the connection is closed or another attempt is made, so that a late answer on this connection is ignored.
+            if (outcome != ResumptionOutcome.ANSWERED && initialiser != null && !initialiser.abandonResume()) {
+                Log.debug("The remote server answered the request to resume detached session {} after the attempt failed (outcome: {}). The processing of that answer takes care of the session.", this, outcome);
+                outcome = ResumptionOutcome.ANSWERED;
+            }
+            if (outcome != ResumptionOutcome.ANSWERED) {
+                if (initialiser != null) {
+                    initialiser.stop();
+                }
+                if (outcome != ResumptionOutcome.TRY_AGAIN || !scheduleNextResumptionAttempt()) {
+                    Log.debug("Ending detached session {}, as its stream was not resumed on a new connection (outcome: {}, failed attempts: {}).", this, outcome, failedResumptionAttempts);
+                    sessionManager.terminateDetached(this);
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns the location to connect to first, in the next attempt to resume the stream of this session on a new
+     * connection: the location that the remote server named for that when it enabled Stream Management (XEP-0198 § 3,
+     * see {@link RequestingStreamManager#getPeerLocation()}). It is used in the first attempt after the session was
+     * detached only. When that attempt fails, whether to connect to the location or after connecting, later attempts
+     * connect to the hosts of the remote domain, as for any new connection.
+     *
+     * @return the location to connect to first, or null when there is none, or the location was tried before.
+     */
+    @Nullable
+    @VisibleForTesting
+    String getLocationForResumptionAttempt()
+    {
+        if (failedResumptionAttempts > 0) {
+            return null;
+        }
+        return getStreamManager().getPeerLocation();
+    }
+
+    /**
+     * Schedules another attempt to resume the stream of this session after an attempt failed, unless that attempt would
+     * start after the session is to be ended: once the detach timeout of this session (see
+     * {@link SessionManager#getDetachTimeout(LocalSession)}) has passed since {@link #getDetachedSince()}. The first
+     * attempt is made after {@link #RESUMPTION_RETRY_INITIAL_DELAY}, and the delay doubles after each failed attempt, up
+     * to {@link #RESUMPTION_RETRY_MAXIMUM_DELAY}.
+     *
+     * @return true if another attempt is scheduled, false if the caller is to end this session.
+     */
+    private boolean scheduleNextResumptionAttempt()
+    {
+        final int failed = ++failedResumptionAttempts;
+        final Duration delay = RESUMPTION_RETRY_INITIAL_DELAY.multipliedBy(1L << Math.min(failed - 1, 30));
+        final Duration nextDelay = delay.compareTo(RESUMPTION_RETRY_MAXIMUM_DELAY) > 0 ? RESUMPTION_RETRY_MAXIMUM_DELAY : delay;
+        final Duration timeout = sessionManager.getDetachTimeout(this);
+        final Instant since = detachedSince;
+        if (!timeout.isNegative() && since != null && !Instant.now().plus(nextDelay).isBefore(since.plus(timeout))) {
+            Log.debug("Not attempting again to resume detached session {} after {} failed attempt(s), as the next attempt, in {}, would start after the session is to be ended: {} after {}.", this, failed, nextDelay, timeout, since);
+            return false;
+        }
+        Log.debug("Attempting again to resume detached session {} in {}, after {} failed attempt(s).", this, nextDelay, failed);
+        resumptionRetryScheduler.accept(this::resumeOnNewConnection, nextDelay);
+        return true;
+    }
+
+    /**
+     * Waits for the remote server to answer the request to resume the stream of this session on the connection of
+     * another session, and gives up on that request when it is not answered in time, or not sent.
+     *
+     * @param connectionProvider the session of the new connection.
+     * @return {@link ResumptionOutcome#ANSWERED} when the remote server answered the request, in which case the processing
+     * of that answer takes care of this session; otherwise, the request was given up: {@link ResumptionOutcome#GIVE_UP}
+     * when it was not sent, as the stream cannot be resumed on the new connection, or {@link ResumptionOutcome#TRY_AGAIN}
+     * when it was not answered in time, or the connection closed first.
+     * @throws InterruptedException if the thread is interrupted while waiting.
+     */
+    @Nonnull
+    private ResumptionOutcome awaitResumption(@Nonnull final LocalOutgoingServerSession connectionProvider) throws InterruptedException
+    {
+        final RequestingStreamManager streamManager = connectionProvider.getStreamManager();
+        // OF-2425: A connection that this session took over already is no longer the connection of the provider.
+        final Connection connection = connectionProvider.getConnection();
+        final CompletableFuture<Void> closed = connection == null ? CompletableFuture.completedFuture(null) : connection.getCloseFuture().toCompletableFuture();
+        final Duration timeout = STREAM_MANAGEMENT_NEGOTIATION_TIMEOUT.getValue();
+        try {
+            CompletableFuture.anyOf(streamManager.getResumeRequest().getFinished(), closed).get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            Log.debug("The remote server did not answer the request to resume the stream of session {} on the connection of session {} within {} (request status: {}).", this, connectionProvider, timeout, streamManager.getResumeRequest().getStatus());
+        } catch (ExecutionException e) {
+            // Only the close future can complete exceptionally. That also means that the connection closed.
+            Log.trace("The close future of the connection of session {} completed exceptionally.", connectionProvider, e);
+        }
+        // OF-2425: A request that was not sent, while the handler finished with it, cannot be sent on another connection either.
+        final boolean notSent = streamManager.getResumeRequest().getFinished().isDone() && streamManager.getResumeRequest().getStatus() == OutboundResumeRequest.Status.NOT_SENT;
+        if (!streamManager.getResumeRequest().abandon()) {
+            return ResumptionOutcome.ANSWERED;
+        }
+        return notSent ? ResumptionOutcome.GIVE_UP : ResumptionOutcome.TRY_AGAIN;
+    }
+
+    /**
+     * Resumes the stream of this session, which is detached, with the connection of another session, of which the
+     * remote server resumed the stream with {@code <resumed/>}: this session takes over that connection, and sends the
+     * stanzas that the remote server did not receive, followed by the stanzas that were queued while it was detached
+     * (see {@link RequestingStreamManager#onResume(JID, long)}). The other session is not used after this.
+     *
+     * This session is first taken from the detached sessions, so that it is not ended while it is resumed. When that
+     * fails, because it was ended meanwhile, nothing is changed. Once resumed, this session reports the authentication
+     * method of the connection that it took over, and a close listener is registered on that connection, as for a new
+     * session.
+     *
+     * @param connectionProvider the session of the connection on which the stream is resumed.
+     * @param h the number of stanzas that the remote server reports to have handled, which the caller validated.
+     * @return true if the stream is resumed, false if this session could not be taken from the detached sessions.
+     */
+    public boolean resumeWithConnectionOf(@Nonnull final LocalOutgoingServerSession connectionProvider, final long h)
+    {
+        // OF-3420: Claimed before the connection is moved, so that SessionManager#terminateDetached does not end a session that is resumed.
+        if (!sessionManager.removeDetached(this)) {
+            Log.debug("Not resuming session {} on the connection of session {}, as it is no longer detached.", this, connectionProvider);
+            return false;
+        }
+        final AuthenticationMethod method = connectionProvider.getAuthenticationMethod();
+        Log.debug("Resuming session {} on the connection of session {}, authenticated with {} (h: {}).", this, connectionProvider, method, h);
+        if (method != null) {
+            // OF-2425: The method was cleared when the former connection closed (LocalServerSession#setStatus).
+            setAuthenticationMethod(method);
+        }
+        reattach(connectionProvider, h);
+        sessionManager.outgoingServerSessionCreated(this);
+        return true;
+    }
+
+    /**
+     * Get XEP-0198 Stream manager for session. On this type of session, Openfire asks the peer for Stream Management.
+     *
+     * @return The StreamManager for the session.
+     */
+    @Override
+    public RequestingStreamManager getStreamManager() {
+        // OF-2425: StreamManager#forSession creates a RequestingStreamManager for this type of session.
+        return (RequestingStreamManager) super.getStreamManager();
     }
 
     @Override

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.muc;
 
+import org.dom4j.Element;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.group.ConcurrentGroupList;
 import org.jivesoftware.openfire.group.ConcurrentGroupMap;
@@ -22,10 +23,12 @@ import org.jivesoftware.openfire.muc.spi.FMUCMode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
+import org.xmpp.packet.Presence;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -40,6 +43,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -61,12 +67,12 @@ public class MUCRoomTest {
 
     @BeforeEach
     public void setup() throws Exception {
-        doReturn("conference").when(mockService).getServiceName();
+        lenient().doReturn("conference").when(mockService).getServiceName();
         doReturn("conference.example.org").when(mockService).getServiceDomain();
 
-        when(mockMUCManager.getMultiUserChatService(anyString())).thenReturn(mockService);
+        lenient().when(mockMUCManager.getMultiUserChatService(anyString())).thenReturn(mockService);
         //when(mockMUCManager.getMultiUserChatService((JID)any())).thenReturn(mockService);
-        when(xmppServer.getMultiUserChatManager()).thenReturn(mockMUCManager);
+        lenient().when(xmppServer.getMultiUserChatManager()).thenReturn(mockMUCManager);
 
         //noinspection deprecation
         XMPPServer.setInstance(xmppServer);
@@ -212,6 +218,65 @@ public class MUCRoomTest {
         assertEquals(input.canSendPrivateMessage(), ((MUCRoom) result).canSendPrivateMessage());
 
         //assertEquals(input.getCachedSize(), ((MUCOccupant) result).getCachedSize());
+    }
+
+    /**
+     * Verifies that a broadcast presence update is sent as 'self-presence' (with status code 110) to the occupant that
+     * is the subject of the update (as identified by the 'from' address), and not to the occupant that is addressed in
+     * the 'to' address of the stanza (which is chosen by the client that sent it).
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3454">OF-3454</a>
+     */
+    @Test
+    public void testSelfPresenceSentToSubjectNotToAddressee() throws Exception
+    {
+        // Setup test fixture.
+        final JID subjectOccupantJID = new JID("room", "conference.example.org", "alice");
+        final JID addresseeOccupantJID = new JID("room", "conference.example.org", "bob");
+
+        final MUCOccupant subject = mock(MUCOccupant.class);
+        when(subject.getOccupantJID()).thenReturn(subjectOccupantJID);
+        final MUCOccupant addressee = mock(MUCOccupant.class);
+        when(addressee.getOccupantJID()).thenReturn(addresseeOccupantJID);
+
+        // Give each occupant a stored presence from its own room address, so that an implementation that identifies the
+        // subject through the stored presence is tested on routing, not stopped by a null presence (OF-3454).
+        final Presence subjectStoredPresence = new Presence();
+        subjectStoredPresence.setFrom(subjectOccupantJID);
+        lenient().when(subject.getPresence()).thenReturn(subjectStoredPresence);
+        final Presence addresseeStoredPresence = new Presence();
+        addresseeStoredPresence.setFrom(addresseeOccupantJID);
+        lenient().when(addressee.getPresence()).thenReturn(addresseeStoredPresence);
+
+        final MUCRoom room = new MUCRoom();
+        populateField(room, "mucService", mockService);
+        populateField(room, "name", "room");
+        populateField(room, "occupants", new CopyOnWriteArrayList<>(List.of(subject, addressee)));
+        populateField(room, "canAnyoneDiscoverJID", true);
+
+        final Presence presence = new Presence(Presence.Type.unavailable);
+        presence.setFrom(subjectOccupantJID);
+        presence.setTo(addresseeOccupantJID); // Client-chosen address that does not identify the subject.
+        presence.addChildElement("x", "http://jabber.org/protocol/muc#user").addElement("item").addAttribute("role", "none");
+
+        // Execute system under test.
+        room.broadcast(presence, false);
+
+        // Verify result.
+        final ArgumentCaptor<Presence> toSubject = ArgumentCaptor.forClass(Presence.class);
+        verify(subject).send(toSubject.capture());
+        final ArgumentCaptor<Presence> toAddressee = ArgumentCaptor.forClass(Presence.class);
+        verify(addressee).send(toAddressee.capture());
+        assertTrue(hasStatusCode(toSubject.getValue(), "110"), "The occupant that is the subject of the presence update should receive it as self-presence (status code 110).");
+        assertFalse(hasStatusCode(toAddressee.getValue(), "110"), "An occupant that is addressed in the 'to' of the presence, but is not its subject, should not receive it as self-presence (status code 110).");
+    }
+
+    /**
+     * Checks if a MUC presence stanza contains a particular status code.
+     */
+    private static boolean hasStatusCode(final Presence presence, final String code) {
+        final Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        return x != null && x.elements("status").stream().anyMatch(status -> code.equals(status.attributeValue("code")));
     }
 
     public static <E> void populateField(final E object, final String fieldName, final Object value) throws NoSuchFieldException, IllegalAccessException {

@@ -217,7 +217,7 @@
         <c:if test="${restartNeeded}">
             <admin:infobox type="warning">
                 <fmt:message key="ssl.certificates.keystore.restart_server">
-                    <fmt:param value="<a href='server-restart.jsp?page=security-keystore.jsp&connectionType=${connectionType}'>"/>
+                    <fmt:param value="<a href='server-restart.jsp?csrf=${csrf}&page=security-keystore.jsp&connectionType=${connectionType}'>"/>
                     <fmt:param value="</a>"/>
                 </fmt:message>
             </admin:infobox>

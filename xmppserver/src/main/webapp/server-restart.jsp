@@ -17,7 +17,10 @@
 <%@ page contentType="text/html; charset=UTF-8" %>
 <%@ page errorPage="error.jsp" %>
 <%@ page import="org.jivesoftware.openfire.XMPPServer" %>
+<%@ page import="org.jivesoftware.util.CookieUtils" %>
+<%@ page import="org.jivesoftware.util.ParamUtils" %>
 
+<%@ taglib uri="admin" prefix="admin" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/core" prefix="c" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/fmt" prefix="fmt" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/functions" prefix="fn" %>
@@ -26,20 +29,42 @@
 <% admin.init( request, response, session, application, out ); %>
 
 <%
-    // Log the event
-    admin.logEvent( "restarted the http server", null );
-    XMPPServer.getInstance().restartHTTPServer();
+    // Restarting the HTTP server is a state-changing action: require the csrf token, like the other admin pages do.
+    Cookie csrfCookie = CookieUtils.getCookie(request, "csrf");
+    String csrfParam = ParamUtils.getParameter(request, "csrf");
+
+    final boolean csrfError = csrfCookie == null || csrfParam == null || !csrfCookie.getValue().equals(csrfParam);
+    pageContext.setAttribute( "csrfError", csrfError );
+
+    if ( !csrfError )
+    {
+        // Log the event
+        admin.logEvent( "restarted the http server", null );
+        XMPPServer.getInstance().restartHTTPServer();
+    }
 %>
 <c:set var="redirectPage" value="login.jsp?url=${fn:escapeXml(page)}&username=${admin.authToken.username}"/>
 <html>
 <head>
     <title><fmt:message key="server-restart.title"/></title>
     <meta name="pageID" content="server-settings"/>
-    <meta http-equiv="refresh" content="5; URL=${redirectPage}">
+    <c:if test="${not csrfError}">
+        <meta http-equiv="refresh" content="5; URL=${redirectPage}">
+    </c:if>
 </head>
-<body><fmt:message key="server-restart.info">
-    <fmt:param value="<a href=\"${redirectPage}\">"/>
-    <fmt:param value="</a>"/>
-</fmt:message>
+<body>
+<c:choose>
+    <c:when test="${csrfError}">
+        <admin:infobox type="error">
+            <fmt:message key="global.csrf.failed" />
+        </admin:infobox>
+    </c:when>
+    <c:otherwise>
+        <fmt:message key="server-restart.info">
+            <fmt:param value="<a href=\"${redirectPage}\">"/>
+            <fmt:param value="</a>"/>
+        </fmt:message>
+    </c:otherwise>
+</c:choose>
 </body>
 </html>

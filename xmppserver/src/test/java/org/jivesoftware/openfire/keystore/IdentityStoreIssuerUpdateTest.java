@@ -20,6 +20,7 @@ import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.asn1.x500.style.IETFUtils;
 import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.XMPPServerInfo;
 import org.jivesoftware.util.CertificateManager;
 import org.jivesoftware.util.JiveGlobals;
 import org.junit.jupiter.api.AfterAll;
@@ -45,6 +46,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.doReturn;
 
 /**
  * Unit tests that verify the functionality of {@link IdentityStore#updateIssuerOfSelfSignedCertificates(String, String, String, String, String)}.
@@ -142,6 +144,34 @@ public class IdentityStoreIssuerUpdateTest
         assertEquals( CITY, rdnValue( issuer, BCStyle.L ), "the issuer must carry the provided city" );
         assertEquals( STATE, rdnValue( issuer, BCStyle.ST ), "the issuer must carry the provided state" );
         assertEquals( COUNTRY, rdnValue( issuer, BCStyle.C ), "the issuer must carry the provided country code" );
+        assertEquals( issuer, subject, "the re-signed certificate must have the same subject as issuer" );
+    }
+
+    /**
+     * Verifies that the issuer details can be updated when the XMPP domain name is longer than 64 characters (the
+     * RFC 5280 upper bound for a common name, which Bouncy Castle enforces from version 1.85 when building a name from
+     * a string), with the full domain name as the common name.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3484">OF-3484</a>
+     */
+    @Test
+    public void testSelfSignedCertificateGetsNewIssuerForDomainLongerThan64Characters() throws Exception
+    {
+        // Setup fixture.
+        final String longDomain = "a".repeat( 53 ) + ".example.org"; // 65 characters
+        final XMPPServerInfo serverInfo = XMPPServer.getInstance().getServerInfo();
+        doReturn( longDomain ).when( serverInfo ).getXMPPDomain();
+
+        // Execute system under test.
+        identityStore.updateIssuerOfSelfSignedCertificates( OU, O, CITY, STATE, COUNTRY );
+
+        // Verify result.
+        final X509Certificate result = (X509Certificate) identityStore.getStore().getCertificate( SELF_SIGNED_ALIAS );
+        final X500Name issuer = X500Name.getInstance( result.getIssuerX500Principal().getEncoded() );
+        final X500Name subject = X500Name.getInstance( result.getSubjectX500Principal().getEncoded() );
+
+        assertEquals( longDomain, rdnValue( issuer, BCStyle.CN ), "the issuer common name must be the full XMPP domain" );
+        assertEquals( OU, rdnValue( issuer, BCStyle.OU ), "the issuer must carry the provided organisational unit" );
         assertEquals( issuer, subject, "the re-signed certificate must have the same subject as issuer" );
     }
 

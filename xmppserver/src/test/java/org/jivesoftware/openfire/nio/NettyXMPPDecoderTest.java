@@ -20,15 +20,24 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.ssl.NotSslRecordException;
+import org.jivesoftware.openfire.server.diagnostics.AttemptMilestones;
+import org.jivesoftware.openfire.server.diagnostics.AttemptRecorder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.xmpp.packet.StreamError;
 
 import javax.net.ssl.SSLHandshakeException;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Unit tests that verify the functionality as implemented in {@link NettyXMPPDecoder}.
@@ -137,6 +146,88 @@ public class NettyXMPPDecoderTest {
 
         // Verify results: channel should be closed after an SSL handshake exception.
         assertFalse(channel.isOpen(), "Channel should be closed after an SSL handshake exception.");
+    }
+
+    /**
+     * Asserts that when the remote server's rejection of the handshake arrives after this server completed its side of
+     * it (as it does over TLS 1.3 when the remote rejects this server's certificate), the rejection replaces the
+     * completed handshake on the attempt's recorder.
+     */
+    @Test
+    public void testExceptionCaughtRecordsHandshakeRejectedAfterCompletion() {
+        // Setup test fixture.
+        final AttemptRecorder recorder = negotiatedRecorder();
+        final NettyConnection connection = connectionOnChannel(Optional.of(recorder));
+        // An alert from the remote, with no CertificateException behind it: this server did not reject a certificate.
+        final DecoderException cause = new DecoderException(new SSLHandshakeException("Received fatal alert: certificate_unknown"));
+
+        // Execute system under test.
+        channel.pipeline().fireExceptionCaught(cause);
+        channel.runPendingTasks();
+
+        // Verify results.
+        assertEquals(AttemptMilestones.Tls.Outcome.HANDSHAKE_FAILED, recorder.snapshot().getTls().map(AttemptMilestones.Tls::outcome).orElse(null), "the remote's rejection must replace the handshake that this server completed before it arrived");
+        verify(connection, times(1).description("the connection must be closed after the remote rejected the handshake")).close();
+    }
+
+    /**
+     * Asserts that a connection reset after this server completed the handshake leaves the completed handshake on the
+     * attempt's recorder: a reset says nothing about the handshake.
+     */
+    @Test
+    public void testExceptionCaughtLeavesCompletedHandshakeRecordedOnConnectionReset() {
+        // Setup test fixture.
+        final AttemptRecorder recorder = negotiatedRecorder();
+        final NettyConnection connection = connectionOnChannel(Optional.of(recorder));
+        final DecoderException cause = new DecoderException(new SocketException("Connection reset"));
+
+        // Execute system under test.
+        channel.pipeline().fireExceptionCaught(cause);
+        channel.runPendingTasks();
+
+        // Verify results.
+        assertEquals(AttemptMilestones.Tls.Outcome.NEGOTIATED, recorder.snapshot().getTls().map(AttemptMilestones.Tls::outcome).orElse(null), "a connection reset must not change how the completed handshake is recorded");
+        verify(connection, times(1).description("the connection must be closed after it was reset")).close(any(StreamError.class));
+    }
+
+    /**
+     * Asserts that a rejected handshake on a connection that has no attempt recorder (an inbound connection) still
+     * closes the connection.
+     */
+    @Test
+    public void testExceptionCaughtClosesConnectionWithoutAttemptRecorderOnSslHandshakeError() {
+        // Setup test fixture.
+        final NettyConnection connection = connectionOnChannel(Optional.empty());
+        final DecoderException cause = new DecoderException(new SSLHandshakeException("Received fatal alert: certificate_unknown"));
+
+        // Execute system under test.
+        channel.pipeline().fireExceptionCaught(cause);
+        channel.runPendingTasks();
+
+        // Verify results.
+        verify(connection, times(1).description("a connection without an attempt recorder must still be closed after a rejected handshake")).close();
+    }
+
+    /**
+     * @return a recorder on which this server completed a TLS 1.3 handshake.
+     */
+    private static AttemptRecorder negotiatedRecorder() {
+        final AttemptRecorder recorder = new AttemptRecorder("example.org", "remote.example.com");
+        recorder.negotiated(AttemptMilestones.Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        return recorder;
+    }
+
+    /**
+     * Associates a connection stub with the channel, as the connection handler does once the connection is set up.
+     *
+     * @param recorder the attempt recorder the connection returns.
+     * @return the connection stub.
+     */
+    private NettyConnection connectionOnChannel(final Optional<AttemptRecorder> recorder) {
+        final NettyConnection connection = mock(NettyConnection.class);
+        doReturn(recorder).when(connection).getAttemptRecorder();
+        channel.attr(NettyConnectionHandler.CONNECTION).set(connection);
+        return connection;
     }
 
     /**

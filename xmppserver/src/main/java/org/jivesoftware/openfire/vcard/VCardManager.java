@@ -217,10 +217,11 @@ public class VCardManager extends BasicModule implements ServerFeaturesProvider 
             throw new UnsupportedOperationException("VCard provider is read-only.");
         }
         Element oldVCard = getOrLoadVCard(username);
+        vcardCache.remove(username);
+        // Always delete from the backend store, even when no vCard could be loaded: a stored vCard that cannot be loaded
+        // (for example, because it cannot be parsed) would otherwise outlive the user that it belongs to.
+        provider.deleteVCard(username);
         if (oldVCard != null) {
-            vcardCache.remove(username);
-            // Delete the property from the DB if it was present in memory
-            provider.deleteVCard(username);
             // Alert listeners that a vCard has been deleted
             VCardEventDispatcher.dispatchVCardDeleted(username, oldVCard);
         }

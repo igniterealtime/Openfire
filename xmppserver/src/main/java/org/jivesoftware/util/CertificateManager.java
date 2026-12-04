@@ -639,11 +639,11 @@ public class CertificateManager {
         PublicKey pubKey = kp.getPublic();
         PrivateKey privKey = kp.getPrivate();
 
-        byte[] serno = new byte[8];
-        SecureRandom random = SecureRandom.getInstance("SHA1PRNG");
-        random.setSeed((new Date().getTime()));
-        random.nextBytes(serno);
-        BigInteger serial = (new java.math.BigInteger(serno)).abs();
+        // The JVM's default SecureRandom is available on every JVM, including in FIPS mode, and seeds itself from the
+        // operating system. Do not name an algorithm or set a seed here.
+        final byte[] serno = new byte[8];
+        new SecureRandom().nextBytes(serno);
+        final BigInteger serial = new BigInteger(serno).abs();
 
         X500Name issuerDN = issuerBuilder.build();
         X500Name subjectDN = subjectBuilder.build();

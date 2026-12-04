@@ -170,8 +170,23 @@ public class AdminConsolePlugin implements Plugin {
     public static final SystemProperty<String> ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE = SystemProperty.Builder.ofType(String.class)
         .setKey("adminConsole.CSP.responsevalue")
         .setDynamic(true)
-        .setDefaultValue("default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; base-uri 'self'; form-action 'self'; img-src 'self' igniterealtime.org;")
+        .setDefaultValue("default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; base-uri 'self'; form-action 'self'; img-src 'self' igniterealtime.org; frame-ancestors 'self';")
         .build();
+
+    /**
+     * Stores the Content Security Policy entered on the Admin Console Access page. An empty value, or one equal to the
+     * default, is not stored, so that the default applies and a later change of the default reaches this installation.
+     *
+     * @param value the value entered (can be null).
+     */
+    public static void saveContentSecurityPolicyResponseValue(final String value) {
+        final String trimmed = value == null ? "" : value.trim();
+        if (trimmed.isEmpty() || trimmed.equals(ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE.getDefaultValue())) {
+            ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE.setValue(null);
+        } else {
+            ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE.setValue(trimmed);
+        }
+    }
 
     /**
      * Random secret used by JVM to allow SSO. Only other cluster nodes can use this secret

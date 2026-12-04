@@ -36,12 +36,19 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.SocketChannel;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -479,6 +486,48 @@ public class SocketUtilTest
     {
         assertEquals("127.0.0.1:5269", SocketUtil.endpoint(new InetSocketAddress(InetAddress.getLoopbackAddress(), 5269)), "an IPv4 endpoint must read as address and port");
         assertEquals("[0:0:0:0:0:0:0:1]:5269", SocketUtil.endpoint(new InetSocketAddress("::1", 5269)), "an IPv6 address must be bracketed so its port is readable");
+    }
+
+    @Test
+    public void testConnectionPublishedAfterResolverFinishesIsReturned() throws Exception
+    {
+        final Thread resolver = new Thread(() -> {});
+        resolver.start();
+        resolver.join();
+
+        try (final SocketChannel channel = SocketChannel.open()) {
+            final Map.Entry<SocketChannel, Boolean> connection = Map.entry(channel, false);
+            final Future<Map.Entry<SocketChannel, Boolean>> failure = CompletableFuture.completedFuture(null);
+            final Future<Map.Entry<SocketChannel, Boolean>> success = CompletableFuture.completedFuture(connection);
+            final LinkedBlockingQueue<Future<Map.Entry<SocketChannel, Boolean>>> completed = new LinkedBlockingQueue<>() {
+                @Override
+                public Future<Map.Entry<SocketChannel, Boolean>> poll(final long timeout, final TimeUnit unit) throws InterruptedException {
+                    if (isEmpty()) {
+                        add(failure);
+                        add(success);
+                    }
+                    return super.poll(timeout, unit);
+                }
+            };
+
+            final Map.Entry<SocketChannel, Boolean> result = SocketUtil.awaitConnection(
+                resolver, completed, List.of(failure, success), Instant.now().plus(Duration.ofSeconds(5)), DOMAIN);
+
+            assertSame(connection, result, "a successful connection published after the resolver finishes must be returned, even after a failed attempt");
+        }
+    }
+
+    @Test
+    public void testNoConnectionAttemptsAfterResolverFinishes() throws Exception
+    {
+        final Thread resolver = new Thread(() -> {});
+        resolver.start();
+        resolver.join();
+
+        final Map.Entry<SocketChannel, Boolean> result = SocketUtil.awaitConnection(
+            resolver, new LinkedBlockingQueue<>(), List.of(), Instant.now().plus(Duration.ofSeconds(5)), DOMAIN);
+
+        assertNull(result, "a finished resolver with no connection attempts must not produce a connection");
     }
 
     // Recording during a real attempt

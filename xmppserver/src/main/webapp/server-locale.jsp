@@ -1,6 +1,6 @@
 <%--
   -
-  - Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -140,6 +140,14 @@
         <tbody>
             <tr>
                 <td>
+                    <input type="radio" name="localeCode" value="bg" <%= ("bg".equals(locale.toString()) ? "checked" : "") %> id="bg" />
+                </td>
+                <td colspan="2">
+                    <label for="bg">Български (bg)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
                     <input type="radio" name="localeCode" value="cs_CZ" <%= ("cs_CZ".equals(locale.toString()) ? "checked" : "") %> id="cs_CZ" />
                 </td>
                 <td colspan="2">
@@ -152,6 +160,14 @@
                 </td>
                 <td colspan="2">
                     <label for="de">Deutsch (de)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="el" <%= ("el".equals(locale.toString()) ? "checked" : "") %> id="el" />
+                </td>
+                <td colspan="2">
+                    <label for="el">Ελληνικά (el)</label>
                 </td>
             </tr>
             <tr>
@@ -172,10 +188,26 @@
             </tr>
             <tr>
                 <td>
+                    <input type="radio" name="localeCode" value="et" <%= ("et".equals(locale.toString()) ? "checked" : "") %> id="et" />
+                </td>
+                <td colspan="2">
+                    <label for="et">Eesti (et)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
                     <input type="radio" name="localeCode" value="fa_IR" <%= ("fa_IR".equals(locale.toString()) ? "checked" : "") %> id="fa_IR" />
                 </td>
                 <td colspan="2">
                     <label for="fa_IR">فارسی (fa_IR)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="fi" <%= ("fi".equals(locale.toString()) ? "checked" : "") %> id="fi" />
+                </td>
+                <td colspan="2">
+                    <label for="fi">Suomi (fi)</label>
                 </td>
             </tr>
             <tr>
@@ -196,6 +228,14 @@
             </tr>
             <tr>
                 <td>
+                    <input type="radio" name="localeCode" value="hu" <%= ("hu".equals(locale.toString()) ? "checked" : "") %> id="hu" />
+                </td>
+                <td colspan="2">
+                    <label for="hu">Magyar (hu)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
                     <input type="radio" name="localeCode" value="it_IT" <%= ("it_IT".equals(locale.toString()) ? "checked" : "") %> id="it_IT" />
                 </td>
                 <td colspan="2">
@@ -208,6 +248,30 @@
                 </td>
                 <td colspan="2">
                     <label for="ja_JP">日本語 (ja_JP)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="ko" <%= ("ko".equals(locale.toString()) ? "checked" : "") %> id="ko" />
+                </td>
+                <td colspan="2">
+                    <label for="ko">한국어 (ko)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="lt" <%= ("lt".equals(locale.toString()) ? "checked" : "") %> id="lt" />
+                </td>
+                <td colspan="2">
+                    <label for="lt">Lietuvių (lt)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="lv" <%= ("lv".equals(locale.toString()) ? "checked" : "") %> id="lv" />
+                </td>
+                <td colspan="2">
+                    <label for="lv">Latviešu (lv)</label>
                 </td>
             </tr>
             <tr>
@@ -240,6 +304,14 @@
                 </td>
                 <td colspan="2">
                     <label for="pt_BR">Portugu&ecirc;s Brasileiro (pt_BR)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="ro" <%= ("ro".equals(locale.toString()) ? "checked" : "") %> id="ro" />
+                </td>
+                <td colspan="2">
+                    <label for="ro">Română (ro)</label>
                 </td>
             </tr>
             <tr>
@@ -291,6 +363,14 @@
                 </td>
                 <td>
                     <label for="zh_CN">Simplified Chinese (zh_CN)</label>
+                </td>
+            </tr>
+            <tr>
+                <td>
+                    <input type="radio" name="localeCode" value="zh_TW" <%= ("zh_TW".equals(locale.toString()) ? "checked" : "") %> id="zh_TW" />
+                </td>
+                <td colspan="2">
+                    <label for="zh_TW">繁體中文 (zh_TW)</label>
                 </td>
             </tr>
         </tbody>

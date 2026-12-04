@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.crypto.Cipher;
+import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -47,15 +48,18 @@ public class Obfuscator {
 
     /**
      * Cipher algorithm used for obfuscation.
-     * AES/CBC/PKCS7Padding is intentionally used despite being vulnerable to padding oracle attacks.
+     * AES/CBC with PKCS#5 padding is intentionally used despite being vulnerable to padding oracle attacks.
      * This is acceptable because this class provides obfuscation, not cryptographic security.
      * For more secure encryption, use {@link AesEncryptor} with random IVs.
+     *
+     * For AES, PKCS5Padding is the JDK's name for the padding that Bouncy Castle calls PKCS7Padding, which earlier
+     * versions used. Both produce the same bytes, so values written under either name remain readable. Every Java
+     * implementation is required to support it.
      */
-    private static final String ALGORITHM = "AES/CBC/PKCS7Padding";
+    private static final String ALGORITHM = "AES/CBC/PKCS5Padding";
 
     /**
      * Tracks whether the BouncyCastle security provider has been initialised.
-     * BouncyCastle is required for PKCS7Padding support.
      */
     private static boolean isInitialized = false;
 
@@ -155,7 +159,7 @@ public class Obfuscator {
      * Symmetric obfuscate/deobfuscate routine using hardcoded key and IV.
      *
      * WARNING: This method intentionally uses insecure cryptographic practices:
-     * 1. AES/CBC/PKCS7Padding - vulnerable to padding oracle attacks
+     * 1. AES/CBC/PKCS5Padding - vulnerable to padding oracle attacks
      * 2. Static initialization vector - allows pattern analysis and deterministic output
      * 3. Hardcoded key - provides no real security, only obfuscation
      *
@@ -173,6 +177,12 @@ public class Obfuscator {
     private byte[] cipher(byte[] data, int mode) {
         byte[] result = null;
         try {
+            if (mode == Cipher.DECRYPT_MODE && data.length == 0) {
+                // An empty ciphertext is not valid CBC output. Bouncy Castle rejects it; the JDK's provider returns an
+                // empty result. Reject it here, so that an empty stored value stays unreadable whichever provider is used.
+                throw new IllegalBlockSizeException("Ciphertext is empty");
+            }
+
             // Create AES encryption key
             Key aesKey = new SecretKeySpec(LegacyEncryptionConstants.LEGACY_KEY, "AES");
 
@@ -197,15 +207,13 @@ public class Obfuscator {
     /**
      * Installs the BouncyCastle security provider if not already initialised.
      *
-     * BouncyCastle is required to support PKCS7Padding in the AES/CBC/PKCS7Padding cipher.
-     * The standard JCE provider only supports PKCS5Padding, which is functionally identical
-     * to PKCS7Padding for AES (block size 128 bits) but uses different naming.
+     * This class does not need BouncyCastle, but other parts of Openfire may rely on it
+     * being registered.
      *
      * This method is thread-safe and will only add the provider once, even if called
      * multiple times concurrently.
      *
      * If BouncyCastle fails to load, a warning is logged but execution continues.
-     * The cipher operations will fail later if the provider is required but unavailable.
      */
     private synchronized void initialize() {
         if (!isInitialized) {

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,8 +15,14 @@
  */
 package org.jivesoftware.util;
 
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,6 +34,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3074">OF-3074: Prevent hardcoded IV when encrypting parameters</a>
  */
 public class ObfuscatorTest {
+
+    /**
+     * A plaintext and its obfuscated form, as written by earlier versions of Openfire (the same value is used in
+     * AesEncryptorTest).
+     */
+    private static final String LOREM = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod";
+    private static final String OBFUSCATED_LOREM = "PwwA2Ejt1HDS0xwbEg4qMzk/E9fDA1aA6TdL2zBPMVtwW9C2UnUafAmm/twRZxY89euheVg0rxoQVfo5to825asMcx/bJNPY136oZstULDU=";
 
     @Test
     public void testObfuscationRoundTrip() {
@@ -112,5 +125,94 @@ public class ObfuscatorTest {
 
         assertEquals(plaintext, deobfuscated,
                      "Obfuscator should be able to deobfuscate values encrypted by AesEncryptor with hardcoded IV");
+    }
+
+    /**
+     * Asserts that a value obfuscated by an earlier version of Openfire, such as the master encryption key in
+     * security.xml, can be deobfuscated on a JVM where the Bouncy Castle provider is not registered.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testDeobfuscateWithoutBouncyCastle() throws Throwable {
+        // Setup test fixture.
+        final Obfuscator obfuscator = new Obfuscator();
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test.
+            final String result = obfuscator.deobfuscate(OBFUSCATED_LOREM);
+
+            // Verify results.
+            assertEquals(LOREM, result, "A value obfuscated by an earlier version of Openfire is expected to be deobfuscated without the Bouncy Castle provider.");
+        });
+    }
+
+    /**
+     * Asserts that obfuscation works on a JVM where the Bouncy Castle provider is not registered, and produces the same
+     * value as earlier versions of Openfire.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testObfuscateWithoutBouncyCastle() throws Throwable {
+        // Setup test fixture.
+        final Obfuscator obfuscator = new Obfuscator();
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test.
+            final String result = obfuscator.obfuscate(LOREM);
+
+            // Verify results.
+            assertEquals(OBFUSCATED_LOREM, result, "Obfuscation without the Bouncy Castle provider is expected to produce the same value as earlier versions of Openfire.");
+        });
+    }
+
+    /**
+     * Asserts that an empty or whitespace-only stored value cannot be deobfuscated, as in earlier versions of Openfire,
+     * with or without the Bouncy Castle provider registered. Deobfuscation removes whitespace first, so these values
+     * reach the cipher as zero bytes.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testDeobfuscateEmptyValueReturnsNull() throws Throwable {
+        // Setup test fixture.
+        final Obfuscator obfuscator = new Obfuscator();
+
+        // Execute system under test and verify results, with the Bouncy Castle provider registered.
+        assertNull(obfuscator.deobfuscate(""), "An empty value is expected to be unreadable.");
+        assertNull(obfuscator.deobfuscate("  \n "), "A whitespace-only value is expected to be unreadable.");
+
+        WithoutBouncyCastle.run(() -> {
+            // Execute system under test and verify results, without the Bouncy Castle provider.
+            assertNull(obfuscator.deobfuscate(""), "An empty value is expected to be unreadable without the Bouncy Castle provider.");
+            assertNull(obfuscator.deobfuscate("  \n "), "A whitespace-only value is expected to be unreadable without the Bouncy Castle provider.");
+        });
+    }
+
+    /**
+     * Asserts that obfuscation produces the same bytes as AES/CBC/PKCS7Padding from the Bouncy Castle provider, which
+     * earlier versions of Openfire used, for every padding length.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3488">OF-3488: Legacy property encryption depends on a cipher name that only Bouncy Castle provides</a>
+     */
+    @Test
+    public void testObfuscationMatchesBouncyCastlePkcs7() throws Exception {
+        // Setup test fixture: plaintexts of 0 to 33 bytes cover every padding length, including a full padding block.
+        final Obfuscator obfuscator = new Obfuscator();
+        final String source = "abcdefghijklmnopqrstuvwxyz0123456";
+
+        for (int length = 0; length <= source.length(); length++) {
+            final String plaintext = source.substring(0, length);
+            final Cipher reference = Cipher.getInstance("AES/CBC/PKCS7Padding", new BouncyCastleProvider());
+            reference.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(LegacyEncryptionConstants.LEGACY_KEY, "AES"), new IvParameterSpec(LegacyEncryptionConstants.LEGACY_IV));
+            final String expected = Base64.getEncoder().encodeToString(reference.doFinal(plaintext.getBytes(StandardCharsets.UTF_8)));
+
+            // Execute system under test.
+            final String result = obfuscator.obfuscate(plaintext);
+
+            // Verify results.
+            assertEquals(expected, result, "Obfuscating a " + length + "-byte value is expected to produce the same bytes as Bouncy Castle's AES/CBC/PKCS7Padding.");
+        }
     }
 }

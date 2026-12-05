@@ -357,10 +357,12 @@ public class LocalOutgoingServerSessionTest
             if (result != null) {
                 assertEquals(AttemptMilestones.Tcp.Outcome.CONNECTED, recorder.snapshot().getTcp().orElseThrow().outcome(), "an attempt that produced a session must record its TCP connection");
             }
-            assertStreamTlsAndCertificateMilestones(localServerSettings, remoteServerSettings, recorder.snapshot());
-            assertAuthenticationMilestone(expected.getConnectionState(), localServerSettings, remoteServerSettings, recorder.snapshot());
-            if (result == null) {
-                assertFailureRecordedWhereItHappened(recorder.snapshot());
+            final AttemptMilestones recorded = recorder.snapshot();
+            assertStreamTlsAndCertificateMilestones(localServerSettings, remoteServerSettings, recorded);
+            assertAuthenticationMilestone(expected.getConnectionState(), localServerSettings, remoteServerSettings, recorded);
+            // A lost rejection leaves this server only the close or the wait to record (see isRejectionLost).
+            if (result == null && !isRejectionLost(localServerSettings, remoteServerSettings, recorded)) {
+                assertFailureRecordedWhereItHappened(recorded);
             }
             AbstractRemoteServerDummy.log("Verify results (done)");
         } finally {
@@ -813,6 +815,22 @@ public class LocalOutgoingServerSessionTest
     }
 
     /**
+     * Whether the remote's rejection of this server's expired certificate is missing from the record, which then holds
+     * only the connection closing or the wait running out. This judges what was recorded, not why the rejection is
+     * missing.
+     */
+    private static boolean isRejectionLost(final ServerSettings local, final ServerSettings remote, final AttemptMilestones recorded)
+    {
+        // OF-3504: over TLS 1.3, the rejection is an alert that follows the handshake. A connection reset can discard
+        // it, or it can arrive after this server stopped waiting. The record then holds one of the TLS outcomes below.
+        return local.certificateState == ServerSettings.CertificateState.INVALID
+            && remote.certificateState == ServerSettings.CertificateState.VALID
+            && local.encryptionPolicy != Connection.TLSPolicy.disabled
+            && remote.encryptionPolicy != Connection.TLSPolicy.disabled
+            && recorded.getTls().map(tls -> tls.outcome() == AttemptMilestones.Tls.Outcome.NEGOTIATED || tls.outcome() == AttemptMilestones.Tls.Outcome.CLOSED_BEFORE_SET_UP).orElse(false);
+    }
+
+    /**
      * Verifies what the attempt recorded about the stream, TLS and the remote certificate (checks 4 to 6 of the S2S
      * connection test), given what each side supports. The remote dummy always opens a stream; whether TLS is set up,
      * and what is recorded about the certificate, follows from the TLS policies and the remote's certificate.
@@ -838,8 +856,20 @@ public class LocalOutgoingServerSessionTest
                 case VALID -> {
                     if (local.certificateState == ServerSettings.CertificateState.INVALID) {
                         // Over TLS 1.3, this server finishes the handshake before the remote has checked this server's
-                        // certificate; the remote's rejection then arrives as an alert.
-                        assertEquals(AttemptMilestones.Tls.Outcome.HANDSHAKE_FAILED, tls == null ? null : tls.outcome(), "a remote that rejects this server's expired certificate must be recorded as failing the handshake, not as negotiated");
+                        // certificate; the remote's rejection then arrives as an alert, unless it is lost (see isRejectionLost).
+                        if (isRejectionLost(local, remote, recorded)) {
+                            // A close recorded before the completed handshake is held against TLS, and only the wait can
+                            // follow it; a close or the wait recorded after the completed handshake is held against authentication.
+                            final AttemptMilestones.Authentication.Outcome authentication = recorded.getAuthentication().map(AttemptMilestones.Authentication::outcome).orElse(null);
+                            final boolean closedBeforeCompletion = tls.outcome() == AttemptMilestones.Tls.Outcome.CLOSED_BEFORE_SET_UP;
+                            final Set<AttemptMilestones.Authentication.Outcome> closeOrWait = closedBeforeCompletion
+                                ? EnumSet.of(AttemptMilestones.Authentication.Outcome.TIMED_OUT)
+                                : EnumSet.of(AttemptMilestones.Authentication.Outcome.CLOSED, AttemptMilestones.Authentication.Outcome.TIMED_OUT);
+                            assertTrue((closedBeforeCompletion && authentication == null) || closeOrWait.contains(authentication),
+                                "when the remote's rejection of this server's expired certificate is not read, only the connection closing or the wait running out must be recorded, but was: TLS " + tls.outcome() + ", authentication " + authentication);
+                        } else {
+                            assertEquals(AttemptMilestones.Tls.Outcome.HANDSHAKE_FAILED, tls == null ? null : tls.outcome(), "a remote that rejects this server's expired certificate must be recorded as failing the handshake, unless its rejection was not read");
+                        }
                         // The handshake completed on this side, so the remote certificate may have been judged before the alert arrived.
                         assertTrue(certificate == null || certificate.equals(AttemptMilestones.Certificate.valid()), "the remote certificate is valid, so it may be recorded as valid or not at all, but was: " + certificate);
                         return;

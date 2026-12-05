@@ -305,6 +305,8 @@ public final class S2SChecklistBuilder
             case TIMED_OUT -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.timed_out", tls.reason());
             case NOT_SET_UP_IN_TIME -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.stalled", tls.reason());
             case CLOSED_BEFORE_SET_UP -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.closed");
+            // OF-3507: this server completed its side of a TLS 1.3 handshake that the remote never answered.
+            case CLOSED_AFTER_HANDSHAKE -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.closed_after_handshake");
         };
     }
 

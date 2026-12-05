@@ -714,7 +714,8 @@ public class S2SChecklistBuilderTest
             Arguments.of(Tls.notTls(), "tls.fail.not_tls", List.of()),
             Arguments.of(Tls.requiredButDisabled(), "tls.fail.disabled", List.of()),
             Arguments.of(Tls.notSetUpInTime(Duration.ofSeconds(10)), "tls.fail.stalled", List.of("10")),
-            Arguments.of(Tls.closedBeforeSetUp(), "tls.fail.closed", List.of())
+            Arguments.of(Tls.closedBeforeSetUp(), "tls.fail.closed", List.of()),
+            Arguments.of(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), "tls.fail.closed_after_handshake", List.of())
         );
     }
 

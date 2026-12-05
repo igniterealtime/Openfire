@@ -183,7 +183,8 @@ public class NettyXMPPDecoderTest {
 
     /**
      * Asserts that a connection reset after this server completed the handshake leaves the completed handshake on the
-     * attempt's recorder: a reset says nothing about the handshake.
+     * attempt's recorder: the decoder records nothing for a reset. The close that follows it is recorded by the
+     * recorder itself, which holds it against an unanswered TLS 1.3 handshake (see AttemptRecorderTest).
      */
     @Test
     public void testExceptionCaughtLeavesCompletedHandshakeRecordedOnConnectionReset() {

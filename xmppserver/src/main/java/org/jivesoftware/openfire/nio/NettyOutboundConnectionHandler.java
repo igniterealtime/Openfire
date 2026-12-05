@@ -151,10 +151,10 @@ public class NettyOutboundConnectionHandler extends NettyConnectionHandler<Respo
 
                 final NettyConnection connection = ctx.channel().attr(NettyConnectionHandler.CONNECTION).get();
                 final boolean certificatesValid = SASLAuthentication.verifyCertificates(connection.getPeerCertificates(), domainPair.getRemote(), true);
-                // A connection that is already closed had its handshake rejected by the remote (see NettyXMPPDecoder),
-                // which was recorded there. The rejection can also be recorded while this runs, on another thread, which
-                // the recorder handles.
-                if (recorder != null && !connection.isClosed()) {
+                // The connection may already be closed: by the remote's rejection of the handshake (see NettyXMPPDecoder),
+                // which was recorded there, or by a close in which that rejection was lost. Either can also be recorded
+                // while this runs, on another thread. The recorder tells these apart (see AttemptRecorder.negotiated).
+                if (recorder != null) {
                     AttemptRecorder.safely(() -> recordNegotiated(recorder, connection, certificatesValid));
                 }
 

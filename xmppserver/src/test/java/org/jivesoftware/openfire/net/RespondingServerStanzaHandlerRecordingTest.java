@@ -393,6 +393,24 @@ public class RespondingServerStanzaHandlerRecordingTest
         assertEquals(Authentication.closed(), recorder.snapshot().getAuthentication().orElse(null), "the close then happened during authentication");
     }
 
+    @Test
+    public void testFirstStreamHeaderWithoutIdOverDirectTlsShowsTheRemoteAcceptedTheHandshake() throws Exception
+    {
+        // Setup test fixture: over direct TLS, the close was recorded against the unanswered TLS 1.3 handshake before the
+        // first stream header, which lacks a stream ID, was handled.
+        recorder.directTls(true);
+        recorder.negotiated(AttemptMilestones.Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        handler.process(streamHeader(null), reader);
+
+        // Verify results.
+        assertEquals(AttemptMilestones.Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a remote that opened a stream over TLS accepted the handshake, even without a stream ID");
+        assertEquals(AttemptMilestones.Stream.missingId(), recorder.snapshot().getStream().orElse(null), "the stream without an ID must be recorded as such");
+        assertTrue(recorder.snapshot().getAuthentication().isEmpty(), "the failed stream explains the close, so nothing must be recorded against authentication");
+    }
+
     private static String streamHeader(final String streamId)
     {
         return "<stream:stream xmlns:stream='http://etherx.jabber.org/streams' xmlns='jabber:server' xmlns:db='jabber:server:dialback'"

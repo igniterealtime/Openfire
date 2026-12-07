@@ -656,6 +656,42 @@ public class S2SChecklistBuilderTest
     }
 
     @Test
+    public void testPassedCertificateKeepsTheLaterStepsNotReachedAfterTlsFailed()
+    {
+        // Setup test fixture: a TLS 1.3 handshake closed before the remote answered comes with a valid remote certificate.
+        final S2SChecklistBuilder builder = successfulTest()
+            .milestones(AttemptMilestones.builder().dns(Dns.srvRecords(List.of(Target.plain("a:5269")))).tcp(Tcp.connected("192.0.2.10:5269")).stream(Stream.opened(DOMAIN))
+                .tls(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384")).certificate(Certificate.valid()).build())
+            .sessionRegistered(false)
+            .ping(PingOutcome.localError("remote-server-not-found"));
+
+        // Execute system under test.
+        final S2SChecklist checklist = builder.build();
+
+        // Verify results.
+        assertCheck(checklist, S2SCheck.TLS, CheckStatus.FAIL, "tls.fail.closed_after_handshake");
+        assertCheck(checklist, S2SCheck.CERTIFICATE, CheckStatus.PASS, "certificate.pass");
+        assertNotReached(checklist, S2SCheck.AUTHENTICATION, S2SCheck.SESSION);
+    }
+
+    @Test
+    public void testAuthenticationRecordedAfterTlsFailedIsStillShown()
+    {
+        // Setup test fixture: after a failed handshake, Server Dialback over a new connection can still authenticate.
+        final S2SChecklistBuilder builder = successfulTest()
+            .milestones(AttemptMilestones.builder().dns(Dns.srvRecords(List.of(Target.plain("a:5269")))).tcp(Tcp.connected("192.0.2.10:5269")).stream(Stream.opened(DOMAIN))
+                .tls(Tls.handshakeFailed("Received fatal alert: certificate_expired")).certificate(Certificate.valid()).authentication(Authentication.dialback()).build());
+
+        // Execute system under test.
+        final S2SChecklist checklist = builder.build();
+
+        // Verify results.
+        assertCheck(checklist, S2SCheck.TLS, CheckStatus.FAIL, "tls.fail.handshake");
+        assertCheck(checklist, S2SCheck.AUTHENTICATION, CheckStatus.WARNING, "authentication.warning.dialback");
+        assertCheck(checklist, S2SCheck.SESSION, CheckStatus.PASS, "session.pass");
+    }
+
+    @Test
     public void testSilentRemoteOverDirectTlsFailsTlsShowingTheTimeout()
     {
         // Setup test fixture.

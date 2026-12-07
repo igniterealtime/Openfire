@@ -313,6 +313,8 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                     LOG.info("Closing connection {}. As the initiating party in a server-to-server connection, we require the receiving party to supply a stream ID value. The peer that sent this stream element did not: {}", connection, stanza);
                     if (!sessionCreated) {
                         record(recorder -> recorder.stream(AttemptMilestones.Stream.missingId()));
+                        // OF-3507: over direct TLS, this header still shows that the remote accepted the handshake.
+                        record(AttemptRecorder::streamHeaderReceived);
                     } else {
                         record(recorder -> recorder.authentication(AttemptMilestones.Authentication.restartedStreamMissingId()));
                     }

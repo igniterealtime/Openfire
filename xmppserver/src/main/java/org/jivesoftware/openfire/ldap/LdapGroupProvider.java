@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.JID;
 
+import javax.naming.InvalidNameException;
 import javax.naming.Name;
 import javax.naming.NamingEnumeration;
 import javax.naming.NamingException;
@@ -610,7 +611,8 @@ public class LdapGroupProvider extends AbstractGroupProvider {
                         members.add(userJID);
                     }
                 }
-                catch (UserNotFoundException e) {
+                catch (UserNotFoundException | IllegalArgumentException e) {
+                    // OF-3402: A name that cannot be used as an XMPP address may still be a nested group. If it is not, it is skipped below.
                     // not a user!
                     // maybe it is a group?
                     boolean isGroup = false;
@@ -625,7 +627,12 @@ public class LdapGroupProvider extends AbstractGroupProvider {
                                 userDN = new LdapName(userDNStr);
                         } else if (userDN == null) {
                             // Create an LDAP name with the full DN.
-                            userDN = new LdapName(username);
+                            try {
+                                userDN = new LdapName(username);
+                            } catch (InvalidNameException ine) {
+                                // OF-3402: A name that is not a DN, such as one taken from a DN by the regex pattern match, is not a group.
+                                Log.trace("Member '{}' of LDAP group '{}' is not a DN, so it is not a nested group.", username, name);
+                            }
                         }
                         if (userDN != null && manager.isGroupDN(userDN)) {
                             isGroup = true;
@@ -645,7 +652,9 @@ public class LdapGroupProvider extends AbstractGroupProvider {
                         // We can safely ignore this error. It likely means that
                         // the user didn't pass the search filter that's defined.
                         // So, we want to simply ignore the user as a group member.
-                        if (manager.isDebugEnabled()) {
+                        if (e instanceof IllegalArgumentException) {
+                            Log.warn("Ignoring member '{}' of LDAP group '{}', as it cannot be used as an XMPP address: {}", username, name, e.getMessage());
+                        } else if (manager.isDebugEnabled()) {
                             Log.debug("LdapGroupProvider: User not found: " + username);
                         }
                     }

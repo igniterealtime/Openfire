@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2008-2016 Robert Marcano, 2017-2021 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2008-2016 Robert Marcano, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -121,6 +121,14 @@ public class JDBCAdminProvider implements AdminProvider {
         return JiveGlobals.getBooleanProperty( "jdbcAdminProvider.isEscaped", true );
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * An admin whose username cannot be used in an XMPP address is left out of the list.
+     *
+     * @throws IllegalArgumentException when the database holds admins, but none of them has a username that can be used
+     *                                  in an XMPP address.
+     */
     @Override
     public synchronized List<JID> getAdmins() {
         Connection con = null;
@@ -128,19 +136,31 @@ public class JDBCAdminProvider implements AdminProvider {
         ResultSet rs = null;
 
         List<JID> jids = new ArrayList<>();
+        int skipped = 0;
         try {
             con = getConnection();
             pstmt = con.prepareStatement(getAdminsSQL);
             rs = pstmt.executeQuery();
             while (rs.next()) {
                 // OF-1837: When the database does not hold escaped data, escape values before processing them further.
-                final String username;
-                if (assumePersistedDataIsEscaped()) {
-                    username = rs.getString(1);
-                } else {
-                    username = JID.escapeNode( rs.getString(1) );
+                final String value = rs.getString(1);
+                try {
+                    final String username;
+                    if (assumePersistedDataIsEscaped()) {
+                        username = value;
+                    } else {
+                        username = JID.escapeNode( value );
+                    }
+                    jids.add(new JID(username + "@" + xmppDomain));
+                } catch (IllegalArgumentException e) {
+                    // OF-3402: Skip an admin that cannot be represented as an XMPP address, instead of failing to load all admins.
+                    Log.warn("Ignoring admin '{}', as its username cannot be used in an XMPP address: {}", value, e.getMessage());
+                    skipped++;
                 }
-                jids.add(new JID(username + "@" + xmppDomain));
+            }
+            if (jids.isEmpty() && skipped > 0) {
+                // OF-3402: An empty admin list lets the default 'admin' account log in. Do not reach that by skipping every admin.
+                throw new IllegalArgumentException("None of the " + skipped + " admins in the database has a username that can be used in an XMPP address.");
             }
             return jids;
         } catch (SQLException e) {

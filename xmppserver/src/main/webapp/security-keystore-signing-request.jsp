@@ -1,6 +1,6 @@
 <%--
   -
-  - Copyright (C) 2006-2008 Jive Software, 2018-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2006-2008 Jive Software, 2018-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -102,7 +102,8 @@
        if (state == null) {
            errors.put("state", "");
        }
-       if (countryCode == null) {
+       // OF-3513: A certificate's country code is exactly two characters (ISO 3166-1); Bouncy Castle refuses any other length.
+       if (countryCode == null || countryCode.length() != 2) {
            errors.put("countryCode", "");
        }
        if (errors.isEmpty()) {

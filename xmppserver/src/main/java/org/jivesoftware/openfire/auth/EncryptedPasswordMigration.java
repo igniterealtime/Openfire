@@ -318,6 +318,11 @@ public final class EncryptedPasswordMigration
             result.undecryptable());
         logUsers(names -> Log.warn("The stored password of these users was changed while this operation ran, and was therefore left unchanged: {}", names),
             result.modifiedConcurrently());
+
+        // Record, in this same transaction, whether any stored password may still use a superseded KDF, so that the
+        // marker is committed atomically with the re-encrypted passwords. The in-memory value is published by the caller
+        // after it commits (OF-3374).
+        JiveGlobals.persistPasswordsReencryptedMarker(con, result.unverifiable().isEmpty());
         return result;
     }
 

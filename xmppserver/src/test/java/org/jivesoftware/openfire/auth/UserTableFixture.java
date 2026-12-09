@@ -50,6 +50,7 @@ final class UserTableFixture
         try (final Statement stmt = con.createStatement()) {
             stmt.execute("CREATE TABLE ofUser (username VARCHAR(64) NOT NULL, plainPassword VARCHAR(32), encryptedPassword VARCHAR(255), CONSTRAINT ofUser_pk PRIMARY KEY (username))");
             stmt.execute("CREATE TABLE ofUserScram (username VARCHAR(64) NOT NULL, mechanism VARCHAR(32) NOT NULL, storedKey VARCHAR(255), serverKey VARCHAR(255), salt VARCHAR(255), iterations INTEGER NOT NULL, CONSTRAINT ofUserScram_pk PRIMARY KEY (username, mechanism))");
+            stmt.execute("CREATE TABLE ofProperty (name VARCHAR(100) NOT NULL, propValue VARCHAR(4000) NOT NULL, encrypted INTEGER, iv VARCHAR(255), CONSTRAINT ofProperty_pk PRIMARY KEY (name))");
         }
     }
 

@@ -240,8 +240,9 @@ public class BlowfishMigrationServlet extends HttpServlet {
                     final EncryptedPasswordMigration.Result result = repairEncryptedPasswords(includeWithoutScram);
 
                     // While passwords of users without SCRAM credentials remain unverified, they may still use SHA1: the
-                    // repair then stays on offer, and logins do not derive credentials from those passwords.
-                    JiveGlobals.setPasswordsReencrypted(result.unverifiable().isEmpty());
+                    // repair then stays on offer, and logins do not derive credentials from those passwords. The marker
+                    // was persisted in the repair transaction (OF-3374); publish its cached value now that it committed.
+                    JiveGlobals.publishPasswordsReencryptedMarker(result.unverifiable().isEmpty());
 
                     final WebManager webManager = new WebManager();
                     webManager.init(request, response, request.getSession(), request.getServletContext());
@@ -585,9 +586,10 @@ public class BlowfishMigrationServlet extends HttpServlet {
                 JiveGlobals.setBlowfishKdf(JiveGlobals.BLOWFISH_KDF_PBKDF2);
                 Log.info("Updated security.xml: encrypt.blowfish.kdf=pbkdf2");
 
-                // 10. Every stored password was re-encrypted, so no repair is needed (OF-3374). Set this before the lock
-                // is released, so that waiting logins never see the new KDF without it.
-                JiveGlobals.setPasswordsReencrypted(true);
+                // 10. Every stored password was re-encrypted, and the marker that records this was persisted in the
+                // transaction that was just committed (OF-3374). Publish its cached value before the lock is released,
+                // so that waiting logins never see the new KDF without it.
+                JiveGlobals.publishPasswordsReencryptedMarker(true);
 
                 // 11. Returning discards the cached password cipher.
                 return result;

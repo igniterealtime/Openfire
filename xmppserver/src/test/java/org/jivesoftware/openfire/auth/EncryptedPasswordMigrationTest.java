@@ -33,6 +33,7 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.List;
@@ -137,6 +138,48 @@ public class EncryptedPasswordMigrationTest
         final String stored = storedEncryptedPassword(con, "alice");
         assertNotEquals(original, stored, "The stored password is expected to have been replaced by a re-encrypted value.");
         assertEquals("secret-alice", pbkdf2.decryptString(stored), "The re-encrypted password is expected to decrypt to the original password with the target KDF.");
+    }
+
+    /**
+     * Verifies that the marker which records stored passwords as re-encrypted is written in the same transaction as the
+     * password updates: it is visible within the still-open transaction, and a rollback discards it along with the
+     * re-encrypted password (OF-3374).
+     */
+    @Test
+    public void testRecordsCompletionMarkerInSameTransaction() throws Exception
+    {
+        // Setup test fixture.
+        final String original = sha1.encryptString("secret-alice");
+        insertUser(con, "alice", null, original);
+        con.setAutoCommit(false);
+
+        // Execute system under test.
+        EncryptedPasswordMigration.reencrypt(con, sha1, pbkdf2, false, false);
+
+        // Verify results: the marker is written within the same, still-open transaction as the re-encrypted password...
+        assertEquals("true", passwordsReencryptedMarker(con), "The completion marker is expected to be written within the same transaction as the re-encrypted passwords.");
+
+        // ...and rolling that transaction back discards both the marker and the re-encrypted password.
+        con.rollback();
+        assertNull(passwordsReencryptedMarker(con), "Rolling the transaction back is expected to discard the completion marker along with the password changes.");
+        assertEquals(original, storedEncryptedPassword(con, "alice"), "Rolling the transaction back is expected to restore the original stored password.");
+    }
+
+    /**
+     * Reads the marker that records whether stored user passwords have been re-encrypted, directly from the database
+     * rather than from the cached properties.
+     *
+     * @param con the database connection to use
+     * @return the stored marker value, or null when it has not been written
+     */
+    private static String passwordsReencryptedMarker(final Connection con) throws Exception
+    {
+        try (final PreparedStatement pstmt = con.prepareStatement("SELECT propValue FROM ofProperty WHERE name = ?")) {
+            pstmt.setString(1, "blowfish.passwordsReencrypted");
+            try (final ResultSet rs = pstmt.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     /**

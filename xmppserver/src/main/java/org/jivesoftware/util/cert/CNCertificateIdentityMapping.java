@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,7 +18,7 @@ package org.jivesoftware.util.cert;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.naming.InvalidNameException;
+import javax.naming.NamingException;
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
 import javax.security.auth.x500.X500Principal;
@@ -40,9 +40,14 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
 
     /**
      * Maps certificate CommonName as identity credentials
-     * 
+     *
+     * Only the most specific CommonName of the subject is used (RFC 2818, section 3.1), as that is the only one that
+     * certificate path validation holds against the name constraints of the issuers. No identity is returned when
+     * that CommonName is ambiguous, which is the case when the (multi-valued) RDN that holds it has more than one
+     * CommonName.
+     *
      * @param certificate the certificates to map
-     * @return A List of names.
+     * @return A List of names (that has at most one element).
      */
     @Override
     public List<String> mapIdentity(X509Certificate certificate)
@@ -53,21 +58,72 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
         final LdapName ln;
         try {
             ln = new LdapName(p.getName(X500Principal.RFC2253));
-            List<Rdn> rdns = ln.getRdns();
+            final List<Rdn> rdns = ln.getRdns();
 
             // OF-3159: Limit the number of RDNs to prevent abuse through resource exhaustion.
-            rdns = rdns.stream().limit(1024).toList();
+            final int limit = Math.max(0, rdns.size() - 1024);
 
-            for (final Rdn rdn : rdns) {
-                if ("CN".equalsIgnoreCase(rdn.getType())) {
-                    names.add(rdn.getValue().toString());
+            // LdapName orders RDNs from least to most specific: iterate backwards, and stop at the first RDN that has
+            // a CN. Any less specific CN is not an identity of the subject, and has not been validated.
+            for (int i = rdns.size() - 1; i >= limit; i--) {
+                final List<String> commonNames = getCommonNames(rdns.get(i));
+                if (commonNames == null) {
+                    continue;
                 }
+                // The values of a multi-valued RDN are unordered: none of them is more specific than the others.
+                if (!commonNames.isEmpty() && commonNames.size() == 1) {
+                    names.add(commonNames.get(0));
+                }
+                break;
             }
-        } catch (InvalidNameException e) {
+        } catch (NamingException e) {
             Log.warn("Unable to extract identify from certificate: {}", certificate, e);
         }
 
         return names;
+    }
+
+    private static List<String> getCommonNames(final Rdn rdn) throws NamingException {
+        final List<String> commonNames = new ArrayList<>();
+        final String rdnValue = rdn.toString();
+        int assertionStart = 0;
+
+        for (int i = 0; i <= rdnValue.length(); i++) {
+            if (i < rdnValue.length()) {
+                final char character = rdnValue.charAt(i);
+                if (character == '\\') {
+                    i++;
+                    continue;
+                }
+                if (character != '+') {
+                    continue;
+                }
+            }
+
+            final String assertion = rdnValue.substring(assertionStart, i);
+            assertionStart = i + 1;
+
+            int equalsPosition = -1;
+            for (int j = 0; j < assertion.length(); j++) {
+                if (assertion.charAt(j) == '\\') {
+                    j++;
+                } else if (assertion.charAt(j) == '=') {
+                    equalsPosition = j;
+                    break;
+                }
+            }
+            if (equalsPosition < 0) {
+                continue;
+            }
+
+            final String type = assertion.substring(0, equalsPosition);
+            if ("CN".equalsIgnoreCase(type) || "2.5.4.3".equals(type)) {
+                final String value = assertion.substring(equalsPosition + 1);
+                commonNames.add(Rdn.unescapeValue(value).toString());
+            }
+        }
+
+        return commonNames.isEmpty() ? null : commonNames;
     }
 
     /**

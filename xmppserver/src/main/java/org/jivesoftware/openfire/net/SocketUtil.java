@@ -258,6 +258,18 @@ public class SocketUtil
         }
     }
 
+    /**
+     * Waits for the first successful connection attempt, until the resolver has finished and every submitted attempt has
+     * been collected, or until the deadline passes.
+     *
+     * @param resolver the thread that resolves addresses and submits connection attempts.
+     * @param completed the queue on which completed attempts are published.
+     * @param futures every attempt submitted so far.
+     * @param deadline the moment after which no more waiting is done.
+     * @param xmppDomain the domain being connected to, used for logging.
+     * @return the first successful connection, or null if none succeeded in time.
+     * @throws InterruptedException when the calling thread is interrupted while waiting.
+     */
     @VisibleForTesting
     @Nullable
     static Map.Entry<SocketChannel, Boolean> awaitConnection(

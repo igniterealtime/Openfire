@@ -800,7 +800,11 @@ public class DefaultAuthProvider implements AuthProvider {
             pstmt.setString(1, username);
             rs = pstmt.executeQuery();
 
-            boolean hasStoredPassword = false;
+            // Determined before the stored password is read, so that a repair which commits meanwhile is reflected
+            // consistently with the password that is then read (OF-3374).
+            final boolean reencryptionNeeded = JiveGlobals.isPasswordReencryptionNeeded();
+
+            boolean canSupplyMissingMechanisms = false;
             boolean passwordChecked = false;
             while (rs.next()) {
                 // The password columns repeat on every row of the join. A separate flag records that they have been
@@ -809,7 +813,17 @@ public class DefaultAuthProvider implements AuthProvider {
                 if (!passwordChecked) {
                     passwordChecked = true;
                     final String plainPassword = rs.getString(1);
-                    hasStoredPassword = (plainPassword != null && !plainPassword.isEmpty()) || AuthFactory.canDecryptPassword(rs.getString(2));
+                    final String encryptedPassword = rs.getString(2);
+                    if (plainPassword != null && !plainPassword.isEmpty()) {
+                        canSupplyMissingMechanisms = true; // A plain-text password is unambiguous.
+                    } else if (encryptedPassword != null && AuthFactory.canDecryptPassword(encryptedPassword)) {
+                        // While re-encryption may be pending, a decryptable password might be one that still uses SHA1,
+                        // which decrypts to a wrong value under the configured KDF. Credentials cannot be derived from it
+                        // (see #isDecryptedPasswordTrustworthy), so the mechanisms that would be derived from it must not
+                        // be advertised either. Outside that window, any decryptable password can supply them, as before.
+                        canSupplyMissingMechanisms = !reencryptionNeeded
+                            || isDecryptedPasswordTrustworthy(username, AuthFactory.decryptPassword(encryptedPassword), reencryptionNeeded);
+                    }
                 }
                 final String mechanism = rs.getString(3);
                 if (mechanism != null) { // Null when the LEFT JOIN produced no ofUserScram row for this user.
@@ -817,11 +831,11 @@ public class DefaultAuthProvider implements AuthProvider {
                 }
             }
 
-            // A password that is stored for _this_ user makes every mechanism derivable on demand (see #getUserInfo,
-            // which regenerates a missing credential from it). The global supportsPasswordRetrieval() setting is not
-            // evidence of that on its own: a user created while 'user.scramHashedPasswordOnly' was set retains no
-            // password of any kind when that property is later disabled.
-            if (hasStoredPassword && supportsPasswordRetrieval()) {
+            // A password that is stored for _this_ user, and that can be trusted, makes every mechanism derivable on
+            // demand (see #getUserInfo, which regenerates a missing credential from it). The global
+            // supportsPasswordRetrieval() setting is not evidence of that on its own: a user created while
+            // 'user.scramHashedPasswordOnly' was set retains no password of any kind when that property is later disabled.
+            if (canSupplyMissingMechanisms && supportsPasswordRetrieval()) {
                 result.addAll(SCRAM_MECHANISM_NAMES);
             }
         } catch (SQLException e) {

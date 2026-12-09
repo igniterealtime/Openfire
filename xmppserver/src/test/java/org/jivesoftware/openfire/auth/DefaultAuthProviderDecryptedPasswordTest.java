@@ -34,6 +34,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -374,6 +375,46 @@ public class DefaultAuthProviderDecryptedPasswordTest
         lookup.join(10_000);
         assertFalse(lookup.isAlive(), "The lookup is expected to complete once the cipher lock is released.");
         assertTrue(connectionOpened.get(), "The lookup is expected to open a connection once it holds the cipher lock.");
+    }
+
+    /**
+     * Verifies that, while stored passwords may still use SHA1, a SCRAM mechanism lookup advertises only the mechanisms
+     * that the user holds a credential for, and not those that would be derived from a stored password that cannot be
+     * trusted. Advertising a mechanism that getUserInfo() then refuses to derive would make that mechanism unusable (OF-3374).
+     */
+    @Test
+    public void testGetScramMechanismsOmitsDerivableMechanismsForUntrustedPassword() throws Exception
+    {
+        // Setup test fixture: a legacy user whose password still uses SHA1 (so it decrypts to a wrong value under the
+        // configured PBKDF2 KDF), holding only a SCRAM-SHA-1 credential, while re-encryption may still be needed.
+        insertUser(con, "alice", null, sha1.encryptString(PASSWORD));
+        insertScramCredential(con, "alice", PASSWORD, ScramSha1SaslServer.MECHANISM_NAME, ScramSha1SaslServer.HMAC_ALGORITHM_NAME, ScramSha1SaslServer.DIGEST_ALGORITHM_NAME);
+
+        // Execute system under test.
+        final Set<String> mechanisms = new DefaultAuthProvider().getScramMechanisms("alice");
+
+        // Verify results.
+        assertEquals(Set.of(ScramSha1SaslServer.MECHANISM_NAME), mechanisms, "Only the stored SCRAM-SHA-1 credential is expected to be advertised: the stronger mechanisms cannot be derived from a password that may still use SHA1.");
+    }
+
+    /**
+     * Verifies that, once stored passwords are known to use the configured KDF, a SCRAM mechanism lookup advertises the
+     * mechanisms derivable from the stored password, as credentials for them can be generated on demand.
+     */
+    @Test
+    public void testGetScramMechanismsAdvertisesDerivableMechanismsForTrustedPassword() throws Exception
+    {
+        // Setup test fixture: a user with a PBKDF2 password and only a SCRAM-SHA-1 credential, with re-encryption no
+        // longer needed.
+        JiveGlobals.setPasswordsReencrypted(true);
+        insertUser(con, "alice", null, pbkdf2.encryptString(PASSWORD));
+        insertScramCredential(con, "alice", PASSWORD, ScramSha1SaslServer.MECHANISM_NAME, ScramSha1SaslServer.HMAC_ALGORITHM_NAME, ScramSha1SaslServer.DIGEST_ALGORITHM_NAME);
+
+        // Execute system under test.
+        final Set<String> mechanisms = new DefaultAuthProvider().getScramMechanisms("alice");
+
+        // Verify results.
+        assertTrue(mechanisms.contains(ScramSha256SaslServer.MECHANISM_NAME), "A mechanism derivable from the stored password is expected to be advertised once the password is known to use the configured KDF.");
     }
 
     /**

@@ -769,6 +769,26 @@ public class DefaultAuthProvider implements AuthProvider {
             return Set.of();
         }
 
+        // Acquire the password cipher use lock before opening a database connection, so that a lookup during a migration
+        // waits for it without holding a pooled connection. Holding one while blocking could exhaust the pool and starve
+        // the migration of the connection it needs to complete (OF-3374).
+        final Lock cipherLock = AuthFactory.getPasswordCipherUseLock();
+        cipherLock.lock();
+        try {
+            return loadScramMechanisms(username);
+        } finally {
+            cipherLock.unlock();
+        }
+    }
+
+    /**
+     * Implements {@link #getScramMechanisms(String)}. The caller must hold the password cipher use lock.
+     *
+     * @param username the user whose usable SCRAM mechanisms are to be determined
+     * @return the names of the SCRAM mechanisms that are available for the user
+     */
+    private Set<String> loadScramMechanisms(@Nonnull final String username)
+    {
         final Set<String> result = new HashSet<>();
 
         Connection con = null;

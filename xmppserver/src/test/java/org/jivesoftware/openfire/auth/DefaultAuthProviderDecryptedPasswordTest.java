@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.jivesoftware.openfire.auth.UserTableFixture.*;
@@ -319,6 +320,60 @@ public class DefaultAuthProviderDecryptedPasswordTest
         assertNull(loginFailure.get(), "The login is expected to succeed once the migration completed.");
         assertEquals(PASSWORD, pbkdf2.decryptString(storedEncryptedPassword(con, "alice")), "The stored password is expected to still be the actual password, encrypted with PBKDF2.");
         assertTrue(DefaultAuthProvider.matchesAnyScramCredential("alice", PASSWORD, EncryptedPasswordMigration.loadScramCredentials(con, "alice")), "The generated SCRAM credentials are expected to be derived from the actual password.");
+    }
+
+    /**
+     * Verifies that a SCRAM mechanism lookup acquires the password cipher use lock before it opens a database
+     * connection. Opening one first and then blocking on the lock could exhaust the connection pool during a migration,
+     * and starve the migration of the connection it needs to complete (OF-3374).
+     */
+    @Test
+    public void testGetScramMechanismsAcquiresCipherLockBeforeOpeningConnection() throws Exception
+    {
+        // Setup test fixture: a user, and a connection provider that records when it is asked for a connection.
+        insertUser(con, "alice", null, pbkdf2.encryptString(PASSWORD));
+        insertScramCredential(con, "alice", PASSWORD, ScramSha1SaslServer.MECHANISM_NAME, ScramSha1SaslServer.HMAC_ALGORITHM_NAME, ScramSha1SaslServer.DIGEST_ALGORITHM_NAME);
+        final AtomicBoolean connectionOpened = new AtomicBoolean(false);
+        setConnectionProvider(new ConnectionProvider() {
+            public boolean isPooled() { return false; }
+            public Connection getConnection() throws SQLException { connectionOpened.set(true); return DriverManager.getConnection(databaseUrl, "SA", ""); }
+            public void start() {}
+            public void restart() {}
+            public void destroy() {}
+        });
+
+        // A thread that holds the cipher write lock, as a migration does, until it is told to release it.
+        final CountDownLatch holdingWriteLock = new CountDownLatch(1);
+        final CountDownLatch mayRelease = new CountDownLatch(1);
+        final Thread migration = new Thread(() -> {
+            try {
+                AuthFactory.replacePasswordCipher(() -> {
+                    holdingWriteLock.countDown();
+                    mayRelease.await(10, TimeUnit.SECONDS);
+                    return null;
+                });
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        migration.start();
+        assertTrue(holdingWriteLock.await(10, TimeUnit.SECONDS), "The simulated migration was expected to hold the cipher write lock within 10 seconds.");
+
+        // Execute system under test: a lookup that has to wait for the migration.
+        final Thread lookup = new Thread(() -> new DefaultAuthProvider().getScramMechanisms("alice"));
+        lookup.start();
+
+        // Verify results: while the write lock is held, the lookup neither completes nor opens a connection...
+        lookup.join(500);
+        assertTrue(lookup.isAlive(), "The lookup is expected to wait for the cipher lock that the migration holds, rather than proceed.");
+        assertFalse(connectionOpened.get(), "The lookup is expected to acquire the cipher lock before it opens a database connection.");
+
+        // ...and once the migration releases the lock, the lookup completes and opens its connection.
+        mayRelease.countDown();
+        migration.join(10_000);
+        lookup.join(10_000);
+        assertFalse(lookup.isAlive(), "The lookup is expected to complete once the cipher lock is released.");
+        assertTrue(connectionOpened.get(), "The lookup is expected to open a connection once it holds the cipher lock.");
     }
 
     /**

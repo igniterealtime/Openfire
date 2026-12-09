@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -321,7 +321,12 @@ public class BlowfishMigrationServlet extends HttpServlet {
         boolean abortTransaction = false;
         try {
             con = DbConnectionManager.getTransactionConnection();
-            return EncryptedPasswordMigration.reencryptVerified(con, JiveGlobals.BLOWFISH_KDF_SHA1, JiveGlobals.BLOWFISH_KDF_PBKDF2, includeWithoutScram);
+            final EncryptedPasswordMigration.Result result = EncryptedPasswordMigration.reencryptVerified(con, JiveGlobals.BLOWFISH_KDF_SHA1, JiveGlobals.BLOWFISH_KDF_PBKDF2, includeWithoutScram);
+            // Commit explicitly, so that a commit failure surfaces here. closeTransactionConnection() only logs one,
+            // which would let the caller record the passwords as re-encrypted while the database still holds the old
+            // ciphertext, and then refuse any further repair (OF-3374).
+            con.commit();
+            return result;
         } catch (SQLException | RuntimeException e) {
             abortTransaction = true;
             throw e;

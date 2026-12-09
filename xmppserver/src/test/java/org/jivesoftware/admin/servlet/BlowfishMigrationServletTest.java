@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -525,6 +525,43 @@ public class BlowfishMigrationServletTest {
             verify(response, description("The administrator is expected to be sent back to the migration page.")).sendRedirect("security-blowfish-migration.jsp");
             assertTrue(JiveGlobals.isPasswordReencryptionNeeded(),
                     "While passwords of users without SCRAM credentials remain unverified, they may still use SHA1, so re-encryption is expected to remain needed.");
+        }
+    }
+
+    /**
+     * Test doPost() surfaces a failure to commit the repair transaction as an error and rolls back, rather than
+     * reporting success. A swallowed commit failure would otherwise record the passwords as re-encrypted while the
+     * database still held the old ciphertext, and then refuse any further repair (OF-3374).
+     */
+    @Test
+    public void testDoPost_RepairPasswords_CommitFailureIsSurfaced() throws Exception {
+        // Arrange
+        JiveGlobals.setBlowfishKdf(JiveGlobals.BLOWFISH_KDF_PBKDF2);
+        validCsrfRequestFor("repair-passwords");
+        when(request.getParameter("dbBackup")).thenReturn("true");
+
+        final java.sql.Connection connection = mock(java.sql.Connection.class);
+        doThrow(new java.sql.SQLException("Simulated commit failure")).when(connection).commit();
+        final EncryptedPasswordMigration.Result outcome = new EncryptedPasswordMigration.Result(2, List.of(), List.of(), List.of(), List.of());
+
+        try (MockedStatic<DbConnectionManager> db = mockStatic(DbConnectionManager.class);
+             MockedStatic<EncryptedPasswordMigration> migration = mockStatic(EncryptedPasswordMigration.class);
+             MockedConstruction<WebManager> ignored = mockConstruction(WebManager.class))
+        {
+            db.when(DbConnectionManager::getTransactionConnection).thenReturn(connection);
+            migration.when(EncryptedPasswordMigration::isRepairNeeded).thenReturn(true);
+            migration.when(() -> EncryptedPasswordMigration.reencryptVerified(connection, JiveGlobals.BLOWFISH_KDF_SHA1, JiveGlobals.BLOWFISH_KDF_PBKDF2, false)).thenReturn(outcome);
+
+            // Act
+            servlet.doPost(request, response);
+
+            // Assert
+            db.verify(() -> DbConnectionManager.closeTransactionConnection(connection, true),
+                    description("A failed commit is expected to roll the repair transaction back, not commit it."));
+            verify(session, description("A failed commit is expected to be reported to the administrator as an error.")).setAttribute("errorMessage", "security.blowfish.migration.error.detail");
+            verify(session, never().description("A failed commit must not be reported as a successful repair.")).setAttribute(eq("successMessage"), anyString());
+            assertTrue(JiveGlobals.isPasswordReencryptionNeeded(),
+                    "After a failed commit, re-encryption is expected to remain needed, so the repair stays on offer.");
         }
     }
 

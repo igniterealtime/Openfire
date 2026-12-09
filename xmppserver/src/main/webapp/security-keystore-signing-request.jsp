@@ -99,7 +99,8 @@
        if (state == null) {
            errors.put("state", "");
        }
-       if (countryCode == null) {
+       // OF-3513: A certificate's country code is exactly two characters (ISO 3166-1); Bouncy Castle refuses any other length.
+       if (countryCode == null || countryCode.length() != 2) {
            errors.put("countryCode", "");
        }
        if (errors.isEmpty()) {

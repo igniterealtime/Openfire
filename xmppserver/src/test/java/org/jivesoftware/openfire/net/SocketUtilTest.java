@@ -26,6 +26,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -46,9 +47,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -488,9 +491,13 @@ public class SocketUtilTest
         assertEquals("[0:0:0:0:0:0:0:1]:5269", SocketUtil.endpoint(new InetSocketAddress("::1", 5269)), "an IPv6 address must be bracketed so its port is readable");
     }
 
+    /**
+     * Verifies that a connection is returned when it is published only after the resolver thread has finished.
+     */
     @Test
     public void testConnectionPublishedAfterResolverFinishesIsReturned() throws Exception
     {
+        // Setup test fixture.
         final Thread resolver = new Thread(() -> {});
         resolver.start();
         resolver.join();
@@ -499,6 +506,7 @@ public class SocketUtilTest
             final Map.Entry<SocketChannel, Boolean> connection = Map.entry(channel, false);
             final Future<Map.Entry<SocketChannel, Boolean>> failure = CompletableFuture.completedFuture(null);
             final Future<Map.Entry<SocketChannel, Boolean>> success = CompletableFuture.completedFuture(connection);
+            // The queue stays empty until it is first polled, as when an attempt completes before it is published.
             final LinkedBlockingQueue<Future<Map.Entry<SocketChannel, Boolean>>> completed = new LinkedBlockingQueue<>() {
                 @Override
                 public Future<Map.Entry<SocketChannel, Boolean>> poll(final long timeout, final TimeUnit unit) throws InterruptedException {
@@ -510,23 +518,81 @@ public class SocketUtilTest
                 }
             };
 
+            // Execute system under test.
             final Map.Entry<SocketChannel, Boolean> result = SocketUtil.awaitConnection(
                 resolver, completed, List.of(failure, success), Instant.now().plus(Duration.ofSeconds(5)), DOMAIN);
 
+            // Verify result.
             assertSame(connection, result, "a successful connection published after the resolver finishes must be returned, even after a failed attempt");
         }
     }
 
+    /**
+     * Verifies that waiting continues while the resolver is still running, even when no attempt has been submitted yet.
+     */
     @Test
+    @Timeout(10)
+    public void testConnectionPublishedWhileResolverRunsIsReturned() throws Exception
+    {
+        // Setup test fixture.
+        final CountDownLatch release = new CountDownLatch(1);
+        final Thread resolver = new Thread(() -> {
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try (final SocketChannel channel = SocketChannel.open()) {
+            final Map.Entry<SocketChannel, Boolean> connection = Map.entry(channel, false);
+            final Future<Map.Entry<SocketChannel, Boolean>> success = CompletableFuture.completedFuture(connection);
+            // The first poll finds nothing, as if it timed out; the connection is published only after that.
+            final AtomicInteger polls = new AtomicInteger();
+            final LinkedBlockingQueue<Future<Map.Entry<SocketChannel, Boolean>>> completed = new LinkedBlockingQueue<>() {
+                @Override
+                public Future<Map.Entry<SocketChannel, Boolean>> poll(final long timeout, final TimeUnit unit) throws InterruptedException {
+                    if (polls.incrementAndGet() == 1) {
+                        return null;
+                    }
+                    add(success);
+                    return super.poll(timeout, unit);
+                }
+            };
+
+            // Execute system under test.
+            final Map.Entry<SocketChannel, Boolean> result;
+            resolver.start();
+            try {
+                result = SocketUtil.awaitConnection(
+                    resolver, completed, List.of(), Instant.now().plus(Duration.ofSeconds(5)), DOMAIN);
+            } finally {
+                release.countDown();
+                resolver.join();
+            }
+
+            // Verify result.
+            assertSame(connection, result, "a connection published while the resolver is still running must be returned, even before any attempt is known to have been submitted");
+        }
+    }
+
+    /**
+     * Verifies that waiting stops at once when the resolver has finished without submitting any attempt.
+     */
+    @Test
+    @Timeout(4) // Well below the deadline of 5 seconds: a timeout means that the method waited for the deadline.
     public void testNoConnectionAttemptsAfterResolverFinishes() throws Exception
     {
+        // Setup test fixture.
         final Thread resolver = new Thread(() -> {});
         resolver.start();
         resolver.join();
 
+        // Execute system under test.
         final Map.Entry<SocketChannel, Boolean> result = SocketUtil.awaitConnection(
             resolver, new LinkedBlockingQueue<>(), List.of(), Instant.now().plus(Duration.ofSeconds(5)), DOMAIN);
 
+        // Verify result.
         assertNull(result, "a finished resolver with no connection attempts must not produce a connection");
     }
 

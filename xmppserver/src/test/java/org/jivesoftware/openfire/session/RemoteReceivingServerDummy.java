@@ -41,6 +41,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Provides a network entity that mimics the behavior of a remote XMPP server, when accepting a socket connection.
@@ -192,6 +193,11 @@ public class RemoteReceivingServerDummy extends AbstractRemoteServerDummy implem
          */
         private int allowableSocketTimeouts = 0;
 
+        /**
+         * The ID of the stream that this instance most recently opened.
+         */
+        private String streamId;
+
         private SocketProcessor(Socket socket) throws IOException
         {
             log("New session on socket.");
@@ -335,7 +341,8 @@ public class RemoteReceivingServerDummy extends AbstractRemoteServerDummy implem
             root.addAttribute("to", inbound.attributeValue("from", null));
             root.addAttribute("version", "1.0");
             if (includeId) {
-                root.addAttribute("id", StringUtils.randomString(5));
+                streamId = StringUtils.randomString(5);
+                root.addAttribute("id", streamId);
             }
 
             send(root.asXML().substring(0, root.asXML().indexOf("</stream:stream>")));
@@ -527,7 +534,27 @@ public class RemoteReceivingServerDummy extends AbstractRemoteServerDummy implem
                 throw new IllegalStateException("Not supporting processing anything but an initial dialback key submission.");
             }
 
-            // Skip the check with an Authoritative Server (which is what Dialback _should_ do). Simply report a faked validation result.
+            // When asked to, ask the Authoritative Server to verify the key, as Dialback does, waiting before and after
+            // as a slow link would. Otherwise, skip that check.
+            final Consumer<Element> verifier = dialbackVerifier;
+            if (verifier != null) {
+                try {
+                    Thread.sleep(dialbackVerificationDelay.toMillis());
+                    final Element verify = DocumentHelper.createElement(QName.get("verify", "db", "jabber:server:dialback"));
+                    verify.addAttribute("from", XMPP_DOMAIN);
+                    verify.addAttribute("to", inbound.attributeValue("from", null));
+                    verify.addAttribute("id", streamId);
+                    verify.setText(inbound.getTextTrim());
+                    log("# verify key with the Authoritative Server: " + verify.asXML());
+                    verifier.accept(verify);
+                    Thread.sleep(dialbackVerificationDelay.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("Interrupted while verifying the dialback key.");
+                }
+            }
+
+            // Report the validation result (faked, unless verified above).
             final Document outbound = DocumentHelper.createDocument();
             final Element result = outbound.addElement(QName.get("result", "db", "jabber:server:dialback"));
             result.addAttribute("from", XMPP_DOMAIN);

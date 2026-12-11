@@ -57,6 +57,8 @@ public class RespondingServerStanzaHandlerProgressTest
 
     private static final String SASL_SUCCESS = "<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>";
 
+    private static final String FEATURES_WITH_DIALBACK = "<stream:features xmlns:stream='http://etherx.jabber.org/streams'><dialback xmlns='urn:xmpp:features:dialback'/></stream:features>";
+
     private NegotiationProgress progress;
 
     private RespondingServerStanzaHandler handler;
@@ -264,7 +266,7 @@ public class RespondingServerStanzaHandlerProgressTest
     public void testDialbackResultIsProgress() throws Exception
     {
         // Setup test fixture: no TLS or SASL offered, so this server sent a dialback key.
-        handler.process("<stream:features xmlns:stream='http://etherx.jabber.org/streams'><dialback xmlns='urn:xmpp:features:dialback'/></stream:features>", reader);
+        handler.process(FEATURES_WITH_DIALBACK, reader);
         clearInvocations(progress);
 
         // Execute system under test.
@@ -272,6 +274,24 @@ public class RespondingServerStanzaHandlerProgressTest
 
         // Verify results.
         verify(progress, times(1).description("a dialback result completes a negotiation step")).stepCompleted();
+    }
+
+    @Test
+    public void testDialbackKeyIsNoLongerAwaitedOnceTheConnectionCloses() throws Exception
+    {
+        // Setup test fixture: an attempt with a real tracker, that sends a dialback key.
+        final NegotiationProgress realProgress = new NegotiationProgress();
+        final NettyConnection connection = connectionStub(realProgress);
+        final RespondingServerStanzaHandler dialbackHandler = new RespondingServerStanzaHandler(mock(PacketRouter.class), connection, new DomainPair(Fixtures.XMPP_DOMAIN, REMOTE_DOMAIN));
+        dialbackHandler.process(streamHeader("stream-1"), reader);
+        dialbackHandler.process(FEATURES_WITH_DIALBACK, reader);
+        assertEquals(1, NegotiationProgress.dialbackAnswersAwaited(), "the dialback key that was sent must be awaited");
+
+        // Execute system under test.
+        connection.close();
+
+        // Verify results.
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the connection closes, the key must no longer be held, even when no one waits for the attempt");
     }
 
     /**

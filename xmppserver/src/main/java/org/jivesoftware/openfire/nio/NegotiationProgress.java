@@ -16,9 +16,15 @@
 
 package org.jivesoftware.openfire.nio;
 
+import com.google.common.annotations.VisibleForTesting;
+
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -31,11 +37,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * ended when it stalls or takes too long in total.
  *
  * Progress is a completed negotiation step (a stream header, stream features, an answer to a STARTTLS or
- * authentication request, or a completed TLS handshake), never raw bytes. A step can name the time to allow for the
- * step that follows, for example the TLS handshake limit when a handshake starts.
+ * authentication request, a completed TLS handshake, or a request to verify the Server Dialback key that the
+ * negotiation sent), never raw bytes. A step can name the time to allow for the step that follows, for example the TLS
+ * handshake limit when a handshake starts.
  *
  * Thread safety: the negotiation is reported from Netty threads, while one other thread waits in
- * {@link #await(Future, Duration, Duration)}. All state is in one atomic reference.
+ * {@link #await(Future, Duration, Duration)}. A request to verify a Server Dialback key arrives on yet another thread. All
+ * state is in atomic references and concurrent collections.
  *
  * @author Matthew Vivian
  */
@@ -57,6 +65,30 @@ public class NegotiationProgress
     private static final long MAXIMUM_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
 
     /**
+     * A Server Dialback key that a negotiation sent, identified by the domains it was sent between (as this server
+     * would see them in a request to verify it) and the ID of the stream it was sent on.
+     */
+    private record DialbackKey(String localDomain, String remoteDomain, String streamId)
+    {
+        static DialbackKey of(final String localDomain, final String remoteDomain, final String streamId)
+        {
+            return new DialbackKey(localDomain.toLowerCase(Locale.ROOT), remoteDomain.toLowerCase(Locale.ROOT), streamId);
+        }
+    }
+
+    /**
+     * The negotiations waiting for the answer to a Server Dialback key they sent, by that key. While a negotiation
+     * waits, the remote server asks this server, as Authoritative Server, to verify the key, on another connection.
+     * That request is progress of the waiting negotiation, as no element arrives on its own connection meanwhile.
+     */
+    private static final Map<DialbackKey, NegotiationProgress> AWAITING_DIALBACK_ANSWER = new ConcurrentHashMap<>();
+
+    /**
+     * The Server Dialback keys of this negotiation in {@link #AWAITING_DIALBACK_ANSWER}.
+     */
+    private final Set<DialbackKey> dialbackKeys = ConcurrentHashMap.newKeySet();
+
+    /**
      * Reports that a negotiation step completed, allowing the default time for the next step.
      */
     public void stepCompleted()
@@ -73,6 +105,63 @@ public class NegotiationProgress
     public void stepCompleted(@Nonnull final Duration allowanceForNextStep)
     {
         record(new Step(System.nanoTime(), allowanceForNextStep));
+    }
+
+    /**
+     * Reports that the negotiation sent a Server Dialback key, so that a request from the remote server to verify that
+     * key is counted as progress, until {@link #stopAwaitingDialbackAnswer()}.
+     *
+     * @param localDomain the domain of this server that the key was sent for.
+     * @param remoteDomain the domain of the remote server that the key was sent to.
+     * @param streamId the ID of the stream the key was sent on, as the remote server assigned it.
+     */
+    public void awaitDialbackAnswer(@Nonnull final String localDomain, @Nonnull final String remoteDomain, @Nonnull final String streamId)
+    {
+        final DialbackKey key = DialbackKey.of(localDomain, remoteDomain, streamId);
+        dialbackKeys.add(key);
+        AWAITING_DIALBACK_ANSWER.put(key, this);
+    }
+
+    /**
+     * Stops counting requests to verify the Server Dialback keys that the negotiation sent as its progress.
+     */
+    public void stopAwaitingDialbackAnswer()
+    {
+        dialbackKeys.removeIf(key -> {
+            AWAITING_DIALBACK_ANSWER.remove(key, this);
+            return true;
+        });
+    }
+
+    /**
+     * @return the number of Server Dialback keys, of all negotiations, for which a request to verify is counted as
+     *         progress.
+     */
+    @VisibleForTesting
+    public static int dialbackAnswersAwaited()
+    {
+        return AWAITING_DIALBACK_ANSWER.size();
+    }
+
+    /**
+     * Reports that this server, as Authoritative Server, verified a Server Dialback key at the request of a remote
+     * server. When a negotiation of this server sent that key and waits for its answer, that is progress of that
+     * negotiation. Only a key that verified is reported, so that only the remote server that received the key, which
+     * alone knows it, can extend the negotiation.
+     *
+     * @param localDomain the domain of this server that the key was sent for (the 'to' of the request).
+     * @param remoteDomain the domain of the remote server that asks (the 'from' of the request).
+     * @param streamId the ID of the stream that the key was sent on (the 'id' of the request).
+     */
+    public static void dialbackKeyVerified(@Nullable final String localDomain, @Nullable final String remoteDomain, @Nullable final String streamId)
+    {
+        if (localDomain == null || remoteDomain == null || streamId == null) {
+            return;
+        }
+        final NegotiationProgress progress = AWAITING_DIALBACK_ANSWER.get(DialbackKey.of(localDomain, remoteDomain, streamId));
+        if (progress != null) {
+            progress.stepCompleted();
+        }
     }
 
     private void record(final Step step)
@@ -97,6 +186,17 @@ public class NegotiationProgress
      * @throws InterruptedException when the waiting thread is interrupted.
      */
     public <T> T await(@Nonnull final Future<T> future, @Nonnull final Duration noProgressLimit, @Nonnull final Duration maximumDuration)
+        throws NegotiationTimeoutException, ExecutionException, InterruptedException
+    {
+        try {
+            return awaitResult(future, noProgressLimit, maximumDuration);
+        } finally {
+            // Once no one waits, requests to verify a Server Dialback key of this negotiation are no longer its progress.
+            stopAwaitingDialbackAnswer();
+        }
+    }
+
+    private <T> T awaitResult(@Nonnull final Future<T> future, @Nonnull final Duration noProgressLimit, @Nonnull final Duration maximumDuration)
         throws NegotiationTimeoutException, ExecutionException, InterruptedException
     {
         final Duration cap = maximumDuration.compareTo(noProgressLimit) < 0 ? noProgressLimit : maximumDuration;

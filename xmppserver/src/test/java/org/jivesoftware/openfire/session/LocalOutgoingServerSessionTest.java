@@ -24,6 +24,8 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.keystore.*;
 import org.jivesoftware.openfire.net.DNSUtil;
 import org.jivesoftware.openfire.net.SrvRecord;
+import org.jivesoftware.openfire.nio.NegotiationProgress;
+import org.jivesoftware.openfire.server.ServerDialback;
 import org.jivesoftware.openfire.server.diagnostics.AttemptMilestones;
 import org.jivesoftware.openfire.server.diagnostics.AttemptRecorder;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
@@ -50,6 +52,7 @@ import java.time.Duration;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -637,6 +640,49 @@ public class LocalOutgoingServerSessionTest
         // Verify results.
         assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a step that is not answered within the time allowed without progress must end the set-up");
         assertEquals(AttemptMilestones.Stream.timedOut(SHORT_INITIALISE_TIMEOUT), recorder.snapshot().getStream().orElse(null), "the wait must be recorded against the stream, with the time allowed without progress");
+    }
+
+    /**
+     * While a Server Dialback key waits for its answer, the remote server asks this server, as Authoritative Server, to
+     * verify the key, on another connection. That request is progress of the set-up, so that an answer that arrives
+     * later than the time allowed without progress, but within that time of the request, still completes it (OF-3515).
+     */
+    @Test
+    public void testDialbackVerificationRequestIsProgressOfTheSetUp() throws Exception
+    {
+        // Setup test fixture: no TLS, so dialback authenticates. The remote asks this server to verify the key 1.5 s after
+        // receiving it, and answers 1.5 s after that: 3 s without an element on the connection, longer than the 2 s allowed.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        final AtomicBoolean verified = new AtomicBoolean();
+        remoteReceivingServerDummy.setDialbackVerification(request -> verified.set(ServerDialback.verifyReceivedKey(request, mock(Connection.class))), Duration.ofMillis(1500));
+
+        // Execute system under test: 2 s allowed without progress.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertTrue(verified.get(), "the remote must have asked to verify the key that this server sent, and that key must verify");
+        assertEquals(AttemptRecorder.Outcome.NEW_SESSION, recorder.getOutcome(), "a request to verify the key that this server sent must count as progress, so that the answer that follows it completes the set-up");
+        assertEquals(AttemptMilestones.Authentication.dialbackAfterExternalNotOffered(), recorder.snapshot().getAuthentication().orElse(null), "the set-up must complete authentication by dialback");
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the set-up completed, its dialback key must no longer be held");
+    }
+
+    /**
+     * A set-up that sent a dialback key and then stalls, as the remote asks to verify the key only after the time
+     * allowed without progress, ends at that time, and no longer holds its key (OF-3515).
+     */
+    @Test
+    public void testDialbackKeyIsNotHeldAfterAFailedSetUp() throws Exception
+    {
+        // Setup test fixture: no TLS, so dialback authenticates. The remote asks to verify the key only after 3 s.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setDialbackVerification(request -> ServerDialback.verifyReceivedKey(request, mock(Connection.class)), Duration.ofSeconds(3));
+
+        // Execute system under test: 2 s allowed without progress.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a dialback key that is not answered or verified within the time allowed without progress must end the set-up");
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the set-up failed, its dialback key must no longer be held");
     }
 
     /**

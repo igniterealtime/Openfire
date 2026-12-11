@@ -517,6 +517,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                 LOG.debug("[Acting as Originating Server: Authenticate domain: " + domainPair.getLocal() + " with a RS in the domain of: " + domainPair.getRemote() + " (id: " + session.getStreamID() + ")]");
                 ServerDialback dialback = new ServerDialback(connection, domainPair);
                 awaitedSteps.add(NegotiationStep.DIALBACK_RESULT);
+                awaitDialbackAnswer(session.getStreamID().getID());
                 dialback.createAndSendDialbackKey(session.getStreamID().getID());
             } else {
                 LOG.debug("No authentication mechanism available.");
@@ -582,6 +583,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                 LOG.debug("[Acting as Originating Server: Authenticate domain: " + domainPair.getLocal() + " with a RS in the domain of: " + domainPair.getRemote() + " (id: " + session.getStreamID() + ")]");
                 ServerDialback dialback = new ServerDialback(connection, domainPair);
                 awaitedSteps.add(NegotiationStep.DIALBACK_RESULT);
+                awaitDialbackAnswer(session.getStreamID().getID());
                 dialback.createAndSendDialbackKey(session.getStreamID().getID());
                 return true;
             }
@@ -735,6 +737,23 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
     private void negotiationProgressed() {
         if (connection instanceof NettyConnection nettyConnection) {
             nettyConnection.getNegotiationProgress().ifPresent(NegotiationProgress::stepCompleted);
+        }
+    }
+
+    /**
+     * Reports to the outbound connection attempt that this stream belongs to, if any, that a Server Dialback key was
+     * sent on the stream with the given ID, so that the remote server's request to verify that key, on another
+     * connection, is counted as progress while the answer is awaited (OF-3515). The attempt stops counting it when its
+     * wait ends, or when this connection closes.
+     *
+     * @param streamId the ID of the stream that the key was sent on.
+     */
+    private void awaitDialbackAnswer(final String streamId) {
+        if (connection instanceof NettyConnection nettyConnection) {
+            nettyConnection.getNegotiationProgress().ifPresent(progress -> {
+                progress.awaitDialbackAnswer(domainPair.getLocal(), domainPair.getRemote(), streamId);
+                connection.getCloseFuture().thenRun(progress::stopAwaitingDialbackAnswer);
+            });
         }
     }
 

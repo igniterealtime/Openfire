@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * Unit tests for {@link NegotiationProgress}, which extends the wait for an outbound server-to-server session while
@@ -270,5 +271,68 @@ public class NegotiationProgressTest
         // Execute system under test and verify results.
         final ExecutionException e = assertThrows(ExecutionException.class, () -> progress.await(future, Duration.ofSeconds(1), Duration.ofSeconds(1)), "a failed negotiation must be reported as failed, not as timed out");
         assertInstanceOf(IllegalStateException.class, e.getCause(), "the cause of the failure must be kept");
+    }
+
+    @Test
+    public void testDialbackKeyIsNoLongerAwaitedAfterAStalledWait()
+    {
+        // Setup test fixture: the negotiation sent a dialback key, and then stalls.
+        final NegotiationProgress progress = new NegotiationProgress();
+        progress.awaitDialbackAnswer("local.example.org", "remote.example.org", "stalled-stream");
+
+        // Execute system under test.
+        assertThrows(NegotiationProgress.NegotiationTimeoutException.class, () -> progress.await(new CompletableFuture<String>(), Duration.ofMillis(200), Duration.ofSeconds(10)));
+
+        // Verify results.
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the wait ends, the key of the negotiation must no longer be held");
+    }
+
+    @Test
+    public void testDialbackKeyIsNoLongerAwaitedAfterAFailedWait()
+    {
+        // Setup test fixture: the negotiation sent a dialback key, and then fails.
+        final NegotiationProgress progress = new NegotiationProgress();
+        progress.awaitDialbackAnswer("local.example.org", "remote.example.org", "failed-stream");
+
+        // Execute system under test.
+        assertThrows(ExecutionException.class, () -> progress.await(CompletableFuture.failedFuture(new IllegalStateException("failed")), Duration.ofSeconds(1), Duration.ofSeconds(1)));
+
+        // Verify results.
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the wait fails, the key of the negotiation must no longer be held");
+    }
+
+    @Test
+    public void testDialbackKeyIsNoLongerAwaitedAfterASuccessfulWait() throws Exception
+    {
+        // Setup test fixture: the negotiation sent a dialback key, and then completes.
+        final NegotiationProgress progress = new NegotiationProgress();
+        progress.awaitDialbackAnswer("local.example.org", "remote.example.org", "completed-stream");
+
+        // Execute system under test.
+        progress.await(CompletableFuture.completedFuture("session"), Duration.ofSeconds(1), Duration.ofSeconds(1));
+
+        // Verify results.
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the negotiation completes, the key of the negotiation must no longer be held");
+    }
+
+    @Test
+    public void testDialbackKeyVerifiedIsProgressOnlyForTheAwaitedKey()
+    {
+        // Setup test fixture.
+        final NegotiationProgress progress = spy(new NegotiationProgress());
+        progress.awaitDialbackAnswer("local.example.org", "remote.example.org", "stream");
+        try {
+            // Execute system under test: requests for other keys, then for the awaited one in other case.
+            NegotiationProgress.dialbackKeyVerified("local.example.org", "remote.example.org", "other-stream");
+            NegotiationProgress.dialbackKeyVerified("local.example.org", "other.example.org", "stream");
+            NegotiationProgress.dialbackKeyVerified(null, "remote.example.org", "stream");
+            verify(progress, never().description("a verified key of another stream or domain must not be progress of this negotiation")).stepCompleted();
+            NegotiationProgress.dialbackKeyVerified("LOCAL.example.org", "Remote.Example.org", "stream");
+
+            // Verify results.
+            verify(progress, times(1).description("the awaited key must be progress, with domains compared regardless of case")).stepCompleted();
+        } finally {
+            progress.stopAwaitingDialbackAnswer();
+        }
     }
 }

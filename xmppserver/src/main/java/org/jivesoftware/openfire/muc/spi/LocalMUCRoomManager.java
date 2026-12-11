@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.Element;
 import org.jivesoftware.openfire.RoutingTable;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.cluster.ClusteredCacheEntryListener;
@@ -399,6 +400,27 @@ public class LocalMUCRoomManager
             }
         }
 
+        // OF-3522: occupants registered on the local node that are not in their room as it now is in the cache, could not
+        // be restored to it. They, and the other occupants on this node, still consider them to be in the room.
+        final MultiUserChatService service = XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatService(serviceName);
+        if (service == null) {
+            Log.debug("Not checking for local occupants that could not be restored to their room: service '{}' is not available.", serviceName);
+        } else {
+            final List<OccupantManager.Occupant> unrestorableOccupants = new ArrayList<>();
+            occupantsToRetain.stream().collect(Collectors.groupingBy(OccupantManager.Occupant::getRoomName)).forEach((roomName, occupants) ->
+                unrestorableOccupants.addAll(deregisterUnrestorableOccupants(roomName, occupants, service.getServiceDomain(), occupantsToRetain, occupantManager))
+            );
+            if (!unrestorableOccupants.isEmpty()) {
+                // Routing presences to local users needs their client routes, which the routing table may not have restored yet.
+                final RoutingTable routingTable = XMPPServer.getInstance().getRoutingTable();
+                if (routingTable instanceof RoutingTableImpl) {
+                    ((RoutingTableImpl) routingTable).addLocalClientRoutesToCache();
+                }
+                final Map<String, Set<String>> announcedNicknamesByRoom = new HashMap<>();
+                unrestorableOccupants.forEach(occupant -> tellUnrestorableOccupantRemoved(occupant, service.getServiceDomain(), occupantsToRetain, announcedNicknamesByRoom));
+            }
+        }
+
         // Add a cluster listener to clean up locally stored data when another cluster node removes it from the cache.
         ROOM_CACHE.addClusteredCacheEntryListener(new ClusteredCacheEntryListener<>()
         {
@@ -446,6 +468,145 @@ public class LocalMUCRoomManager
         }, false, false);
 
         return occupantsToRetain;
+    }
+
+    /**
+     * Finds the occupants of a room that are registered on the local cluster node, but that are not in the room as the
+     * cluster now holds it, after the local node joined a cluster. Their registration is removed, and they are removed
+     * from the set of local occupants that remain in their rooms. Occupants that are no longer registered (because they
+     * left the room in the meantime) are removed from that set only.
+     *
+     * @param roomName The name of the room.
+     * @param occupants The occupants of the room that are registered on the local cluster node.
+     * @param serviceDomain The domain of the MUC service.
+     * @param localOccupants The occupants on the local cluster node that remain in their rooms, which is modified.
+     * @param occupantManager The occupant manager that contains local occupant registration.
+     * @return The occupants that were deregistered.
+     */
+    @Nonnull
+    private List<OccupantManager.Occupant> deregisterUnrestorableOccupants(@Nonnull final String roomName, @Nonnull final List<OccupantManager.Occupant> occupants, @Nonnull final String serviceDomain, @Nonnull final Set<OccupantManager.Occupant> localOccupants, @Nonnull final OccupantManager occupantManager)
+    {
+        final List<OccupantManager.Occupant> result = new ArrayList<>();
+        final JID roomJID = new JID(roomName, serviceDomain, null);
+
+        // Under the room lock, so that a leave or join of the same occupant cannot happen between the check and the deregistration.
+        final Lock lock = ROOM_CACHE.getLock(roomName);
+        lock.lock();
+        try {
+            final MUCRoom room = ROOM_CACHE.get(roomName);
+            for (final OccupantManager.Occupant occupant : occupants) {
+                if (room != null && room.getOccupantByFullJID(occupant.getRealJID()) != null) {
+                    continue;
+                }
+                localOccupants.remove(occupant);
+                if (!occupantManager.exists(occupant)) {
+                    Log.trace("Occupant '{}' (nickname '{}') of room '{}' left the room while this cluster node joined the cluster.", occupant.getRealJID(), occupant.getNickname(), roomJID);
+                    continue;
+                }
+                Log.debug("Occupant '{}' (nickname '{}') of room '{}' is registered on this cluster node, but is not in the room after joining the cluster (room exists: {}). Removing it, citing a technical problem (status code 333).", occupant.getRealJID(), occupant.getNickname(), roomJID, room != null);
+                occupantManager.occupantLeft(roomJID, occupant.getRealJID(), occupant.getNickname());
+                result.add(occupant);
+            }
+        } finally {
+            lock.unlock();
+        }
+        return result;
+    }
+
+    /**
+     * Tells an occupant that was registered on the local cluster node, but that could not be restored to its room after
+     * the local node joined a cluster, that it was removed because of a technical problem (status code 333, XEP-0045
+     * section 11.1). The other occupants of the room on the local node are told so too, unless the nickname is still in
+     * use in the room, or they were already told about this nickname. Nobody is told when the occupant joined the room
+     * again since it was deregistered.
+     *
+     * @param occupant The occupant that could not be restored.
+     * @param serviceDomain The domain of the MUC service.
+     * @param localOccupants The occupants on the local cluster node that remain in their rooms.
+     * @param announcedNicknamesByRoom Per room name, the nicknames (compared ignoring case) that the other occupants were told about, which is modified.
+     */
+    private void tellUnrestorableOccupantRemoved(@Nonnull final OccupantManager.Occupant occupant, @Nonnull final String serviceDomain, @Nonnull final Set<OccupantManager.Occupant> localOccupants, @Nonnull final Map<String, Set<String>> announcedNicknamesByRoom)
+    {
+        // Under the room lock, so that a join of the same client cannot happen between the check and the presences.
+        final Lock lock = ROOM_CACHE.getLock(occupant.getRoomName());
+        lock.lock();
+        try {
+            final MUCRoom room = ROOM_CACHE.get(occupant.getRoomName());
+            if (room != null && room.getOccupantByFullJID(occupant.getRealJID()) != null) {
+                Log.debug("Not telling occupant '{}' (nickname '{}') of room '{}' that it was removed: it joined the room again.", occupant.getRealJID(), occupant.getNickname(), room.getJID());
+                return;
+            }
+            sendRemovalPresences(occupant, room, serviceDomain, localOccupants, announcedNicknamesByRoom);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Sends the presences of {@link #tellUnrestorableOccupantRemoved(OccupantManager.Occupant, String, Set, Map)}. The
+     * caller holds the lock of the room.
+     *
+     * @param occupant The occupant that could not be restored.
+     * @param room The room as the cluster holds it, or null when the cluster does not hold the room.
+     * @param serviceDomain The domain of the MUC service.
+     * @param localOccupants The occupants on the local cluster node that remain in their rooms.
+     * @param announcedNicknamesByRoom Per room name, the nicknames that the other occupants were told about, which is modified.
+     */
+    private void sendRemovalPresences(@Nonnull final OccupantManager.Occupant occupant, @Nullable final MUCRoom room, @Nonnull final String serviceDomain, @Nonnull final Set<OccupantManager.Occupant> localOccupants, @Nonnull final Map<String, Set<String>> announcedNicknamesByRoom)
+    {
+        final JID roomJID = new JID(occupant.getRoomName(), serviceDomain, null);
+        final JID occupantJID = new JID(roomJID.getNode(), roomJID.getDomain(), occupant.getNickname());
+        try {
+            final Presence toOccupant = new Presence(Presence.Type.unavailable);
+            toOccupant.setTo(occupant.getRealJID());
+            toOccupant.setFrom(occupantJID);
+            final Element x = toOccupant.addChildElement("x", "http://jabber.org/protocol/muc#user");
+            x.addElement("item").addAttribute("affiliation", "none").addAttribute("role", "none");
+            x.addElement("status").addAttribute("code", "110"); // The presence refers to the recipient itself.
+            x.addElement("status").addAttribute("code", "333"); // Removed because of a technical problem.
+            XMPPServer.getInstance().getPacketRouter().route(toOccupant);
+            XMPPServer.getInstance().getPresenceUpdateHandler().removeDirectPresence(occupant.getRealJID(), roomJID);
+        } catch (final Exception e) {
+            Log.warn("Unable to tell occupant '{}' that it was removed from room '{}' after joining the cluster.", occupant.getRealJID(), roomJID, e);
+        }
+
+        if (room == null || !MUCRoom.JOIN_PRESENCE_ENABLE.getValue()) {
+            return;
+        }
+        try {
+            room.getOccupantsByNickname(occupant.getNickname());
+            Log.trace("Not telling other occupants of room '{}' that nickname '{}' left: the nickname is still in use in the room.", room.getJID(), occupant.getNickname());
+            return;
+        } catch (final UserNotFoundException e) {
+            // The nickname is no longer in use in the room. Tell the other occupants that it left.
+        }
+        if (!announcedNicknamesByRoom.computeIfAbsent(occupant.getRoomName(), k -> new TreeSet<>(String.CASE_INSENSITIVE_ORDER)).add(occupant.getNickname())) {
+            Log.trace("Not telling other occupants of room '{}' again that nickname '{}' left.", room.getJID(), occupant.getNickname());
+            return;
+        }
+
+        // Occupants on other cluster nodes were told when the local node left the cluster.
+        localOccupants.stream()
+            .filter(recipient -> recipient.getRoomName().equals(occupant.getRoomName()))
+            .filter(recipient -> !recipient.isFederated())
+            .map(recipient -> room.getOccupantByFullJID(recipient.getRealJID()))
+            .filter(Objects::nonNull)
+            .forEach(recipient -> {
+                try {
+                    final Presence toOther = new Presence(Presence.Type.unavailable);
+                    toOther.setTo(recipient.getUserAddress());
+                    toOther.setFrom(occupantJID);
+                    final Element x = toOther.addChildElement("x", "http://jabber.org/protocol/muc#user");
+                    final Element item = x.addElement("item").addAttribute("role", "none");
+                    if (room.canAnyoneDiscoverJID() || recipient.getRole() == Role.moderator) {
+                        item.addAttribute("jid", occupant.getRealJID().toString());
+                    }
+                    x.addElement("status").addAttribute("code", "333");
+                    recipient.send(toOther);
+                } catch (final Exception e) {
+                    Log.warn("Unable to tell occupant '{}' of room '{}' that '{}' was removed after joining the cluster.", recipient.getUserAddress(), room.getJID(), occupant.getRealJID(), e);
+                }
+            });
     }
 
     /**

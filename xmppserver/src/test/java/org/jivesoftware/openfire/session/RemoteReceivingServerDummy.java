@@ -206,6 +206,14 @@ public class RemoteReceivingServerDummy extends AbstractRemoteServerDummy implem
 
         public synchronized void send(final String data) throws IOException
         {
+            if (!responseDelay.isZero()) {
+                try {
+                    Thread.sleep(responseDelay.toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("Interrupted while delaying a response.");
+                }
+            }
             log("# send from remote to Openfire" + (socket instanceof SSLSocket ? " (encrypted)" : ""));
             log(data);
             log("");

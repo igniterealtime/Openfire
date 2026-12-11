@@ -20,6 +20,7 @@ import org.dom4j.*;
 import org.dom4j.io.XMPPPacketReader;
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.PacketRouter;
+import org.jivesoftware.openfire.nio.NegotiationProgress;
 import org.jivesoftware.openfire.nio.NettyConnection;
 import org.jivesoftware.openfire.server.ServerDialback;
 import org.jivesoftware.openfire.server.diagnostics.AttemptMilestones;
@@ -51,6 +52,7 @@ import java.util.Base64;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -71,6 +73,12 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
     private static final Logger LOG = LoggerFactory.getLogger(RespondingServerStanzaHandler.class);
     private static final String TLS_NAMESPACE = "urn:ietf:params:xml:ns:xmpp-tls";
     private static final String STREAMS_NAMESPACE = "urn:ietf:params:xml:ns:xmpp-streams";
+
+    /**
+     * The names of the elements that complete a step of the negotiation of a session: stream features, and the answers
+     * to STARTTLS (proceed, failure), SASL (success, failure) and Server Dialback (result) requests.
+     */
+    private static final Set<String> NEGOTIATION_STEP_ELEMENTS = Set.of("features", "proceed", "failure", "success", "result");
 
     private final DomainPair domainPair;
     private final CompletableFuture<Void> isSessionAuthenticated = new CompletableFuture<>();
@@ -292,6 +300,9 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         }
 
         if (startOfStream) {
+            // OF-3515: a stream header (the first, or a restart after TLS or SASL) is progress of the negotiation.
+            negotiationProgressed();
+
             // Capture the prefixed namespaces declared on the peer's stream header so that prefixed content in
             // stanzas can be parsed later (OF-2556), using the same pull-parser extraction as every other session type.
             try {
@@ -387,6 +398,11 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         if (session == null) {
             LOG.debug("Ignoring <{}/> from remote domain '{}', as session initiation was abandoned. Connection: {}", rootTagName, domainPair.getRemote(), connection);
             return true;
+        }
+
+        // OF-3515: features, and answers to STARTTLS, SASL and dialback requests, are progress of the negotiation. Other elements are not.
+        if (NEGOTIATION_STEP_ELEMENTS.contains(rootTagName)) {
+            negotiationProgressed();
         }
 
         // Handle features
@@ -639,6 +655,16 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
      */
     private Optional<AttemptRecorder> attemptRecorder() {
         return connection instanceof NettyConnection nettyConnection ? nettyConnection.getAttemptRecorder() : Optional.empty();
+    }
+
+    /**
+     * Reports a completed negotiation step to the outbound connection attempt that this stream belongs to, if any, so
+     * that the wait for the session is extended (OF-3515).
+     */
+    private void negotiationProgressed() {
+        if (connection instanceof NettyConnection nettyConnection) {
+            nettyConnection.getNegotiationProgress().ifPresent(NegotiationProgress::stepCompleted);
+        }
     }
 
     /**

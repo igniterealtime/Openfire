@@ -600,6 +600,67 @@ public class LocalOutgoingServerSessionTest
         assertEquals(AttemptMilestones.Stream.timedOut(SHORT_INITIALISE_TIMEOUT), recorder.snapshot().getStream().orElse(null), "a remote that never opens a stream must be recorded as timed out, with how long this server waited");
     }
 
+    /**
+     * A remote on a slow link answers every step of the negotiation, each within the time allowed without progress, but
+     * the whole set-up takes longer than that time. The set-up must not be cut off (OF-3515).
+     */
+    @Test
+    public void testSlowButSteadySetUpIsNotCutOffAtTheNoProgressLimit() throws Exception
+    {
+        // Setup test fixture: no TLS, so dialback authenticates. The remote waits 1 s before each of its three answers
+        // (stream header, features, dialback result), so the set-up takes about 3 s, with at most 1 s between steps.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setResponseDelay(Duration.ofSeconds(1));
+
+        // Execute system under test: 2 s allowed without progress.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.NEW_SESSION, recorder.getOutcome(), "a set-up that keeps progressing must not be ended by the time allowed without progress, even when it takes longer than that time in total");
+        assertEquals(AttemptMilestones.Authentication.dialbackAfterExternalNotOffered(), recorder.snapshot().getAuthentication().orElse(null), "the slow set-up must complete authentication");
+    }
+
+    /**
+     * A remote that takes longer than the time allowed without progress to answer one step ends the set-up, even though
+     * it would answer later (OF-3515).
+     */
+    @Test
+    public void testSetUpThatStallsLongerThanTheNoProgressLimitTimesOut() throws Exception
+    {
+        // Setup test fixture: the remote waits 3 s before it answers the stream, longer than the 2 s allowed.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setResponseDelay(Duration.ofSeconds(3));
+
+        // Execute system under test.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a step that is not answered within the time allowed without progress must end the set-up");
+        assertEquals(AttemptMilestones.Stream.timedOut(SHORT_INITIALISE_TIMEOUT), recorder.snapshot().getStream().orElse(null), "the wait must be recorded against the stream, with the time allowed without progress");
+    }
+
+    /**
+     * A set-up that keeps progressing is still ended once the maximum time for the whole set-up has passed, as each
+     * attempt holds a thread while it runs (OF-3515).
+     */
+    @Test
+    public void testSetUpThatKeepsProgressingIsEndedAtTheMaximumDuration() throws Exception
+    {
+        // Setup test fixture: the remote waits 1.5 s before each of its three answers, so that each step is within the
+        // 2 s allowed without progress, and the dialback result (at about 4.5 s) comes after the 4 s maximum.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setResponseDelay(Duration.ofMillis(1500));
+        final Duration maximum = Duration.ofSeconds(4);
+        JiveGlobals.setProperty("xmpp.server.session.initialise-max-duration", Long.toString(maximum.toSeconds()));
+
+        // Execute system under test.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a set-up that has not finished when the maximum duration has passed must be ended");
+        assertEquals(AttemptMilestones.Authentication.timedOut(maximum), recorder.snapshot().getAuthentication().orElse(null), "the set-up must be ended by the maximum duration, after the stream opened and while dialback was under way, and recorded with that duration");
+    }
+
     @Test
     public void testStreamHeaderWithoutIdIsRecorded() throws Exception
     {

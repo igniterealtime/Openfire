@@ -1,0 +1,216 @@
+/*
+ * Copyright (C) 2026 Ignite Realtime Foundation. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.openfire.nio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Unit tests for {@link NegotiationProgress}, which extends the wait for an outbound server-to-server session while
+ * its negotiation progresses (OF-3515).
+ *
+ * @author Matthew Vivian
+ */
+public class NegotiationProgressTest
+{
+    private ScheduledExecutorService scheduler;
+
+    @BeforeEach
+    public void setUp()
+    {
+        scheduler = Executors.newScheduledThreadPool(2);
+    }
+
+    @AfterEach
+    public void tearDown()
+    {
+        scheduler.shutdownNow();
+    }
+
+    /**
+     * Reports a completed step every interval, until the wait ends.
+     */
+    private void reportStepsEvery(final NegotiationProgress progress, final Duration interval)
+    {
+        scheduler.scheduleAtFixedRate(progress::stepCompleted, interval.toMillis(), interval.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Completes the future with the given value after the given delay.
+     */
+    private void completeAfter(final CompletableFuture<String> future, final Duration delay, final String value)
+    {
+        scheduler.schedule(() -> future.complete(value), delay.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    @Test
+    public void testSteadyProgressExtendsTheWaitBeyondTheNoProgressLimit() throws Exception
+    {
+        // Setup test fixture: a step every 100 ms, and a result after 900 ms, three times the time allowed without progress.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        reportStepsEvery(progress, Duration.ofMillis(100));
+        completeAfter(future, Duration.ofMillis(900), "session");
+
+        // Execute system under test.
+        final String result = progress.await(future, Duration.ofMillis(300), Duration.ofSeconds(10));
+
+        // Verify results.
+        assertEquals("session", result, "a negotiation that keeps progressing must not be ended by the time allowed without progress");
+    }
+
+    @Test
+    public void testWaitEndsWhenNoStepCompletesWithinTheNoProgressLimit()
+    {
+        // Setup test fixture: no step completes, and no result arrives.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        final long start = System.nanoTime();
+
+        // Execute system under test.
+        final NegotiationProgress.NegotiationTimeoutException e = assertThrows(NegotiationProgress.NegotiationTimeoutException.class,
+            () -> progress.await(future, Duration.ofMillis(200), Duration.ofSeconds(10)));
+
+        // Verify results.
+        final Duration waited = Duration.ofNanos(System.nanoTime() - start);
+        assertFalse(e.isMaximumDurationReached(), "a negotiation without progress must be reported as stalled, not as too long");
+        assertEquals(Duration.ofMillis(200), e.getLimit(), "the limit reported must be the time allowed without progress");
+        assertTrue(waited.compareTo(Duration.ofMillis(200)) >= 0, "the wait must last at least the time allowed without progress, but lasted " + waited);
+        assertTrue(waited.compareTo(Duration.ofSeconds(5)) < 0, "the wait must end when the time without progress passed, long before the maximum duration, but lasted " + waited);
+    }
+
+    @Test
+    public void testWaitEndsWhenProgressStopsPartWay()
+    {
+        // Setup test fixture: one step completes after 150 ms, then nothing.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        scheduler.schedule(() -> progress.stepCompleted(), 150, TimeUnit.MILLISECONDS);
+        final long start = System.nanoTime();
+
+        // Execute system under test.
+        final NegotiationProgress.NegotiationTimeoutException e = assertThrows(NegotiationProgress.NegotiationTimeoutException.class,
+            () -> progress.await(future, Duration.ofMillis(300), Duration.ofSeconds(10)));
+
+        // Verify results.
+        final Duration waited = Duration.ofNanos(System.nanoTime() - start);
+        assertFalse(e.isMaximumDurationReached(), "a negotiation that stopped progressing must be reported as stalled");
+        assertTrue(waited.compareTo(Duration.ofMillis(450)) >= 0, "the time without progress must count from the last completed step, but the wait lasted " + waited);
+    }
+
+    @Test
+    public void testMaximumDurationEndsAWaitThatKeepsProgressing()
+    {
+        // Setup test fixture: a step every 100 ms, and no result.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        reportStepsEvery(progress, Duration.ofMillis(100));
+        final long start = System.nanoTime();
+
+        // Execute system under test.
+        final NegotiationProgress.NegotiationTimeoutException e = assertThrows(NegotiationProgress.NegotiationTimeoutException.class,
+            () -> progress.await(future, Duration.ofMillis(300), Duration.ofMillis(800)));
+
+        // Verify results.
+        final Duration waited = Duration.ofNanos(System.nanoTime() - start);
+        assertTrue(e.isMaximumDurationReached(), "a negotiation that keeps progressing must be ended by the maximum duration");
+        assertEquals(Duration.ofMillis(800), e.getLimit(), "the limit reported must be the maximum duration");
+        assertTrue(waited.compareTo(Duration.ofMillis(800)) >= 0, "the wait must last the maximum duration, but lasted " + waited);
+    }
+
+    @Test
+    public void testStepCanAllowLongerForTheNextStep() throws Exception
+    {
+        // Setup test fixture: a step that allows 1 s for the next one (as a TLS handshake does), and a result after 500 ms.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        progress.stepCompleted(Duration.ofSeconds(1));
+        completeAfter(future, Duration.ofMillis(500), "session");
+
+        // Execute system under test.
+        final String result = progress.await(future, Duration.ofMillis(200), Duration.ofSeconds(10));
+
+        // Verify results.
+        assertEquals("session", result, "a step that names a longer time for the next step must extend the wait to that time");
+    }
+
+    @Test
+    public void testStepNeverAllowsLessThanTheNoProgressLimit() throws Exception
+    {
+        // Setup test fixture: a step that names a shorter time than the time allowed without progress.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        progress.stepCompleted(Duration.ofMillis(50));
+        completeAfter(future, Duration.ofMillis(300), "session");
+
+        // Execute system under test.
+        final String result = progress.await(future, Duration.ofMillis(600), Duration.ofSeconds(10));
+
+        // Verify results.
+        assertEquals("session", result, "a step must never allow less than the time allowed without progress");
+    }
+
+    @Test
+    public void testMaximumDurationIsNeverLessThanTheNoProgressLimit() throws Exception
+    {
+        // Setup test fixture: a maximum duration shorter than the time allowed without progress, and a result in between.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        completeAfter(future, Duration.ofMillis(300), "session");
+
+        // Execute system under test.
+        final String result = progress.await(future, Duration.ofMillis(800), Duration.ofMillis(100));
+
+        // Verify results.
+        assertEquals("session", result, "a negotiation must never be ended earlier than the time allowed without progress would end it");
+    }
+
+    @Test
+    public void testCompletedResultIsReturnedWithNoTimeAllowed() throws Exception
+    {
+        // Setup test fixture.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = CompletableFuture.completedFuture("session");
+
+        // Execute system under test.
+        final String result = progress.await(future, Duration.ZERO, Duration.ZERO);
+
+        // Verify results.
+        assertEquals("session", result, "a result that is already available must be returned, even when no time is allowed");
+    }
+
+    @Test
+    public void testFailedNegotiationIsReportedAsExecutionException()
+    {
+        // Setup test fixture.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = CompletableFuture.failedFuture(new IllegalStateException("failed"));
+
+        // Execute system under test and verify results.
+        final ExecutionException e = assertThrows(ExecutionException.class, () -> progress.await(future, Duration.ofSeconds(1), Duration.ofSeconds(1)), "a failed negotiation must be reported as failed, not as timed out");
+        assertInstanceOf(IllegalStateException.class, e.getCause(), "the cause of the failure must be kept");
+    }
+}

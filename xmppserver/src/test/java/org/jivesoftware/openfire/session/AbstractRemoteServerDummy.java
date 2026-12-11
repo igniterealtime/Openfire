@@ -64,6 +64,7 @@ public class AbstractRemoteServerDummy
     protected String streamErrorOnAuth;
     protected boolean closeOnStreamManagementEnable;
     protected volatile boolean streamManagementEnableReceived;
+    protected volatile Duration responseDelay = Duration.ZERO;
 
     static {
         // Generating certificates is expensive. For performance, it's best to generate each set once, and then reuse those during the execution of the tests.
@@ -251,6 +252,17 @@ public class AbstractRemoteServerDummy
     public void setCloseOnStreamManagementEnable(boolean closeOnStreamManagementEnable)
     {
         this.closeOnStreamManagementEnable = closeOnStreamManagementEnable;
+    }
+
+    /**
+     * Makes this instance wait the given time before it sends each piece of data, as a server does on a slow link that
+     * still answers every step of the negotiation.
+     *
+     * @param responseDelay the time to wait before each send; zero to send at once.
+     */
+    public void setResponseDelay(Duration responseDelay)
+    {
+        this.responseDelay = responseDelay;
     }
 
     /**

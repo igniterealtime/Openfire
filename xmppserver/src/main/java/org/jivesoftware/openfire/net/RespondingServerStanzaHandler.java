@@ -51,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -74,11 +75,21 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
     private static final String TLS_NAMESPACE = "urn:ietf:params:xml:ns:xmpp-tls";
     private static final String STREAMS_NAMESPACE = "urn:ietf:params:xml:ns:xmpp-streams";
 
+    private static final String STREAM_NAMESPACE = "http://etherx.jabber.org/streams";
+    private static final String SASL_NAMESPACE = "urn:ietf:params:xml:ns:xmpp-sasl";
+    private static final String DIALBACK_NAMESPACE = "jabber:server:dialback";
+
     /**
-     * The names of the elements that complete a step of the negotiation of a session: stream features, and the answers
-     * to STARTTLS (proceed, failure), SASL (success, failure) and Server Dialback (result) requests.
+     * The elements that complete a step of the negotiation of a session, by name, with the namespaces they complete a
+     * step in: stream features, and the answers to STARTTLS (proceed, failure), SASL (success, failure) and Server
+     * Dialback (result) requests.
      */
-    private static final Set<String> NEGOTIATION_STEP_ELEMENTS = Set.of("features", "proceed", "failure", "success", "result");
+    private static final Map<String, Set<String>> NEGOTIATION_STEP_ELEMENTS = Map.of(
+        "features", Set.of(STREAM_NAMESPACE),
+        "proceed", Set.of(TLS_NAMESPACE),
+        "failure", Set.of(TLS_NAMESPACE, SASL_NAMESPACE),
+        "success", Set.of(SASL_NAMESPACE),
+        "result", Set.of(DIALBACK_NAMESPACE));
 
     private final DomainPair domainPair;
     private final CompletableFuture<Void> isSessionAuthenticated = new CompletableFuture<>();
@@ -401,7 +412,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         }
 
         // OF-3515: features, and answers to STARTTLS, SASL and dialback requests, are progress of the negotiation. Other elements are not.
-        if (NEGOTIATION_STEP_ELEMENTS.contains(rootTagName)) {
+        if (isNegotiationStep(doc)) {
             negotiationProgressed();
         }
 
@@ -655,6 +666,18 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
      */
     private Optional<AttemptRecorder> attemptRecorder() {
         return connection instanceof NettyConnection nettyConnection ? nettyConnection.getAttemptRecorder() : Optional.empty();
+    }
+
+    /**
+     * @param doc an element received during the negotiation.
+     * @return whether the element completes a step of the negotiation: an element in {@link #NEGOTIATION_STEP_ELEMENTS}
+     *         with its name and namespace, or a dialback result with the 'db' prefix, which this handler processes as one.
+     */
+    private static boolean isNegotiationStep(final Element doc) {
+        if ("result".equals(doc.getName()) && "db".equals(doc.getNamespacePrefix())) {
+            return true;
+        }
+        return NEGOTIATION_STEP_ELEMENTS.getOrDefault(doc.getName(), Set.of()).contains(doc.getNamespaceURI());
     }
 
     /**

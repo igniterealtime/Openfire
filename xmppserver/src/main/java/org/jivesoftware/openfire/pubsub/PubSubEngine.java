@@ -1093,22 +1093,18 @@ public class PubSubEngine
         IQ reply = IQ.createResultIQ(iq);
         Element replyChildElement = childElement.createCopy();
         reply.setChildElement(replyChildElement);
-        if (affiliations.isEmpty()) {
-            // User does not have any affiliation or subscription with the pubsub service
-            reply.setError(PacketError.Condition.item_not_found);
-        }
-        else {
-            Element affiliationsElement = replyChildElement.element("affiliations");
-            // Add information about affiliations without subscriptions
-            for (NodeAffiliate affiliate : affiliations) {
-                Element affiliateElement = affiliationsElement.addElement("affiliation");
-                // Do not include the node id when node is the root collection node
-                if (!affiliate.getNode().isRootCollectionNode()) {
-                    affiliateElement.addAttribute("node", affiliate.getNode().getUniqueIdentifier().getNodeId());
-                }
-                affiliateElement.addAttribute("jid", affiliate.getJID().toString());
-                affiliateElement.addAttribute("affiliation", affiliate.getAffiliation().name());
+        // XEP-0060 section 5.7.2: when the requester has no affiliations, return a result IQ with an empty
+        // <affiliations/> element, rather than an error.
+        Element affiliationsElement = replyChildElement.element("affiliations");
+        // Add information about affiliations without subscriptions
+        for (NodeAffiliate affiliate : affiliations) {
+            Element affiliateElement = affiliationsElement.addElement("affiliation");
+            // Do not include the node id when node is the root collection node
+            if (!affiliate.getNode().isRootCollectionNode()) {
+                affiliateElement.addAttribute("node", affiliate.getNode().getUniqueIdentifier().getNodeId());
             }
+            affiliateElement.addAttribute("jid", affiliate.getJID().toString());
+            affiliateElement.addAttribute("affiliation", affiliate.getAffiliation().name());
         }
         // Send reply
         router.route(reply);

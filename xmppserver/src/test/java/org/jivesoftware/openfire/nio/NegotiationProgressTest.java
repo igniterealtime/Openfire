@@ -21,10 +21,12 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -160,12 +162,29 @@ public class NegotiationProgressTest
     @Test
     public void testShorterAllowanceAfterAStepTakesEffectWhileWaiting()
     {
-        // Setup test fixture: a step allows 3 s for the next one (as a TLS handshake does), and after 100 ms the next
-        // step completes (the handshake), allowing the default 200 ms again. Nothing follows, and no result arrives.
+        // Setup test fixture: a step allows 3 s for the next one (as a TLS handshake does). Once the wait has started,
+        // the next step completes (the handshake), allowing the default 200 ms again. Nothing follows, and no result
+        // arrives. The result signals when the wait first blocks on it, so that the step is reported during the wait.
         final NegotiationProgress progress = new NegotiationProgress();
-        final CompletableFuture<String> future = new CompletableFuture<>();
+        final CountDownLatch waiting = new CountDownLatch(1);
+        final CompletableFuture<String> future = new CompletableFuture<>() {
+            @Override
+            public String get(final long timeout, final TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException
+            {
+                waiting.countDown();
+                return super.get(timeout, unit);
+            }
+        };
         progress.stepCompleted(Duration.ofSeconds(3));
-        scheduler.schedule(() -> progress.stepCompleted(), 100, TimeUnit.MILLISECONDS);
+        scheduler.execute(() -> {
+            try {
+                if (waiting.await(5, TimeUnit.SECONDS)) {
+                    progress.stepCompleted();
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+        });
         final long start = System.nanoTime();
 
         // Execute system under test.

@@ -37,6 +37,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.*;
 
@@ -61,6 +62,11 @@ public class RespondingServerStanzaHandlerProgressTest
     private RespondingServerStanzaHandler handler;
 
     private XMPPPacketReader reader;
+
+    /**
+     * The number of steps reported for the first stream header, which setUp processes.
+     */
+    private long initialHeaderProgress;
 
     @BeforeAll
     public static void setUpClass() throws Exception
@@ -87,9 +93,78 @@ public class RespondingServerStanzaHandlerProgressTest
         handler = new RespondingServerStanzaHandler(mock(PacketRouter.class), connectionStub(progress), new DomainPair(Fixtures.XMPP_DOMAIN, REMOTE_DOMAIN));
 
         // The stream is open, so that negotiation elements are processed.
-        handler.process("<stream:stream xmlns:stream='http://etherx.jabber.org/streams' xmlns='jabber:server' xmlns:db='jabber:server:dialback'"
-            + " from='" + REMOTE_DOMAIN + "' to='" + Fixtures.XMPP_DOMAIN + "' id='stream-1' version='1.0'>", reader);
+        handler.process(streamHeader("stream-1"), reader);
+        initialHeaderProgress = mockingDetails(progress).getInvocations().stream().filter(i -> i.getMethod().getName().equals("stepCompleted")).count();
         clearInvocations(progress);
+    }
+
+    private static String streamHeader(final String id)
+    {
+        return "<stream:stream xmlns:stream='http://etherx.jabber.org/streams' xmlns='jabber:server' xmlns:db='jabber:server:dialback'"
+            + " from='" + REMOTE_DOMAIN + "' to='" + Fixtures.XMPP_DOMAIN + "' id='" + id + "' version='1.0'>";
+    }
+
+    @Test
+    public void testInitialStreamHeaderIsProgress()
+    {
+        // Verify results: the stream header that setUp processed.
+        assertEquals(1, initialHeaderProgress, "the first stream header of the remote server completes a negotiation step");
+    }
+
+    @Test
+    public void testUnsolicitedStreamHeaderIsNotProgress() throws Exception
+    {
+        // Execute system under test: the remote sends a new stream header, although this server did not restart the stream.
+        handler.process(streamHeader("stream-2"), reader);
+
+        // Verify results.
+        verify(progress, never().description("a stream header that this server did not ask for must not extend the set-up")).stepCompleted();
+    }
+
+    @Test
+    public void testStreamHeaderAfterStartTlsIsProgress() throws Exception
+    {
+        // Setup test fixture: this server asked to start TLS, and the remote agreed.
+        handler.process(FEATURES_WITH_STARTTLS, reader);
+        handler.process("<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>", reader);
+        clearInvocations(progress);
+
+        // Execute system under test: the remote restarts the stream over TLS.
+        handler.process(streamHeader("stream-2"), reader);
+
+        // Verify results.
+        verify(progress, times(1).description("the stream header that restarts the stream after STARTTLS completes a negotiation step")).stepCompleted();
+    }
+
+    @Test
+    public void testStreamHeaderAfterSaslSuccessIsProgress() throws Exception
+    {
+        // Setup test fixture: SASL EXTERNAL succeeded, so this server restarted the stream.
+        handler.process(FEATURES_WITH_SASL_EXTERNAL, reader);
+        handler.process(SASL_SUCCESS, reader);
+        clearInvocations(progress);
+
+        // Execute system under test: the remote restarts the stream.
+        handler.process(streamHeader("stream-2"), reader);
+
+        // Verify results.
+        verify(progress, times(1).description("the stream header that restarts the stream after SASL completes a negotiation step")).stepCompleted();
+    }
+
+    @Test
+    public void testSecondStreamHeaderAfterOneRestartIsNotProgress() throws Exception
+    {
+        // Setup test fixture: SASL EXTERNAL succeeded, and the remote restarted the stream.
+        handler.process(FEATURES_WITH_SASL_EXTERNAL, reader);
+        handler.process(SASL_SUCCESS, reader);
+        handler.process(streamHeader("stream-2"), reader);
+        clearInvocations(progress);
+
+        // Execute system under test: the remote sends yet another stream header.
+        handler.process(streamHeader("stream-3"), reader);
+
+        // Verify results.
+        verify(progress, never().description("a restart is expected once, so a further stream header must not extend the set-up")).stepCompleted();
     }
 
     @AfterEach

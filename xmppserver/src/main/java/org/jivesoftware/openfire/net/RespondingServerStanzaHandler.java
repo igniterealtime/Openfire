@@ -84,6 +84,8 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
      * A step of the negotiation of a session that the remote server completes with one of the given elements.
      */
     private enum NegotiationStep {
+        /** The stream header of the remote server: the first, or the restart after TLS or SASL succeeded. */
+        STREAM_HEADER,
         /** The features of a stream that the remote server opened. */
         FEATURES,
         /** The answer to a STARTTLS request: proceed, or failure. */
@@ -105,11 +107,16 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         "result", Map.of(DIALBACK_NAMESPACE, NegotiationStep.DIALBACK_RESULT));
 
     /**
-     * The negotiation steps that this server waits for the remote server to complete: features after a stream header,
-     * and an answer after each request that this server sent. Only an element that completes one of these is progress of
-     * the negotiation (OF-3515), so that repeated or unrequested elements do not extend the set-up.
+     * The negotiation steps that this server waits for the remote server to complete: a stream header at the start and
+     * after each restart of the stream, features after a stream header, and an answer after each request that this
+     * server sent. Only an element that completes one of these is progress of the negotiation (OF-3515), so that
+     * repeated or unrequested elements do not extend the set-up.
      */
     private final Set<NegotiationStep> awaitedSteps = ConcurrentHashMap.newKeySet();
+
+    {
+        awaitedSteps.add(NegotiationStep.STREAM_HEADER);
+    }
 
     private final DomainPair domainPair;
     private final CompletableFuture<Void> isSessionAuthenticated = new CompletableFuture<>();
@@ -331,9 +338,11 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         }
 
         if (startOfStream) {
-            // OF-3515: a stream header (the first, or a restart after TLS or SASL) is progress of the negotiation, and its features are awaited.
-            negotiationProgressed();
-            awaitedSteps.add(NegotiationStep.FEATURES);
+            // OF-3515: an awaited stream header (the first, or a restart after TLS or SASL) is progress of the negotiation, and its features are awaited. Other stream headers are not.
+            if (awaitedSteps.remove(NegotiationStep.STREAM_HEADER)) {
+                negotiationProgressed();
+                awaitedSteps.add(NegotiationStep.FEATURES);
+            }
 
             // Capture the prefixed namespaces declared on the peer's stream header so that prefixed content in
             // stanzas can be parsed later (OF-2556), using the same pull-parser extraction as every other session type.
@@ -434,7 +443,8 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
 
         // OF-3515: features, and answers to STARTTLS, SASL and dialback requests, are progress of the negotiation, once each, when awaited. Other elements are not.
         final NegotiationStep completedStep = negotiationStepOf(doc);
-        if (completedStep != null && awaitedSteps.remove(completedStep)) {
+        final boolean awaitedStepCompleted = completedStep != null && awaitedSteps.remove(completedStep);
+        if (awaitedStepCompleted) {
             negotiationProgressed();
         }
 
@@ -591,6 +601,11 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
 
             LOG.debug("Remote domain '{}' reports that EXTERNAL SASL was successful.", domainPair.getRemote());
 
+            // OF-3515: the remote server restarts the stream in answer to the restart sent below.
+            if (awaitedStepCompleted) {
+                awaitedSteps.add(NegotiationStep.STREAM_HEADER);
+            }
+
             // SASL was successful so initiate a new stream
             final Element stream = DocumentHelper.createElement(QName.get("stream", "stream", "http://etherx.jabber.org/streams"));
             final Document document = DocumentHelper.createDocument(stream);
@@ -633,6 +648,11 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         // Handles proceed (prior to TLS negotiation)
         if (rootTagName.equals("proceed")) {
             LOG.debug("Received 'proceed' from remote domain '{}'. Negotiating TLS...", domainPair.getRemote());
+
+            // OF-3515: once TLS is set up, both servers restart the stream.
+            if (awaitedStepCompleted) {
+                awaitedSteps.add(NegotiationStep.STREAM_HEADER);
+            }
 
             try {
                 LOG.debug("Encrypting and authenticating connection ...");

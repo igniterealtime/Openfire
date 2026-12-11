@@ -43,13 +43,22 @@
 <% admin.init(request, response, session, application, out ); %>
 
 <%!
+    /**
+     * Makes sure that a path starts with exactly one slash. Browsers interpret a path that starts with "//host" (as
+     * well as "/\host" or "/<tab>/host") as a reference to another host, which would turn the redirect after login
+     * into an open redirect (OF-834).
+     */
+    static String localPath(String path) {
+        return "/" + path.replaceFirst("^[/\\\\\\s\\p{Cntrl}]+", "");
+    }
+
     static String go(String url) {
         if (url == null) {
             return "index.jsp";
         }
         else {
             if (url.startsWith("/")) {
-                return url;
+                return localPath(url);
             }
             try {
                 URL u = new URL(url);
@@ -67,7 +76,7 @@
                     s.append('#');
                     s.append(u.getRef());
                 }
-                return s.toString();
+                return localPath(s.toString());
             } catch(Exception e) {
                 return "index.jsp";
             }

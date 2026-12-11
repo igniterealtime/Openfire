@@ -1045,7 +1045,13 @@ public class PubSubEngine
         }
         else
         {
-            subscriptions.addAll(service.getNode(nodeID).getSubscriptions(owner));
+            Node node = service.getNode(nodeID);
+            if (node == null) {
+                // Node does not exist. Return item-not-found error
+                sendErrorPacket(iq, PacketError.Condition.item_not_found, null);
+                return;
+            }
+            subscriptions.addAll(node.getSubscriptions(owner));
         }
         // Create reply to send
         IQ reply = IQ.createResultIQ(iq);

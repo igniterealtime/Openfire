@@ -660,6 +660,7 @@ public class LocalOutgoingServerSessionTest
         final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
 
         // Verify results.
+        assertEquals(AttemptMilestones.Stream.opened(RemoteReceivingServerDummy.XMPP_DOMAIN), recorder.snapshot().getStream().orElse(null), "the remote must have opened the stream, before any dialback could take place");
         assertTrue(verified.get(), "the remote must have asked to verify the key that this server sent, and that key must verify");
         assertEquals(AttemptRecorder.Outcome.NEW_SESSION, recorder.getOutcome(), "a request to verify the key that this server sent must count as progress, so that the answer that follows it completes the set-up");
         assertEquals(AttemptMilestones.Authentication.dialbackAfterExternalNotOffered(), recorder.snapshot().getAuthentication().orElse(null), "the set-up must complete authentication by dialback");

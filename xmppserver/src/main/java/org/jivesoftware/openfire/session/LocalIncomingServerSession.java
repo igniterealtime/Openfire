@@ -22,6 +22,7 @@ import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.StreamID;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.net.SaslStreamFeatures;
 import org.jivesoftware.openfire.nio.XMLLightweightParser;
 import org.jivesoftware.openfire.server.ServerDialback;
@@ -276,6 +277,9 @@ public class LocalIncomingServerSession extends LocalServerSession implements In
      * ({@link #getConnectionStreamID()}), with which the remote server generated it (XEP-0185). A domain that was
      * validated for this session already can be validated again.
      *
+     * Once the domain is validated and the success is reported to the peer, the session is reported to server session
+     * event listeners as created (see {@link ServerSessionEventDispatcher}).
+     *
      * @param dbResult the DOM stanza requesting the domain validation.
      * @return true if the requested domain was valid, or the request was refused while keeping the stream open.
      */
@@ -322,6 +326,7 @@ public class LocalIncomingServerSession extends LocalServerSession implements In
             final String send = result.asXML().replaceAll(ns.asXML(), "").replace("  "," ");
             getConnection().deliverRawText(send);
 
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(this, ServerSessionEventDispatcher.EventType.session_created);
             return true;
         } catch (StreamErrorException e) {
             Log.info("Unable to validate domain '{}' (full stack trace is logged on debug level): {}", requested, e.getStreamError().getText());

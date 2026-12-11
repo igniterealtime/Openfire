@@ -23,6 +23,7 @@ import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.StreamID;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.server.ServerDialback;
 import org.jivesoftware.openfire.session.ConnectionSettings;
 import org.jivesoftware.openfire.session.DomainPair;
@@ -261,6 +262,10 @@ public class ServerStanzaHandler extends StanzaHandler {
                 return;
             }
             this.connection.reinit(session);
+            super.saslSuccessful();
+            // The session of the restarted stream carries the authenticated domain from here on; the previous session is not reported.
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_created);
+            return;
         }
         super.saslSuccessful();
     }

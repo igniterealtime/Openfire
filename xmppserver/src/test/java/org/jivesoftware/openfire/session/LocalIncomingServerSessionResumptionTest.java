@@ -30,9 +30,12 @@ import org.jivesoftware.openfire.StreamID;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.XMPPServerInfo;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
+import org.jivesoftware.openfire.event.RecordingServerSessionEventListener;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.keystore.IdentityStore;
 import org.jivesoftware.openfire.net.MXParser;
 import org.jivesoftware.openfire.net.ServerStanzaHandler;
+import org.jivesoftware.openfire.server.RemoteServerManager;
 import org.jivesoftware.openfire.server.ServerDialback;
 import org.jivesoftware.openfire.server.ServerDialbackKeyInvalidException;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
@@ -48,6 +51,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.xmlpull.v1.XmlPullParserFactory;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.StreamError;
@@ -212,6 +216,97 @@ public class LocalIncomingServerSessionResumptionTest
         assertNull(sessionManager.getIncomingServerSession(resuming.getStreamID()), "The session that provided the connection must be unregistered after the resumption.");
         assertSame(original, sessionManager.getIncomingServerSession(original.getStreamID()), "The resumed session must stay registered.");
         assertEquals(List.of(original), sessionManager.getIncomingServerSessions(REMOTE_DOMAIN), "The validated domain must be registered for the resumed session only.");
+    }
+
+    /**
+     * Verifies that a session of which the remote server ends the stream is reported to server session event listeners
+     * as destroyed, once, also when its connection is closed again.
+     */
+    @Test
+    void closedSessionIsReportedAsDestroyedOnce() throws Exception
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Setup test fixture.
+            final ResumableStream stream = resumableStreamOnNewConnection();
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(stream.session(), ServerSessionEventDispatcher.EventType.session_created);
+
+            // Execute system under test.
+            stream.handler().process("</stream:stream>", stream.reader());
+            stream.connection().close();
+            fireIncomingServerConnectionClose(stream.session());
+
+            // Verify result.
+            assertEquals(List.of(RecordingServerSessionEventListener.created(stream.session()), RecordingServerSessionEventListener.destroyed(stream.session())), events.events(), "A session that is closed must be reported as destroyed exactly once.");
+        }
+    }
+
+    /**
+     * Verifies that a session that is closed because a changed permission policy no longer allows its remote domain is
+     * reported to server session event listeners as destroyed, once.
+     */
+    @Test
+    void sessionClosedByPermissionPolicyIsReportedAsDestroyedOnce() throws Exception
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register();
+             final MockedStatic<RemoteServerManager> remoteServers = mockStatic(RemoteServerManager.class, CALLS_REAL_METHODS))
+        {
+            // Setup test fixture.
+            final ResumableStream stream = resumableStreamOnNewConnection();
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(stream.session(), ServerSessionEventDispatcher.EventType.session_created);
+            remoteServers.when(() -> RemoteServerManager.canAccess(anyString())).thenReturn(false);
+
+            // Execute system under test.
+            RemoteServerManager.setPermissionPolicy(RemoteServerManager.PermissionPolicy.whitelist);
+
+            // Verify result.
+            assertTrue(stream.connection().isClosed(), "Test fixture expects the permission policy to close the connection of the session.");
+            assertEquals(List.of(RecordingServerSessionEventListener.created(stream.session()), RecordingServerSessionEventListener.destroyed(stream.session())), events.events(), "A session that a permission policy closes must be reported as destroyed exactly once.");
+        }
+    }
+
+    /**
+     * Verifies that a session that Stream Management keeps when its connection breaks is not reported as destroyed while
+     * it can be resumed, and is reported as destroyed, once, when it is ended without being resumed.
+     */
+    @Test
+    void detachedSessionIsReportedAsDestroyedOnceWhenEndedWithoutResumption() throws Exception
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Setup test fixture.
+            final ResumableStream stream = resumableStreamOnNewConnection();
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(stream.session(), ServerSessionEventDispatcher.EventType.session_created);
+            stream.connection().close();
+            assertTrue(stream.session().isDetached(), "Test fixture expects the session to be kept when its connection breaks.");
+            final List<RecordingServerSessionEventListener.Event> whileDetached = events.events();
+
+            // Execute system under test.
+            sessionManager.terminateDetached(stream.session());
+            sessionManager.terminateDetached(stream.session());
+
+            // Verify result.
+            assertEquals(List.of(RecordingServerSessionEventListener.created(stream.session())), whileDetached, "A session that is kept to be resumed must not be reported as destroyed.");
+            assertEquals(List.of(RecordingServerSessionEventListener.created(stream.session()), RecordingServerSessionEventListener.destroyed(stream.session())), events.events(), "A kept session that is ended without being resumed must be reported as destroyed exactly once.");
+        }
+    }
+
+    /**
+     * Verifies that resuming a kept session on a new connection reports nothing to server session event listeners: the
+     * resumed session continues, and is neither destroyed nor created again.
+     */
+    @Test
+    void resumedSessionIsNotReported() throws Exception
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Setup test fixture.
+            final LocalIncomingServerSession original = keptSession();
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(original, ServerSessionEventDispatcher.EventType.session_created);
+
+            // Execute system under test.
+            resumeOnNewConnection(enabledPrevid);
+
+            // Verify result.
+            assertEquals(List.of(RecordingServerSessionEventListener.created(original)), events.events(), "Resuming a kept session must not report it as destroyed or created.");
+        }
     }
 
     /**

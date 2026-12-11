@@ -23,7 +23,9 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -313,6 +315,37 @@ public class NegotiationProgressTest
 
         // Verify results.
         assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the negotiation completes, the key of the negotiation must no longer be held");
+    }
+
+    @Test
+    public void testDialbackKeyRegisteredWhileTheWaitEndsIsNotHeldOnceStopped() throws Exception
+    {
+        // Setup test fixture: many negotiations, each of which sends its key just as its wait ends, on another thread.
+        final int negotiations = 20_000;
+        final ExecutorService other = Executors.newSingleThreadExecutor();
+        try {
+            for (int i = 0; i < negotiations; i++) {
+                final NegotiationProgress progress = new NegotiationProgress();
+                final String streamId = "racing-stream-" + i;
+                final CountDownLatch start = new CountDownLatch(1);
+                final Future<?> registration = other.submit(() -> {
+                    start.await();
+                    progress.awaitDialbackAnswer("local.example.org", "remote.example.org", streamId);
+                    return null;
+                });
+
+                // Execute system under test: the wait ends while the key is sent, and the connection closes afterwards.
+                start.countDown();
+                progress.stopAwaitingDialbackAnswer();
+                registration.get(5, TimeUnit.SECONDS);
+                progress.stopAwaitingDialbackAnswer();
+            }
+        } finally {
+            other.shutdownNow();
+        }
+
+        // Verify results.
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "a key sent while the wait ends must still be released when the negotiation stops awaiting its answer");
     }
 
     @Test

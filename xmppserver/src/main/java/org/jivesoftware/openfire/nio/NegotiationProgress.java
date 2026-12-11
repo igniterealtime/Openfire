@@ -115,8 +115,10 @@ public class NegotiationProgress
      * @param remoteDomain the domain of the remote server that the key was sent to.
      * @param streamId the ID of the stream the key was sent on, as the remote server assigned it.
      */
-    public void awaitDialbackAnswer(@Nonnull final String localDomain, @Nonnull final String remoteDomain, @Nonnull final String streamId)
+    public synchronized void awaitDialbackAnswer(@Nonnull final String localDomain, @Nonnull final String remoteDomain, @Nonnull final String streamId)
     {
+        // Synchronised with stopAwaitingDialbackAnswer(), so that a key sent just as the wait ends is either not yet
+        // registered when it stops, or registered in full, and then removed by the next stop (when the connection closes).
         final DialbackKey key = DialbackKey.of(localDomain, remoteDomain, streamId);
         dialbackKeys.add(key);
         AWAITING_DIALBACK_ANSWER.put(key, this);
@@ -125,7 +127,7 @@ public class NegotiationProgress
     /**
      * Stops counting requests to verify the Server Dialback keys that the negotiation sent as its progress.
      */
-    public void stopAwaitingDialbackAnswer()
+    public synchronized void stopAwaitingDialbackAnswer()
     {
         dialbackKeys.removeIf(key -> {
             AWAITING_DIALBACK_ANSWER.remove(key, this);
@@ -147,7 +149,7 @@ public class NegotiationProgress
      * Reports that this server, as Authoritative Server, verified a Server Dialback key at the request of a remote
      * server. When a negotiation of this server sent that key and waits for its answer, that is progress of that
      * negotiation. Only a key that verified is reported, so that only the remote server that received the key, which
-     * alone knows it, can extend the negotiation.
+     * alone knows it, can extend the negotiation, and only the first request for a key counts.
      *
      * @param localDomain the domain of this server that the key was sent for (the 'to' of the request).
      * @param remoteDomain the domain of the remote server that asks (the 'from' of the request).
@@ -158,7 +160,9 @@ public class NegotiationProgress
         if (localDomain == null || remoteDomain == null || streamId == null) {
             return;
         }
-        final NegotiationProgress progress = AWAITING_DIALBACK_ANSWER.get(DialbackKey.of(localDomain, remoteDomain, streamId));
+        // The first request for a key is progress, once: it is removed, so that repeating the request cannot extend the
+        // negotiation, as for every other step.
+        final NegotiationProgress progress = AWAITING_DIALBACK_ANSWER.remove(DialbackKey.of(localDomain, remoteDomain, streamId));
         if (progress != null) {
             progress.stepCompleted();
         }

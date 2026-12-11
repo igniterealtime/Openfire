@@ -95,6 +95,21 @@ public class ServerDialbackVerifyProgressTest
     }
 
     @Test
+    public void testRepeatedVerifyRequestIsProgressOnlyOnce()
+    {
+        // Setup test fixture: the remote server asks to verify the key that it received on the stream.
+        final Element request = verifyRequest(STREAM_ID, keyFor(STREAM_ID));
+        ServerDialback.verifyReceivedKey(request, mock(Connection.class));
+
+        // Execute system under test: it asks again, instead of answering on the stream of the negotiation.
+        final boolean verified = ServerDialback.verifyReceivedKey(request, mock(Connection.class));
+
+        // Verify results.
+        assertTrue(verified, "the key still verifies when asked again");
+        verify(progress, times(1).description("only the first request to verify an awaited key is progress, so that repeating it cannot extend the negotiation")).stepCompleted();
+    }
+
+    @Test
     public void testVerifyRequestForAnotherStreamIsNotProgress()
     {
         // Setup test fixture: a valid request to verify a key that was sent on another stream.

@@ -88,6 +88,11 @@ public class S2STestServiceTest
     private static final String LOCAL = "example.com";
     private static final String REMOTE = "remote.example.org";
 
+    /**
+     * The longest common name Bouncy Castle accepts when building a name (ub-common-name in RFC 5280).
+     */
+    private static final int MAX_COMMON_NAME_LENGTH = 64;
+
     private IQ ping;
     private S2STestService.PingInterceptor interceptor;
     private S2STestService.PingReplyListener listener;
@@ -559,8 +564,10 @@ public class S2STestServiceTest
      * the other test does, cannot catch this.
      *
      * The certificates are signed with Ed25519, whose signature always has the same length, so each extra character
-     * in the subject name adds one byte to the encoding (a few more where a length field grows), and 96 consecutive
-     * name lengths cover every length of the encoding modulo 48 (48 bytes being 64 base64 characters).
+     * in the subject name adds one byte to the encoding (a few more where a length field or an RDN is added), and 96
+     * consecutive name lengths cover every length of the encoding modulo 48 (48 bytes being 64 base64 characters).
+     * Bouncy Castle refuses a common name longer than 64 characters (the RFC 5280 upper bound), so longer names are
+     * split over several common names.
      */
     @Test
     public void testCertificateOutputHasNoEmptyLineInThePemBlockForAnyLength() throws Exception
@@ -586,9 +593,16 @@ public class S2STestServiceTest
         assertEquals(48, remaindersCovered.size(), "the certificates must cover every encoded length modulo 48");
     }
 
-    private static X509Certificate selfSignedCertificate(final KeyPair keyPair, final String commonName) throws Exception
+    private static X509Certificate selfSignedCertificate(final KeyPair keyPair, final String subjectName) throws Exception
     {
-        final X500Name name = new X500Name("CN=" + commonName);
+        final StringBuilder dn = new StringBuilder();
+        for (int start = 0; start < subjectName.length(); start += MAX_COMMON_NAME_LENGTH) {
+            if (dn.length() > 0) {
+                dn.append(',');
+            }
+            dn.append("CN=").append(subjectName, start, Math.min(start + MAX_COMMON_NAME_LENGTH, subjectName.length()));
+        }
+        final X500Name name = new X500Name(dn.toString());
         final Date notBefore = new Date(0);
         final Date notAfter = new Date(86_400_000L);
         return new JcaX509CertificateConverter().getCertificate(

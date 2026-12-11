@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -508,6 +508,10 @@ public class LocalMUCRoomManager
             try {
                 final MUCRoom room = localRoomEntry.getValue();
 
+                // OF-3520: removing an occupant notifies MUC event listeners, which can look up the room. Put it in the
+                // cache first, or such a lookup reloads the room from the database and replaces the local copy.
+                ROOM_CACHE.put(roomName, room);
+
                 // The state of the rooms in the clustered cache should be modified to remove all but our local occupants.
                 final List<OccupantManager.Occupant> occupantsToRemove = occupantsOnRemovedNodesByRoom.get(roomName);
                 if (occupantsToRemove != null) {
@@ -522,7 +526,7 @@ public class LocalMUCRoomManager
                     }
                 }
 
-                // Place room in cluster cache.
+                // Put the room again now that its occupants changed, so that the cache entry (and its size) is up to date.
                 Log.trace("Re-added local room '{}' to cache, with occupants: {}", roomName, room.getOccupants().stream().map(MUCOccupant::getUserAddress).map(JID::toString).collect(Collectors.joining( ", " )));
                 ROOM_CACHE.put(roomName, room);
             } finally {

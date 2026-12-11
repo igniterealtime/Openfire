@@ -1546,7 +1546,9 @@ public class PubSubEngine
         String nodeID = deleteElement.attributeValue("node");
         if (nodeID == null) {
             // NodeID was not provided. Return bad-request error
-            sendErrorPacket(iq, PacketError.Condition.bad_request, null);
+            Element pubsubError = DocumentHelper.createElement(
+                    QName.get("nodeid-required", "http://jabber.org/protocol/pubsub#errors"));
+            sendErrorPacket(iq, PacketError.Condition.bad_request, pubsubError);
             return;
         }
         Node node = service.getNode(nodeID);

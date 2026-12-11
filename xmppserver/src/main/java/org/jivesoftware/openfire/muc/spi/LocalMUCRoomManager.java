@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -280,7 +280,8 @@ public class LocalMUCRoomManager
      * in the cache. It is expected to be invoked right after joining the cluster.
      *
      * This method checks whether local occupant nicknames clash with remote ones. If a clash is detected, both
-     * occupants are kicked out of the room.
+     * occupants are kicked out of the room. Clients of the same user (the same bare JID) that share a nickname do not
+     * clash. A local occupant that the room in the cluster already holds (by full JID) is not added to that room again.
      *
      * ({@link org.jivesoftware.openfire.cluster.ClusterEventListener#joinedCluster()} or leaving
      *
@@ -329,14 +330,23 @@ public class LocalMUCRoomManager
                                 Log.trace("Found localOccupantRole {} for localOccupantToRestore {}, client route = {}", localOccupant, localOccupantToRestore.getRealJID(), XMPPServer.getInstance().getRoutingTable().getClientRoute(localOccupantToRestore.getRealJID()));
                             }
 
+                            // OF-3521: users of other domains are registered as local occupants on every cluster node, and
+                            // remain in the room when a node leaves. The room provided by the cluster can already hold them.
+                            if (roomInCluster.getOccupantByFullJID(localOccupantToRestore.getRealJID()) != null) {
+                                Log.trace("Occupant '{}' is already in the room '{}' provided by the cluster. Not adding it again.", localOccupantToRestore.getRealJID(), roomName);
+                                continue;
+                            }
+
                             // OF-2165
                             // Check if the nickname of this occupant already existed for another user in the room.
                             // If it did, we need to kick the users out. With sincere apologies.
+                            // OF-3521: other clients of the same user (same bare JID) may share a nickname (XEP-0045 section 7.2.8).
                             String nickBeingAddedToRoom = localOccupant.getNickname();
                             boolean occupantWasKicked = false;
                             try {
                                 final List<MUCOccupant> existingOccupantsWithSameNick = roomInCluster.getOccupantsByNickname(nickBeingAddedToRoom);
-                                final List<JID> otherUsersWithSameNick = existingOccupantsWithSameNick.stream().map(MUCOccupant::getUserAddress).filter(bareJid -> !bareJid.equals(localOccupant.getUserAddress())).collect(Collectors.toList());
+                                final JID localUser = localOccupant.getUserAddress().asBareJID();
+                                final List<JID> otherUsersWithSameNick = existingOccupantsWithSameNick.stream().map(MUCOccupant::getUserAddress).filter(userAddress -> !userAddress.asBareJID().equals(localUser)).collect(Collectors.toList());
                                 if (!otherUsersWithSameNick.isEmpty()) {
 
                                     // We will be routing presences to several users. The routing table may not have

@@ -50,8 +50,11 @@ import org.slf4j.LoggerFactory;
  * through {@link #dispatchEvent(Session, EventType)} are delivered as given, and are not remembered.
  *
  * Listeners are invoked on the thread that dispatches the event, which can be a network thread, and events for one
- * session can be dispatched on different threads. No lock of Openfire is held while a listener is invoked. An exception
- * that a listener throws is logged, and does not stop the event from being dispatched to other listeners.
+ * session can be dispatched on different threads. This class holds no lock of its own while a listener is invoked, but
+ * the code that dispatches an event can hold one: an outgoing session is reported as created while the cluster-wide
+ * lock for its domain pair is held, so a listener must not wait for the establishment of an outgoing session. Events
+ * for one session that are dispatched at the same moment on different threads can reach listeners in either order. An
+ * exception that a listener throws is logged, and does not stop the event from being dispatched to other listeners.
  *
  * @author Manasse Ngudia manasse@mnsuccess.com
  */
@@ -130,7 +133,7 @@ public class ServerSessionEventDispatcher {
      * event does not apply to the session: {@link EventType#session_destroyed} is dispatched only for a session for
      * which {@link EventType#session_created} was dispatched through this method, and only once, and
      * {@link EventType#session_created} is not dispatched for a session that was destroyed. Listeners are invoked on the
-     * calling thread, which must not hold a lock that a listener could need.
+     * calling thread, with any lock that it holds; this method holds no lock of its own while it invokes them.
      *
      * This method is internal to Openfire: plugins dispatch through {@link #dispatchEvent(Session, EventType)}.
      *

@@ -2221,24 +2221,40 @@ public class LdapManager {
 
                 // Examine all of the results on this page
                 while (answer.hasMoreElements()) {
-                    count++;
-                    if (skip > 0 && count <= skip) {
-                        answer.next();
+                    // Get the next result.
+                    final SearchResult entry = answer.next();
+                    final Attribute values = entry.getAttributes().get(attribute);
+                    if (values == null) {
+                        // OF-3402: Skip an entry without the attribute. It does not count towards the requested range.
+                        Log.trace("Ignoring LDAP entry '{}', as it has no '{}' attribute.", entry.getName(), attribute);
                         continue;
                     }
-                    if (lastRes != -1 && count > lastRes) {
-                        answer.next();
-                        break;
-                    }
-
-                    // Get the next result.
-                    String result = (String)answer.next().getAttributes().get(attribute).get();
+                    String result = (String)values.get();
                     // Remove suffixToTrim if set
                     if (suffixToTrim != null && !suffixToTrim.isEmpty() && result.endsWith(suffixToTrim)) {
                         result = result.substring(0,result.length()-suffixToTrim.length());
                     }
+                    final String value;
+                    try {
+                        value = escapeJIDs ? JID.escapeNode(result) : result;
+                        if (escapeJIDs) {
+                            // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                            JID.nodeprep(value);
+                        }
+                    } catch (IllegalArgumentException e) {
+                        // OF-3402: Skip a value that cannot be escaped, instead of failing the entire search. It does not count towards the requested range.
+                        Log.warn("Ignoring LDAP value '{}', as it cannot be used in an XMPP address: {}", result, e.getMessage());
+                        continue;
+                    }
+                    count++;
+                    if (skip > 0 && count <= skip) {
+                        continue;
+                    }
+                    if (lastRes != -1 && count > lastRes) {
+                        break;
+                    }
                     // Add this to the result.
-                    results.add(escapeJIDs ? JID.escapeNode(result) : result);
+                    results.add(value);
                 }
                 // Examine the paged results control response
                 Control[] controls = ctx.getResponseControls();
@@ -2278,24 +2294,40 @@ public class LdapManager {
 
                     // Examine all of the results on this page
                     while (answer.hasMoreElements()) {
-                        count++;
-                        if (skip > 0 && count <= skip) {
-                            answer.next();
+                        // Get the next result.
+                        final SearchResult entry = answer.next();
+                        final Attribute values = entry.getAttributes().get(attribute);
+                        if (values == null) {
+                            // OF-3402: Skip an entry without the attribute. It does not count towards the requested range.
+                            Log.trace("Ignoring LDAP entry '{}', as it has no '{}' attribute.", entry.getName(), attribute);
                             continue;
                         }
-                        if (lastRes != -1 && count > lastRes) {
-                            answer.next();
-                            break;
-                        }
-
-                        // Get the next result.
-                        String result = (String)answer.next().getAttributes().get(attribute).get();
+                        String result = (String)values.get();
                         // Remove suffixToTrim if set
                         if (suffixToTrim != null && !suffixToTrim.isEmpty() && result.endsWith(suffixToTrim)) {
                             result = result.substring(0,result.length()-suffixToTrim.length());
                         }
+                        final String value;
+                        try {
+                            value = escapeJIDs ? JID.escapeNode(result) : result;
+                            if (escapeJIDs) {
+                                // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                                JID.nodeprep(value);
+                            }
+                        } catch (IllegalArgumentException e) {
+                            // OF-3402: Skip a value that cannot be escaped, instead of failing the entire search. It does not count towards the requested range.
+                            Log.warn("Ignoring LDAP value '{}', as it cannot be used in an XMPP address: {}", result, e.getMessage());
+                            continue;
+                        }
+                        count++;
+                        if (skip > 0 && count <= skip) {
+                            continue;
+                        }
+                        if (lastRes != -1 && count > lastRes) {
+                            break;
+                        }
                         // Add this to the result.
-                        results.add(escapeJIDs ? JID.escapeNode(result) : result);
+                        results.add(value);
                     }
                     // Examine the paged results control response
                     Control[] controls = ctx2.getResponseControls();

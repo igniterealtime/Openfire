@@ -38,6 +38,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Each instance of this class takes responsibility of maintaining the in-memory representation of MUCRooms for exactly
@@ -571,6 +572,11 @@ public class LocalMUCRoomManager
         }
 
         if (room == null || !MUCRoom.JOIN_PRESENCE_ENABLE.getValue()) {
+            return;
+        }
+        // OF-3522: the role the occupant had is not known, so tell the others only when the room broadcasts the presence of every role.
+        if (!Stream.of(Role.moderator, Role.participant, Role.visitor).allMatch(room::canBroadcastPresence)) {
+            Log.trace("Not telling other occupants of room '{}' that nickname '{}' left: the room does not broadcast the presence of every role.", room.getJID(), occupant.getNickname());
             return;
         }
         try {

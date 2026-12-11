@@ -340,6 +340,39 @@ public class LocalMUCRoomManagerUnrestorableOccupantTest
     }
 
     /**
+     * When the room does not broadcast the presence of every role, the role that the occupant had is not known, so the
+     * other occupants must not be told that it left. The occupant that could not be restored must still be told.
+     */
+    @Test
+    public void testOthersAreNotToldWhenRoomRestrictsPresenceBroadcast() throws Exception
+    {
+        // Setup test fixture.
+        final JID lostClient = new JID("john", Fixtures.XMPP_DOMAIN, "laptop");
+        final JID otherLocalClient = new JID("jane", Fixtures.XMPP_DOMAIN, "phone");
+
+        final MUCRoom localRoom = new MUCRoom(service, ROOM_NAME);
+        localRoom.occupants.add(occupant(localRoom, "Jane", otherLocalClient));
+        roomManager.getLocalRooms().put(ROOM_NAME, localRoom);
+        final MUCRoom roomInCluster = new MUCRoom(service, ROOM_NAME);
+        roomInCluster.setRolesToBroadcastPresence(List.of(Role.moderator));
+        roomManager.getROOM_CACHE().put(ROOM_NAME, roomInCluster);
+
+        final OccupantManager occupantManager = occupantManagerMock();
+        doReturn(Set.of(
+            new OccupantManager.Occupant(ROOM_NAME, "John", lostClient),
+            new OccupantManager.Occupant(ROOM_NAME, "Jane", otherLocalClient)
+        )).when(occupantManager).getLocalOccupants();
+
+        // Execute system under test.
+        roomManager.restoreCacheContentAfterJoin(occupantManager);
+
+        // Verify result.
+        final List<Presence> presences = routedPresences();
+        assertEquals(Set.of("110", "333"), statusCodes(presenceTo(presences, lostClient)), "The occupant that could not be restored should be told that it was removed, even when the room restricts presence broadcast.");
+        assertFalse(presences.stream().anyMatch(p -> otherLocalClient.equals(p.getTo())), "The other occupant should not be told that the occupant left, as the room does not broadcast the presence of every role.");
+    }
+
+    /**
      * Users of another XMPP domain are not told by the local node that an occupant was removed, as the other cluster
      * nodes told them when the local node left the cluster.
      */

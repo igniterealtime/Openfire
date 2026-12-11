@@ -158,6 +158,45 @@ public class NegotiationProgressTest
     }
 
     @Test
+    public void testShorterAllowanceAfterAStepTakesEffectWhileWaiting()
+    {
+        // Setup test fixture: a step allows 3 s for the next one (as a TLS handshake does), and after 100 ms the next
+        // step completes (the handshake), allowing the default 200 ms again. Nothing follows, and no result arrives.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        progress.stepCompleted(Duration.ofSeconds(3));
+        scheduler.schedule(() -> progress.stepCompleted(), 100, TimeUnit.MILLISECONDS);
+        final long start = System.nanoTime();
+
+        // Execute system under test.
+        final NegotiationProgress.NegotiationTimeoutException e = assertThrows(NegotiationProgress.NegotiationTimeoutException.class,
+            () -> progress.await(future, Duration.ofMillis(200), Duration.ofSeconds(10)));
+
+        // Verify results.
+        final Duration waited = Duration.ofNanos(System.nanoTime() - start);
+        assertFalse(e.isMaximumDurationReached(), "a negotiation that stopped progressing must be reported as stalled");
+        assertEquals(Duration.ofMillis(200), e.getLimit(), "after the step that used the longer allowance, the default allowance applies again");
+        assertTrue(waited.compareTo(Duration.ofSeconds(1)) < 0, "the wait must end at the shorter allowance after the last step, not at the longer allowance named before it, but lasted " + waited);
+    }
+
+    @Test
+    public void testLongerAllowanceAppliesUntilTheNextStep() throws Exception
+    {
+        // Setup test fixture: a step allows 1 s for the next one, which completes the negotiation after 600 ms, three
+        // times the default allowance.
+        final NegotiationProgress progress = new NegotiationProgress();
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        progress.stepCompleted(Duration.ofSeconds(1));
+        completeAfter(future, Duration.ofMillis(600), "session");
+
+        // Execute system under test.
+        final String result = progress.await(future, Duration.ofMillis(200), Duration.ofSeconds(10));
+
+        // Verify results.
+        assertEquals("session", result, "the longer allowance must apply for as long as the step it was named for is pending");
+    }
+
+    @Test
     public void testStepNeverAllowsLessThanTheNoProgressLimit() throws Exception
     {
         // Setup test fixture: a step that names a shorter time than the time allowed without progress.

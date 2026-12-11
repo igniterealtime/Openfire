@@ -50,6 +50,12 @@ public class RespondingServerStanzaHandlerProgressTest
 {
     private static final String REMOTE_DOMAIN = "remote.example.org";
 
+    private static final String FEATURES_WITH_STARTTLS = "<stream:features xmlns:stream='http://etherx.jabber.org/streams'><starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/></stream:features>";
+
+    private static final String FEATURES_WITH_SASL_EXTERNAL = "<stream:features xmlns:stream='http://etherx.jabber.org/streams'><mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>EXTERNAL</mechanism></mechanisms></stream:features>";
+
+    private static final String SASL_SUCCESS = "<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>";
+
     private NegotiationProgress progress;
 
     private RespondingServerStanzaHandler handler;
@@ -113,8 +119,26 @@ public class RespondingServerStanzaHandlerProgressTest
     }
 
     @Test
+    public void testRepeatedStreamFeaturesAreNotProgress() throws Exception
+    {
+        // Setup test fixture: the features of the stream arrived, and this server asked to start TLS.
+        handler.process(FEATURES_WITH_STARTTLS, reader);
+        clearInvocations(progress);
+
+        // Execute system under test: the remote sends its features again, instead of answering.
+        handler.process(FEATURES_WITH_STARTTLS, reader);
+
+        // Verify results.
+        verify(progress, never().description("features that the stream already sent must not extend the set-up")).stepCompleted();
+    }
+
+    @Test
     public void testStartTlsAnswerIsProgress() throws Exception
     {
+        // Setup test fixture: this server asked to start TLS.
+        handler.process(FEATURES_WITH_STARTTLS, reader);
+        clearInvocations(progress);
+
         // Execute system under test.
         handler.process("<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>", reader);
 
@@ -123,18 +147,51 @@ public class RespondingServerStanzaHandlerProgressTest
     }
 
     @Test
+    public void testStartTlsAnswerThatWasNotAskedForIsNotProgress() throws Exception
+    {
+        // Execute system under test: an answer to STARTTLS, which this server did not ask for.
+        handler.process("<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>", reader);
+
+        // Verify results.
+        verify(progress, never().description("an answer to a request that this server did not send must not extend the set-up")).stepCompleted();
+    }
+
+    @Test
     public void testSaslAnswerIsProgress() throws Exception
     {
+        // Setup test fixture: this server asked to authenticate with SASL EXTERNAL.
+        handler.process(FEATURES_WITH_SASL_EXTERNAL, reader);
+        clearInvocations(progress);
+
         // Execute system under test.
-        handler.process("<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><not-authorized/></failure>", reader);
+        handler.process(SASL_SUCCESS, reader);
 
         // Verify results.
         verify(progress, times(1).description("an answer to a SASL request completes a negotiation step")).stepCompleted();
     }
 
     @Test
+    public void testRepeatedSaslSuccessIsNotProgress() throws Exception
+    {
+        // Setup test fixture: SASL EXTERNAL succeeded, and the remote has not restarted the stream yet.
+        handler.process(FEATURES_WITH_SASL_EXTERNAL, reader);
+        handler.process(SASL_SUCCESS, reader);
+        clearInvocations(progress);
+
+        // Execute system under test: the remote sends another success, which this server ignores.
+        handler.process(SASL_SUCCESS, reader);
+
+        // Verify results.
+        verify(progress, never().description("a repeated SASL success, ignored as already processed, must not extend the set-up")).stepCompleted();
+    }
+
+    @Test
     public void testDialbackResultIsProgress() throws Exception
     {
+        // Setup test fixture: no TLS or SASL offered, so this server sent a dialback key.
+        handler.process("<stream:features xmlns:stream='http://etherx.jabber.org/streams'><dialback xmlns='urn:xmpp:features:dialback'/></stream:features>", reader);
+        clearInvocations(progress);
+
         // Execute system under test.
         handler.process("<db:result xmlns:db='jabber:server:dialback' from='" + REMOTE_DOMAIN + "' to='" + Fixtures.XMPP_DOMAIN + "' type='invalid'/>", reader);
 

@@ -55,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -80,16 +81,35 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
     private static final String DIALBACK_NAMESPACE = "jabber:server:dialback";
 
     /**
-     * The elements that complete a step of the negotiation of a session, by name, with the namespaces they complete a
-     * step in: stream features, and the answers to STARTTLS (proceed, failure), SASL (success, failure) and Server
-     * Dialback (result) requests.
+     * A step of the negotiation of a session that the remote server completes with one of the given elements.
      */
-    private static final Map<String, Set<String>> NEGOTIATION_STEP_ELEMENTS = Map.of(
-        "features", Set.of(STREAM_NAMESPACE),
-        "proceed", Set.of(TLS_NAMESPACE),
-        "failure", Set.of(TLS_NAMESPACE, SASL_NAMESPACE),
-        "success", Set.of(SASL_NAMESPACE),
-        "result", Set.of(DIALBACK_NAMESPACE));
+    private enum NegotiationStep {
+        /** The features of a stream that the remote server opened. */
+        FEATURES,
+        /** The answer to a STARTTLS request: proceed, or failure. */
+        STARTTLS_ANSWER,
+        /** The answer to a SASL request: success, or failure. */
+        SASL_ANSWER,
+        /** The answer to a Server Dialback key: a result. */
+        DIALBACK_RESULT
+    }
+
+    /**
+     * The elements that complete a step of the negotiation of a session, by name and namespace.
+     */
+    private static final Map<String, Map<String, NegotiationStep>> NEGOTIATION_STEP_ELEMENTS = Map.of(
+        "features", Map.of(STREAM_NAMESPACE, NegotiationStep.FEATURES),
+        "proceed", Map.of(TLS_NAMESPACE, NegotiationStep.STARTTLS_ANSWER),
+        "failure", Map.of(TLS_NAMESPACE, NegotiationStep.STARTTLS_ANSWER, SASL_NAMESPACE, NegotiationStep.SASL_ANSWER),
+        "success", Map.of(SASL_NAMESPACE, NegotiationStep.SASL_ANSWER),
+        "result", Map.of(DIALBACK_NAMESPACE, NegotiationStep.DIALBACK_RESULT));
+
+    /**
+     * The negotiation steps that this server waits for the remote server to complete: features after a stream header,
+     * and an answer after each request that this server sent. Only an element that completes one of these is progress of
+     * the negotiation (OF-3515), so that repeated or unrequested elements do not extend the set-up.
+     */
+    private final Set<NegotiationStep> awaitedSteps = ConcurrentHashMap.newKeySet();
 
     private final DomainPair domainPair;
     private final CompletableFuture<Void> isSessionAuthenticated = new CompletableFuture<>();
@@ -311,8 +331,9 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
         }
 
         if (startOfStream) {
-            // OF-3515: a stream header (the first, or a restart after TLS or SASL) is progress of the negotiation.
+            // OF-3515: a stream header (the first, or a restart after TLS or SASL) is progress of the negotiation, and its features are awaited.
             negotiationProgressed();
+            awaitedSteps.add(NegotiationStep.FEATURES);
 
             // Capture the prefixed namespaces declared on the peer's stream header so that prefixed content in
             // stanzas can be parsed later (OF-2556), using the same pull-parser extraction as every other session type.
@@ -411,8 +432,9 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
             return true;
         }
 
-        // OF-3515: features, and answers to STARTTLS, SASL and dialback requests, are progress of the negotiation. Other elements are not.
-        if (isNegotiationStep(doc)) {
+        // OF-3515: features, and answers to STARTTLS, SASL and dialback requests, are progress of the negotiation, once each, when awaited. Other elements are not.
+        final NegotiationStep completedStep = negotiationStepOf(doc);
+        if (completedStep != null && awaitedSteps.remove(completedStep)) {
             negotiationProgressed();
         }
 
@@ -436,6 +458,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
             if (shouldUseTls() && remoteFeaturesContainsStartTLS(doc)) {
                 LOG.debug("Both us and the remote domain '{}' support the STARTTLS feature. Encrypt and authenticate the connection with TLS & SASL...", domainPair.getRemote());
                 LOG.debug("Indicating we want TLS and wait for response.");
+                awaitedSteps.add(NegotiationStep.STARTTLS_ANSWER);
                 connection.deliverRawText("<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>");
                 startedTLS = true;
                 return true;
@@ -474,6 +497,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                 } else {
                     auth.addText(Base64.getEncoder().encodeToString(domainPair.getLocal().getBytes(StandardCharsets.UTF_8)));
                 }
+                awaitedSteps.add(NegotiationStep.SASL_ANSWER);
                 connection.deliverRawText(auth.asXML());
                 startedSASL = true;
             } else if (dialbackOffered && (ServerDialback.isEnabled() || ServerDialback.isEnabledForSelfSigned())) {
@@ -482,6 +506,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                 LOG.debug("Trying to authenticate using dialback.");
                 LOG.debug("[Acting as Originating Server: Authenticate domain: " + domainPair.getLocal() + " with a RS in the domain of: " + domainPair.getRemote() + " (id: " + session.getStreamID() + ")]");
                 ServerDialback dialback = new ServerDialback(connection, domainPair);
+                awaitedSteps.add(NegotiationStep.DIALBACK_RESULT);
                 dialback.createAndSendDialbackKey(session.getStreamID().getID());
             } else {
                 LOG.debug("No authentication mechanism available.");
@@ -546,6 +571,7 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                 LOG.debug("Trying to authenticate using dialback.");
                 LOG.debug("[Acting as Originating Server: Authenticate domain: " + domainPair.getLocal() + " with a RS in the domain of: " + domainPair.getRemote() + " (id: " + session.getStreamID() + ")]");
                 ServerDialback dialback = new ServerDialback(connection, domainPair);
+                awaitedSteps.add(NegotiationStep.DIALBACK_RESULT);
                 dialback.createAndSendDialbackKey(session.getStreamID().getID());
                 return true;
             }
@@ -670,14 +696,16 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
 
     /**
      * @param doc an element received during the negotiation.
-     * @return whether the element completes a step of the negotiation: an element in {@link #NEGOTIATION_STEP_ELEMENTS}
-     *         with its name and namespace, or a dialback result with the 'db' prefix, which this handler processes as one.
+     * @return the step of the negotiation that the element completes: one in {@link #NEGOTIATION_STEP_ELEMENTS} by its
+     *         name and namespace, or a dialback result with the 'db' prefix, which this handler processes as one; null
+     *         for any other element.
      */
-    private static boolean isNegotiationStep(final Element doc) {
+    @Nullable
+    private static NegotiationStep negotiationStepOf(final Element doc) {
         if ("result".equals(doc.getName()) && "db".equals(doc.getNamespacePrefix())) {
-            return true;
+            return NegotiationStep.DIALBACK_RESULT;
         }
-        return NEGOTIATION_STEP_ELEMENTS.getOrDefault(doc.getName(), Set.of()).contains(doc.getNamespaceURI());
+        return NEGOTIATION_STEP_ELEMENTS.getOrDefault(doc.getName(), Map.of()).get(doc.getNamespaceURI());
     }
 
     /**

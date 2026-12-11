@@ -50,6 +50,13 @@ public class NegotiationProgress
     private final AtomicReference<Step> latest = new AtomicReference<>();
 
     /**
+     * The longest single wait for the result before the deadline is evaluated again. A step can shorten the deadline,
+     * for example when a TLS handshake that was allowed a longer time completes, and a waiting thread sees that within
+     * this time.
+     */
+    private static final long MAXIMUM_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+
+    /**
      * Reports that a negotiation step completed, allowing the default time for the next step.
      */
     public void stepCompleted()
@@ -112,9 +119,11 @@ public class NegotiationProgress
                 throw capFirst ? new NegotiationTimeoutException(cap, true) : new NegotiationTimeoutException(allowance, false);
             }
             try {
-                return future.get(remaining, TimeUnit.NANOSECONDS);
+                // Each wait is bounded, so that a step that shortens the deadline (such as a completed TLS handshake
+                // that was allowed a longer time) is seen promptly, rather than at the end of the longer wait.
+                return future.get(Math.min(remaining, MAXIMUM_WAIT_NANOS), TimeUnit.NANOSECONDS);
             } catch (TimeoutException e) {
-                // A deadline passed. Progress may have moved the no-progress deadline meanwhile: evaluate again.
+                // Evaluate the deadline again.
             }
         }
     }

@@ -65,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -241,6 +242,34 @@ public class LocalIncomingServerSessionResumptionTest
     }
 
     /**
+     * Verifies that a session on which the remote server authenticated its domain again, written in another case, is
+     * unregistered when it is closed, and is reported to server session event listeners as destroyed, once. The session
+     * then holds both spellings of the domain, and neither must keep it registered once its connection has ended.
+     */
+    @Test
+    void sessionWithDomainAuthenticatedAgainInOtherCaseIsUnregisteredAndReportedAsDestroyedWhenClosed() throws Exception
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Setup test fixture.
+            final ResumableStream stream = resumableStreamOnNewConnection();
+            try (final MockedConstruction<ServerDialback> ignored = mockConstruction(ServerDialback.class, (mock, context) -> doReturn(Fixtures.XMPP_DOMAIN).when(mock).validateRemoteDomain(any(), any())))
+            {
+                stream.handler().process(dialbackResult(REMOTE_DOMAIN.toUpperCase(Locale.ROOT)), stream.reader());
+            }
+            assertEquals(Set.of(REMOTE_DOMAIN, REMOTE_DOMAIN.toUpperCase(Locale.ROOT)), Set.copyOf(stream.session().getValidatedDomains()), "Test fixture expects the session to hold both spellings of the domain.");
+
+            // Execute system under test.
+            stream.handler().process("</stream:stream>", stream.reader());
+            stream.connection().close();
+            fireIncomingServerConnectionClose(stream.session());
+
+            // Verify result.
+            assertNull(sessionManager.getIncomingServerSession(stream.session().getStreamID()), "A session that is closed must be unregistered, whichever spellings of its domain it holds.");
+            assertEquals(List.of(RecordingServerSessionEventListener.created(stream.session()), RecordingServerSessionEventListener.destroyed(stream.session())), events.events(), "A session that is closed must be reported as destroyed exactly once, whichever spellings of its domain it holds.");
+        }
+    }
+
+    /**
      * Verifies that a session that is closed because a changed permission policy no longer allows its remote domain is
      * reported to server session event listeners as destroyed, once.
      */
@@ -306,6 +335,41 @@ public class LocalIncomingServerSessionResumptionTest
 
             // Verify result.
             assertEquals(List.of(RecordingServerSessionEventListener.created(original)), events.events(), "Resuming a kept session must not report it as destroyed or created.");
+        }
+    }
+
+    /**
+     * Verifies that the session that a remote server authenticates on a new connection, to resume another session on
+     * it, is reported as created when it is authenticated, and as destroyed when it hands its connection to the resumed
+     * session, while the resumed session is reported neither as destroyed nor as created again.
+     */
+    @Test
+    void sessionThatProvidedConnectionForResumptionIsReportedAsCreatedAndDestroyed() throws Exception
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Setup test fixture.
+            final LocalIncomingServerSession original = keptSession();
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(original, ServerSessionEventDispatcher.EventType.session_created);
+            final Connection connection = connection();
+            final ServerStanzaHandler handler = new ServerStanzaHandler(mock(PacketRouter.class), connection, false);
+            // As the connection does when it is moved to another session.
+            doAnswer(invocation -> { handler.setSession(invocation.getArgument(0)); return null; }).when(connection).reinit(any());
+            final XMPPPacketReader reader = newPacketReader();
+            handler.process(STREAM_HEADER, reader);
+            final ArgumentCaptor<LocalSession> created = ArgumentCaptor.forClass(LocalSession.class);
+            verify(connection, description("Test fixture expects the handler to create a session for the stream.")).init(created.capture());
+            final LocalIncomingServerSession provider = (LocalIncomingServerSession) created.getValue();
+            try (final MockedConstruction<ServerDialback> ignored = mockConstruction(ServerDialback.class, (mock, context) -> doReturn(Fixtures.XMPP_DOMAIN).when(mock).validateRemoteDomain(any(), any())))
+            {
+                handler.process(dialbackResult(REMOTE_DOMAIN), reader);
+            }
+
+            // Execute system under test.
+            handler.process("<resume xmlns='" + StreamManager.NAMESPACE_V3 + "' previd='" + enabledPrevid + "' h='0'/>", reader);
+
+            // Verify result.
+            assertTrue(rawTextDelivered(connection).stream().anyMatch(element -> element.getQName().equals(QName.get("resumed", StreamManager.NAMESPACE_V3))), "Test fixture expects the stream to be resumed on the new connection.");
+            assertEquals(List.of(RecordingServerSessionEventListener.created(original), RecordingServerSessionEventListener.created(provider), RecordingServerSessionEventListener.destroyed(provider)), events.events(), "The session that provided the connection must be reported as created and then destroyed, and the resumed session must not be reported again.");
         }
     }
 

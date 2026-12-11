@@ -2001,15 +2001,13 @@ public class SessionManager extends BasicModule implements ClusterEventListener
                 Log.debug("Closing incoming server session with address {} and streamID {} is not detached, although its stream can be resumed, as the current settings do not allow resumption on server connections (Stream Management enabled: {}, resumption enabled: {}).", session.getAddress(), session.getStreamID(), StreamManager.SERVER_ACTIVE.getValue(), StreamManager.SERVER_RESUME_ENABLED.getValue());
             }
 
-            CompletableFuture<Void> result = CompletableFuture.runAsync(() -> Log.debug("Closing incoming server session with address {} and streamID {}.", session.getAddress(), session.getStreamID()));
-
-            // Remove all the domains that were registered for this server session.
-            final Collection<CompletableFuture<Void>> tasks = new ArrayList<>();
-            for (String domain : session.getValidatedDomains()) {
-                tasks.add(CompletableFuture.runAsync(() -> unregisterIncomingServerSession(domain, session)));
-            }
-
-            return result.thenCompose(e -> CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])));
+            // Remove the whole session, with all the domains that were registered for it. Unregistering domain by domain
+            // keeps the session registered while it holds another domain, which it does when a domain was authenticated
+            // again in another spelling, so that it would never be removed.
+            return CompletableFuture.runAsync(() -> {
+                Log.debug("Closing incoming server session with address {} and streamID {}.", session.getAddress(), session.getStreamID());
+                unregisterIncomingServerSession(session.getStreamID());
+            });
         }
 
         @Override

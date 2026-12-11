@@ -28,7 +28,10 @@ import org.jivesoftware.openfire.session.Session;
  * incoming session on its new connection: that session is reported as created, and then as destroyed when it hands its
  * connection to the resumed session. Methods are invoked on the thread that dispatches the event, which can
  * be a network thread, so an implementation should return quickly; events for one session can arrive on different
- * threads.
+ * threads. The dispatching code can hold a lock while a method is invoked (an outgoing session is reported as created
+ * while the cluster-wide lock for its domain pair is held), so an implementation must not wait for other server
+ * sessions to be established or closed. When events for one session are dispatched at the same moment on different
+ * threads, as when its connection closes while it is being authenticated, they can arrive in either order.
  *
  * @author Manasse Ngudia manasse@mnsuccess.com
  */

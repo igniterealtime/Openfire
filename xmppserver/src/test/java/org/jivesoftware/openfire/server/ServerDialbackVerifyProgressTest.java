@@ -110,6 +110,36 @@ public class ServerDialbackVerifyProgressTest
     }
 
     @Test
+    public void testKeySentAgainOnTheSameStreamIsNotProgressAgain()
+    {
+        // Setup test fixture: the first request to verify the key was counted, after which the negotiation sends the same
+        // key again (as it does when the remote reports an unexpected SASL failure).
+        final Element request = verifyRequest(STREAM_ID, keyFor(STREAM_ID));
+        ServerDialback.verifyReceivedKey(request, mock(Connection.class));
+        progress.awaitDialbackAnswer(Fixtures.XMPP_DOMAIN, REMOTE_DOMAIN, STREAM_ID);
+
+        // Execute system under test.
+        ServerDialback.verifyReceivedKey(request, mock(Connection.class));
+
+        // Verify results.
+        verify(progress, times(1).description("a key that was already counted must not count again when it is sent again, so that the remote cannot repeat the exchange to extend the negotiation")).stepCompleted();
+    }
+
+    @Test
+    public void testKeySentOnAnotherStreamIsProgress()
+    {
+        // Setup test fixture: the first key was counted, after which the negotiation sends a key on another stream.
+        ServerDialback.verifyReceivedKey(verifyRequest(STREAM_ID, keyFor(STREAM_ID)), mock(Connection.class));
+        progress.awaitDialbackAnswer(Fixtures.XMPP_DOMAIN, REMOTE_DOMAIN, "another-stream-of-the-negotiation");
+
+        // Execute system under test.
+        ServerDialback.verifyReceivedKey(verifyRequest("another-stream-of-the-negotiation", keyFor("another-stream-of-the-negotiation")), mock(Connection.class));
+
+        // Verify results.
+        verify(progress, times(2).description("a key sent on another stream is a new step, so a request to verify it must count")).stepCompleted();
+    }
+
+    @Test
     public void testVerifyRequestForAnotherStreamIsNotProgress()
     {
         // Setup test fixture: a valid request to verify a key that was sent on another stream.

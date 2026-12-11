@@ -84,7 +84,8 @@ public class NegotiationProgress
     private static final Map<DialbackKey, NegotiationProgress> AWAITING_DIALBACK_ANSWER = new ConcurrentHashMap<>();
 
     /**
-     * The Server Dialback keys of this negotiation in {@link #AWAITING_DIALBACK_ANSWER}.
+     * The Server Dialback keys that this negotiation registered in {@link #AWAITING_DIALBACK_ANSWER}, including those
+     * since counted (and so removed from it), until it stops awaiting their answer.
      */
     private final Set<DialbackKey> dialbackKeys = ConcurrentHashMap.newKeySet();
 
@@ -120,8 +121,11 @@ public class NegotiationProgress
         // Synchronised with stopAwaitingDialbackAnswer(), so that a key sent just as the wait ends is either not yet
         // registered when it stops, or registered in full, and then removed by the next stop (when the connection closes).
         final DialbackKey key = DialbackKey.of(localDomain, remoteDomain, streamId);
-        dialbackKeys.add(key);
-        AWAITING_DIALBACK_ANSWER.put(key, this);
+        // A key that this negotiation registered before, and that may already have been counted, is not registered
+        // again, so that sending the same key again on the same stream cannot make another request count.
+        if (dialbackKeys.add(key)) {
+            AWAITING_DIALBACK_ANSWER.put(key, this);
+        }
     }
 
     /**

@@ -16,7 +16,11 @@
 package org.jivesoftware.openfire;
 
 import org.jivesoftware.Fixtures;
+import org.jivesoftware.openfire.cluster.NodeID;
+import org.jivesoftware.openfire.event.SessionEventDispatcher;
+import org.jivesoftware.openfire.event.SessionEventListener;
 import org.jivesoftware.openfire.session.ClientSession;
+import org.jivesoftware.openfire.session.RemoteClientSession;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,6 +32,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.quality.Strictness;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Presence;
+
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -175,5 +182,206 @@ public class SessionManagerRouteOwnershipTest
         final ClientSession stale = session("stalestreamid");
         assertNotEquals(live, stale, "Sanity check failed: the sessions used for testing are expected to be non-equal instances (but they are equal). This will cause the outcome of other tests in this suite to be unreliable.");
         assertNotEquals(live.getStreamID(), stale.getStreamID(), "Sanity check failed: the stream IDs of the sessions used for testing are expected to be non-equal instances (but they are equal). This will cause the outcome of other tests in this suite to be unreliable.");
+    }
+
+    /**
+     * Removing a session by its address, when the route points to a session on a cluster node that has left the
+     * cluster, must remove that route without asking the departed node for the session's stream ID. Asking for it
+     * removes the session again, which recursed until the stack overflowed (OF-3517).
+     */
+    @Test
+    public void removingRemoteSessionOfDepartedNodeByAddress_removesRouteWithoutRecursion()
+    {
+        // Setup test fixture.
+        // The route points to a remote session. Like RemoteSession#doSynchronousClusterTask for a node that left the
+        // cluster, asking that session for its stream ID removes the session by its address.
+        final RemoteClientSession remote = departedRemoteSession();
+        final AtomicBoolean routed = new AtomicBoolean(true);
+        when(routingTable.getClientRoute(FULL_JID)).thenAnswer(invocation -> routed.get() ? remote : null);
+        when(routingTable.removeClientRoute(FULL_JID)).thenAnswer(invocation -> routed.getAndSet(false));
+
+        // Execute system under test.
+        final boolean result = sessionManager.removeSession(null, FULL_JID, false, false);
+
+        // Verify result.
+        assertTrue(result, "Expected the session on the departed cluster node to be removed.");
+        verify(routingTable, times(1).description("Expected the route to the session on the departed cluster node to be removed once.")).removeClientRoute(FULL_JID);
+        verify(remote, never().description("Expected the departed cluster node not to be asked for the stream ID of the session that is removed.")).getStreamID();
+    }
+
+    /**
+     * Removing the session of a departed cluster node by its address must not change the count of this node's client
+     * connections, which never included that session (OF-3517).
+     */
+    @Test
+    public void removingRemoteSessionOfDepartedNodeByAddress_doesNotChangeLocalConnectionCount()
+    {
+        // Setup test fixture.
+        final RemoteClientSession remote = departedRemoteSession();
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(remote);
+        when(routingTable.removeClientRoute(FULL_JID)).thenReturn(true);
+        final int before = sessionManager.getConnectionsCount(true);
+
+        // Execute system under test.
+        final boolean result = sessionManager.removeSession(null, FULL_JID, false, false);
+
+        // Verify result.
+        assertTrue(result, "Expected the session on the departed cluster node to be removed.");
+        assertEquals(before, sessionManager.getConnectionsCount(true), "Expected the count of this node's client connections not to change when a session of another cluster node is removed.");
+    }
+
+    /**
+     * Removing a local session that owns its route must lower the count of this node's client connections by one
+     * (OF-3517).
+     */
+    @Test
+    public void removingOwningLocalSession_lowersLocalConnectionCount()
+    {
+        // Setup test fixture.
+        final ClientSession local = session("localstreamid");
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(local);
+        when(routingTable.removeClientRoute(FULL_JID)).thenReturn(true);
+        final int before = sessionManager.getConnectionsCount(true);
+
+        // Execute system under test.
+        final boolean result = sessionManager.removeSession(local, FULL_JID, false, false);
+
+        // Verify result.
+        assertTrue(result, "Expected the local session that owns the route to be removed.");
+        assertEquals(before - 1, sessionManager.getConnectionsCount(true), "Expected the count of this node's client connections to drop by one when a session of this node is removed.");
+    }
+
+    /**
+     * Removing a session by its address must leave the address alone when the session was looked up as a remote
+     * session, but the route points to a local session by the time ownership is checked: the client has bound to this
+     * node since. The route stays, no unavailable presence is sent for it, and no session is reported destroyed
+     * (OF-3517).
+     */
+    @Test
+    public void removingRemoteSessionByAddress_whenRouteMovedToLocalSession_leavesLocalSessionAlone()
+    {
+        // Setup test fixture.
+        // The lookup by address finds a remote session on a departed node; the next read of the route finds a local one.
+        final RemoteClientSession remote = departedRemoteSession();
+        final ClientSession local = session("localstreamid");
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(remote, local);
+        final SessionEventListener listener = mock(SessionEventListener.class);
+        SessionEventDispatcher.addListener(listener);
+
+        // Execute system under test.
+        final boolean result;
+        try {
+            result = sessionManager.removeSession(null, FULL_JID, false, true); // as SessionManager#leftCluster does
+        } finally {
+            SessionEventDispatcher.removeListener(listener);
+        }
+
+        // Verify result.
+        assertFalse(result, "Expected nothing to be removed for an address that has been bound to a local session since the lookup.");
+        verify(routingTable, never().description("Expected the route of the session that bound to this node not to be removed.")).removeClientRoute(any());
+        verify(packetRouter, never().description("Expected no unavailable presence to be sent for the session that bound to this node.")).route(any(Presence.class));
+        verify(listener, never().description("Expected no session to be reported destroyed, as that lets listeners ask the departed node for the stream ID.")).sessionDestroyed(any());
+        verify(remote, never().description("Expected the departed cluster node not to be asked for the stream ID of the session that is removed.")).getStreamID();
+    }
+
+    /**
+     * Removing a session by its address must leave the address alone when the session was looked up as a remote
+     * session, but the route points to a remote session on another cluster node by the time ownership is checked: the
+     * client has bound to that node since. The route stays, and the new session is not asked for its stream ID either
+     * (OF-3318, OF-3517).
+     */
+    @Test
+    public void removingRemoteSessionByAddress_whenRouteMovedToOtherNode_leavesThatSessionAlone()
+    {
+        // Setup test fixture.
+        // The lookup by address finds a remote session on a departed node; the next read of the route finds a session
+        // that the client has since bound on another cluster node.
+        final RemoteClientSession departed = departedRemoteSession();
+        final RemoteClientSession rebound = mock(RemoteClientSession.class, withSettings().strictness(Strictness.LENIENT));
+        when(rebound.getAddress()).thenReturn(FULL_JID);
+        when(rebound.getNodeID()).thenReturn(NodeID.getInstance("other-node".getBytes(StandardCharsets.UTF_8)));
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(departed, rebound);
+        when(routingTable.removeClientRoute(FULL_JID)).thenReturn(true);
+        final SessionEventListener listener = mock(SessionEventListener.class);
+        SessionEventDispatcher.addListener(listener);
+
+        // Execute system under test.
+        final boolean result;
+        try {
+            result = sessionManager.removeSession(null, FULL_JID, false, true); // as SessionManager#leftCluster does
+        } finally {
+            SessionEventDispatcher.removeListener(listener);
+        }
+
+        // Verify result.
+        assertFalse(result, "Expected nothing to be removed for an address that has been bound on another cluster node since the lookup.");
+        verify(routingTable, never().description("Expected the route of the session that bound on another cluster node not to be removed.")).removeClientRoute(any());
+        verify(packetRouter, never().description("Expected no unavailable presence to be sent for the session that bound on another cluster node.")).route(any(Presence.class));
+        verify(listener, never().description("Expected no session to be reported destroyed for the session that bound on another cluster node.")).sessionDestroyed(any());
+        verify(departed, never().description("Expected the departed cluster node not to be asked for the stream ID of the session that is removed.")).getStreamID();
+    }
+
+    /**
+     * Removing a session by its address must remove the route when the session that was looked up and the session that
+     * the route points to are separate objects for the same departed cluster node, as every lookup of a route creates a
+     * new remote session object (OF-3517).
+     */
+    @Test
+    public void removingRemoteSessionByAddress_whenRouteLookedUpAsSeparateSessionOfSameDepartedNode_removesRoute()
+    {
+        // Setup test fixture.
+        // Two lookups of the same route give two separate session objects for the same cluster node.
+        final RemoteClientSession first = departedRemoteSession();
+        final RemoteClientSession second = departedRemoteSession();
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(first, second);
+        when(routingTable.removeClientRoute(FULL_JID)).thenReturn(true);
+
+        // Execute system under test.
+        final boolean result = sessionManager.removeSession(null, FULL_JID, false, false);
+
+        // Verify result.
+        assertTrue(result, "Expected the session on the departed cluster node to be removed, even though each lookup of its route gave a separate session object.");
+        verify(routingTable, times(1).description("Expected the route to the session on the departed cluster node to be removed once.")).removeClientRoute(FULL_JID);
+    }
+
+    /**
+     * A remote session that a caller passes in, rather than one looked up by address, must still be compared by stream
+     * ID: when another session owns the route, that route must not be removed (OF-3318, OF-3517).
+     */
+    @Test
+    public void tearingDownPassedInStaleRemoteSession_doesNotRemoveLiveRoute()
+    {
+        // Setup test fixture.
+        final RemoteClientSession stale = mock(RemoteClientSession.class, withSettings().strictness(Strictness.LENIENT));
+        when(stale.getStreamID()).thenReturn(BasicStreamIDFactory.createStreamID("stalestreamid"));
+        when(stale.getAddress()).thenReturn(FULL_JID);
+        when(stale.getPresence()).thenReturn(new Presence());
+        final RemoteClientSession live = mock(RemoteClientSession.class, withSettings().strictness(Strictness.LENIENT));
+        when(live.getStreamID()).thenReturn(BasicStreamIDFactory.createStreamID("livestreamid"));
+        when(live.getAddress()).thenReturn(FULL_JID);
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(live);
+
+        // Execute system under test.
+        sessionManager.removeSession(stale, FULL_JID, false, false);
+
+        // Verify result.
+        verify(routingTable, never().description("Expected the route of the live remote session not to be removed when a stale remote session is torn down.")).removeClientRoute(any());
+    }
+
+    /**
+     * A lenient mock of a remote session on a cluster node that has left the cluster: asking it for its stream ID
+     * removes the session by its address, as RemoteSession#doSynchronousClusterTask does for such a node.
+     */
+    private RemoteClientSession departedRemoteSession()
+    {
+        final RemoteClientSession remote = mock(RemoteClientSession.class, withSettings().strictness(Strictness.LENIENT));
+        when(remote.getAddress()).thenReturn(FULL_JID);
+        when(remote.getNodeID()).thenReturn(NodeID.getInstance("departed-node".getBytes(StandardCharsets.UTF_8)));
+        when(remote.getPresence()).thenReturn(new Presence(Presence.Type.unavailable));
+        when(remote.getStreamID()).thenAnswer(invocation -> {
+            sessionManager.removeSession(null, FULL_JID, false, false);
+            return null;
+        });
+        return remote;
     }
 }

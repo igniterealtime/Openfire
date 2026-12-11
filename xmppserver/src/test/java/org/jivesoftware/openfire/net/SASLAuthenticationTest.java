@@ -29,6 +29,7 @@ import org.jivesoftware.openfire.session.LocalIncomingServerSession;
 import org.jivesoftware.openfire.session.LocalSession;
 import org.jivesoftware.openfire.session.ServerSession;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
+import org.jivesoftware.openfire.spi.ConnectionConfiguration;
 import org.jivesoftware.util.JiveGlobals;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -46,6 +47,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -208,6 +210,63 @@ public class SASLAuthenticationTest
         // Verify result.
         assertEquals(SASLAuthentication.Status.authenticated, status, "Expected authentication to complete for a completed non-EXTERNAL SASL server.");
         assertEquals(ServerSession.AuthenticationMethod.OTHER, session.getAuthenticationMethod(), "Expected incoming server sessions using non-EXTERNAL SASL to be marked as OTHER.");
+    }
+
+    /**
+     * Verifies that PLAIN is rejected, without the credentials being verified, when it is requested by a client on a
+     * connection that requires TLS but is not encrypted.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3506">OF-3506</a>
+     */
+    @Test
+    public void shouldRejectPlainForUnencryptedClientSessionWhenTlsIsRequired()
+    {
+        // Setup test fixture.
+        final ConnectionConfiguration configuration = mock(ConnectionConfiguration.class);
+        when(configuration.getTlsPolicy()).thenReturn(Connection.TLSPolicy.required);
+        final Connection connection = mock(Connection.class);
+        when(connection.isEncrypted()).thenReturn(false);
+        when(connection.getConfiguration()).thenReturn(configuration);
+
+        final StreamID streamID = new BasicStreamIDFactory().createStreamID();
+        final LocalClientSession session = new LocalClientSession(Fixtures.XMPP_DOMAIN, connection, streamID, Locale.ENGLISH);
+
+        // Execute system under test.
+        final SASLAuthentication.Status status = SASLAuthentication.handle(session, authElement("PLAIN"));
+
+        // Verify result.
+        assertEquals(SASLAuthentication.Status.failed, status, "Expected SASL negotiation to fail when PLAIN is requested before TLS on a connection that requires TLS.");
+        final ArgumentCaptor<String> response = ArgumentCaptor.forClass(String.class);
+        verify(connection).deliverRawText(response.capture());
+        assertTrue(response.getValue().contains("<invalid-mechanism"), "Expected server to return an invalid-mechanism failure.");
+    }
+
+    /**
+     * Verifies that no SASL mechanisms are available or advertised for a client session on a connection that requires
+     * TLS but is not encrypted, and that they are once the connection is encrypted.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3506">OF-3506</a>
+     */
+    @Test
+    public void shouldNotOfferMechanismsToUnencryptedClientSessionWhenTlsIsRequired()
+    {
+        // Setup test fixture.
+        final ConnectionConfiguration configuration = mock(ConnectionConfiguration.class);
+        when(configuration.getTlsPolicy()).thenReturn(Connection.TLSPolicy.required);
+        final Connection connection = mock(Connection.class);
+        when(connection.isEncrypted()).thenReturn(false);
+        when(connection.getConfiguration()).thenReturn(configuration);
+
+        final StreamID streamID = new BasicStreamIDFactory().createStreamID();
+        final LocalClientSession session = new LocalClientSession(Fixtures.XMPP_DOMAIN, connection, streamID, Locale.ENGLISH);
+
+        // Execute system under test & verify result.
+        assertTrue(SASLAuthentication.getAvailableMechanismsForSession(session).isEmpty(), "Expected no mechanism to be available before TLS on a connection that requires TLS.");
+        assertNull(SASLAuthentication.getSASLMechanisms(session), "Expected no mechanisms element to be advertised before TLS on a connection that requires TLS.");
+
+        SASLAuthentication.setEnabledMechanisms(Collections.singletonList("PLAIN")); // EXTERNAL would need a trust store.
+        when(connection.isEncrypted()).thenReturn(true);
+        assertTrue(SASLAuthentication.getAvailableMechanismsForSession(session).contains("PLAIN"), "Expected PLAIN to be available after TLS is established.");
     }
 
     /**

@@ -711,7 +711,15 @@ public class PubSubEngine
         }
         // Check if sender and subscriber JIDs match or if a valid "trusted proxy" is being used
         final JID from = iq.getFrom();
-        final JID subscriberJID = new JID(subscribeElement.attributeValue("jid"));
+        final String jidAttribute = subscribeElement.attributeValue("jid");
+        if (jidAttribute == null) {
+            // No JID was specified so return an error indicating that jid is required
+            Element pubsubError = DocumentHelper.createElement(
+                    QName.get("jid-required", "http://jabber.org/protocol/pubsub#errors"));
+            sendErrorPacket(iq, PacketError.Condition.bad_request, pubsubError);
+            return new ImmediateFuture<>();
+        }
+        final JID subscriberJID = new JID(jidAttribute);
         if (!from.toBareJID().equals(subscriberJID.toBareJID()) && !service.isServiceAdmin(from)) {
             // JIDs do not match and requestor is not a service admin so return an error
             Element pubsubError = DocumentHelper.createElement(

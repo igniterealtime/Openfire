@@ -442,7 +442,7 @@
         <dependency>
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
-            <version>33.7.1-jre</version>
+            <version>33.8.0-jre</version>
         </dependency>
         <dependency>
             <!-- Provides the javax.annotation annotations (@Nonnull, @Nullable, @GuardedBy, ...) used throughout Openfire. -->

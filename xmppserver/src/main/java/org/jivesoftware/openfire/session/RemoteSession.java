@@ -19,6 +19,7 @@ package org.jivesoftware.openfire.session;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.StreamID;
 import org.jivesoftware.openfire.cluster.ClusterNodeInfo;
+import org.jivesoftware.openfire.cluster.NodeID;
 import org.jivesoftware.util.cache.CacheFactory;
 import org.jivesoftware.util.cache.ClusterTask;
 import org.xmpp.packet.JID;
@@ -62,6 +63,17 @@ public abstract class RemoteSession implements Session {
     @Nonnull
     public JID getAddress() {
         return address;
+    }
+
+    /**
+     * Returns the identifier of the cluster node that hosts this session.
+     *
+     * @return the identifier of the cluster node that hosts this session.
+     * @since 5.1.3
+     */
+    @Nonnull
+    public NodeID getNodeID() {
+        return NodeID.getInstance(nodeID);
     }
 
     /**

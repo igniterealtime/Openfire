@@ -319,7 +319,15 @@ public class LocalMUCRoomManager
                     final List<OccupantManager.Occupant> localOccupantsToRestore = localOccupantByRoom.get(roomName);
                     if (localOccupantsToRestore != null) {
                         Log.trace("These occupants of the room are recognized as living on our cluster node. Adding them from the cluster-based room: {}", localOccupantsToRestore.stream().map(OccupantManager.Occupant::getRealJID).map(JID::toString).collect(Collectors.joining( ", " )));
+
+                        // OF-3521: nicknames that clashed in this room, and the clients that were removed because of that.
+                        final Set<String> clashedNicknames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                        final Set<JID> removedForClash = new HashSet<>();
                         for (OccupantManager.Occupant localOccupantToRestore : localOccupantsToRestore ) {
+                            if (removedForClash.contains(localOccupantToRestore.getRealJID())) {
+                                continue;
+                            }
+
                             // Get the Role for the local occupant from the local representation of the room, and add that to the cluster room.
                             final MUCOccupant localOccupant = localRoom.getOccupantByFullJID(localOccupantToRestore.getRealJID());
 
@@ -339,55 +347,49 @@ public class LocalMUCRoomManager
 
                             // OF-2165
                             // Check if the nickname of this occupant already existed for another user in the room.
-                            // If it did, we need to kick the users out. With sincere apologies.
+                            // If it did, we need to remove the users that use it. With sincere apologies.
                             // OF-3521: other clients of the same user (same bare JID) may share a nickname (XEP-0045 section 7.2.8).
-                            String nickBeingAddedToRoom = localOccupant.getNickname();
-                            boolean occupantWasKicked = false;
-                            try {
-                                final List<MUCOccupant> existingOccupantsWithSameNick = roomInCluster.getOccupantsByNickname(nickBeingAddedToRoom);
-                                final JID localUser = localOccupant.getUserAddress().asBareJID();
-                                final List<JID> otherUsersWithSameNick = existingOccupantsWithSameNick.stream().map(MUCOccupant::getUserAddress).filter(userAddress -> !userAddress.asBareJID().equals(localUser)).collect(Collectors.toList());
-                                if (!otherUsersWithSameNick.isEmpty()) {
-
-                                    // We will be routing presences to several users. The routing table may not have
-                                    // finished updating the client routes. However those are needed for routing the
-                                    // stanzas, specifically the local client route. So do that first.
-                                    RoutingTable routingTable = XMPPServer.getInstance().getRoutingTable();
-                                    if (routingTable instanceof RoutingTableImpl) {
-                                        RoutingTableImpl.class.cast(routingTable).addLocalClientRoutesToCache();
-                                    }
-
-                                    // There is at least one remote occupant, being a different user, with the same nick.
-                                    // Kick all.
-                                    otherUsersWithSameNick.forEach(jid -> kickOccupantBecauseOfNicknameCollision(roomInCluster, nickBeingAddedToRoom, jid, occupantManager));
-                                    final JID localUserToBeKickedFullJid = localOccupantToRestore.getRealJID();
-
-                                    // Now kick the local user. It has to be added to the room for a short instant so that it can actually be kicked out.
-                                    // Normally we would do this with:
-//                                          roomInCluster.addOccupantRole(localOccupantRole);
-                                    // But that notifies other nodes as well about the new occupant. We don't want that, this is
-                                    // entirely a local affair. Therefore perform two separate steps instead, without invoking
-                                    // occupant joined events.
-                                    roomInCluster.occupants.add(localOccupant);
-                                    occupantManager.registerOccupantJoinedLocally(localOccupant.getOccupantJID().asBareJID(), localOccupant.getUserAddress(), localOccupant.getNickname());
-
-                                    // Just added. Now kick out.
-                                    kickOccupantBecauseOfNicknameCollision(roomInCluster, nickBeingAddedToRoom, localUserToBeKickedFullJid, occupantManager);
-
-                                    // Inform other nodes of the kick, so they can remove the occupants from their occupant registration
-                                    occupantManager.occupantNickKicked(roomInCluster.getJID(), nickBeingAddedToRoom);
-
-                                    occupantWasKicked = true;
+                            final String nickBeingAddedToRoom = localOccupant.getNickname();
+                            boolean nicknameClashes = clashedNicknames.contains(nickBeingAddedToRoom);
+                            if (!nicknameClashes) {
+                                try {
+                                    final List<MUCOccupant> existingOccupantsWithSameNick = roomInCluster.getOccupantsByNickname(nickBeingAddedToRoom);
+                                    final JID localUser = localOccupant.getUserAddress().asBareJID();
+                                    nicknameClashes = existingOccupantsWithSameNick.stream().anyMatch(occupant -> !occupant.getUserAddress().asBareJID().equals(localUser));
+                                } catch (UserNotFoundException e) {
+                                    // This is actually the happy path. There is no remote occupant in the room with the same nick. Proceed.
                                 }
-                            } catch (UserNotFoundException e) {
-                                // This is actually the happy path. There is no remote occupant in the room with the same nick. Proceed.
                             }
 
-                            if (!occupantWasKicked) {
+                            if (!nicknameClashes) {
                                 roomInCluster.addOccupant(localOccupant);
-                            } else {
-                                occupantsToRetain.remove(localOccupantToRestore);
+                                continue;
                             }
+
+                            // We will be routing presences to several users. The routing table may not have
+                            // finished updating the client routes. However those are needed for routing the
+                            // stanzas, specifically the local client route. So do that first.
+                            RoutingTable routingTable = XMPPServer.getInstance().getRoutingTable();
+                            if (routingTable instanceof RoutingTableImpl) {
+                                RoutingTableImpl.class.cast(routingTable).addLocalClientRoutesToCache();
+                            }
+
+                            // The local occupant has to be added to the room for a short instant so that it can actually be removed.
+                            // Normally we would do this with:
+//                                  roomInCluster.addOccupantRole(localOccupantRole);
+                            // But that notifies other nodes as well about the new occupant. We don't want that, this is
+                            // entirely a local affair. Therefore perform two separate steps instead, without invoking
+                            // occupant joined events.
+                            roomInCluster.occupants.add(localOccupant);
+                            occupantManager.registerOccupantJoinedLocally(localOccupant.getOccupantJID().asBareJID(), localOccupant.getUserAddress(), localOccupant.getNickname());
+
+                            // OF-3521: remove the clients that use the nickname, local and remote, but not other clients of their users.
+                            clashedNicknames.add(nickBeingAddedToRoom);
+                            removeOccupantsBecauseOfNicknameCollision(roomInCluster, nickBeingAddedToRoom).forEach(removed -> removedForClash.add(removed.getUserAddress()));
+
+                            // Inform other nodes of the kick, so they can remove the occupants from their occupant registration
+                            occupantManager.occupantNickKicked(roomInCluster.getJID(), nickBeingAddedToRoom);
+                            occupantsToRetain.removeIf(occupant -> occupant.getRoomName().equals(roomName) && removedForClash.contains(occupant.getRealJID()));
                         }
                     }
 
@@ -459,36 +461,23 @@ public class LocalMUCRoomManager
     }
 
     /**
-     * Kick a user out of a room for reason of nickname collision.
-     * @param room The room to kick the user out of.
-     * @param nickBeingAddedToRoom The nickname that is the cause of the problem.
-     * @param userToBeKicked The full jid of the user to be kicked.
-     * @param occupantManager The occupant manager that contains local occupant registration.
+     * Removes the occupants that use a nickname from a room, because the nickname clashes between different users after
+     * the local node joined a cluster.
+     *
+     * @param room The room to remove the occupants from.
+     * @param nickname The nickname that is the cause of the problem.
+     * @return The occupants that were removed.
      */
-    private void kickOccupantBecauseOfNicknameCollision(MUCRoom room, String nickBeingAddedToRoom, JID userToBeKicked, @Nonnull OccupantManager occupantManager) {
+    @Nonnull
+    private List<MUCOccupant> removeOccupantsBecauseOfNicknameCollision(@Nonnull final MUCRoom room, @Nonnull final String nickname) {
+        final List<MUCOccupant> removed = room.kickOccupantsByNickname(nickname, "Nickname clash with other user in the same room.", 307);
         Log.info(
-            "Occupant {} of room {} with nickname {} has to be kicked out because the nickname clashes with another user in the same room.",
-            userToBeKicked,
+            "Occupants {} of room {} with nickname {} have been kicked out because the nickname clashes between different users in the same room.",
+            removed.stream().map(MUCOccupant::getUserAddress).map(JID::toString).collect(Collectors.joining(", ")),
             room.getName(),
-            nickBeingAddedToRoom
+            nickname
         );
-
-        // Kick the user from all the rooms that he/she had previously joined.
-        try {
-            final List<Presence> kickedPresences = room.kickOccupant(userToBeKicked, room.getSelfRepresentation().getAffiliation(), room.getSelfRepresentation().getRole(), null, null,"Nickname clash with other user in the same room.");
-
-            for(final Presence kickedPresence : kickedPresences) {
-                Log.trace("Kick presence to be sent to room: {}", kickedPresence);
-
-                // Send the updated presence to the room occupants, but only those on this local node.
-                room.send(kickedPresence, room.getSelfRepresentation());
-            }
-
-            Log.debug("Kicked occupant '{}' out of room '{}'.", userToBeKicked, room.getName());
-        } catch (final ForbiddenException | NotAllowedException e) {
-            // Do nothing since we cannot kick owners or admins
-            Log.debug("Occupant '{}' not kicked out of room '{}' because of '{}'.", userToBeKicked, room.getName(), e.getMessage());
-        }
+        return removed;
     }
 
     /**

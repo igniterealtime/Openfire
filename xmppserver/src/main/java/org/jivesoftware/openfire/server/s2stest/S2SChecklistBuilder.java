@@ -171,12 +171,12 @@ public final class S2SChecklistBuilder
         // direct TLS the handshake, and with it the certificate, comes before the stream; over STARTTLS, after it.
         if (milestones.isDirectTls()) {
             sequence.addStep(S2SCheck.TLS, milestones.getTls().map(S2SChecklistBuilder::judgeTls));
-            sequence.addStep(S2SCheck.CERTIFICATE, certificateResult());
+            sequence.addVerdict(S2SCheck.CERTIFICATE, certificateResult());
             sequence.addStep(S2SCheck.STREAM, milestones.getStream().map(S2SChecklistBuilder::judgeStream));
         } else {
             sequence.addStep(S2SCheck.STREAM, milestones.getStream().map(S2SChecklistBuilder::judgeStream));
             sequence.addStep(S2SCheck.TLS, milestones.getTls().map(S2SChecklistBuilder::judgeTls));
-            sequence.addStep(S2SCheck.CERTIFICATE, certificateResult());
+            sequence.addVerdict(S2SCheck.CERTIFICATE, certificateResult());
         }
         sequence.addStep(S2SCheck.AUTHENTICATION, milestones.getAuthentication().map(S2SChecklistBuilder::judgeAuthentication));
         sequence.addConsequence(S2SCheck.SESSION, Optional.ofNullable(sessionRegistered).map(S2SChecklistBuilder::judgeSession));
@@ -206,7 +206,16 @@ public final class S2SChecklistBuilder
          */
         void addStep(final S2SCheck check, final Optional<CheckResult> recorded)
         {
-            add(check, recorded, true);
+            add(check, recorded, true, true);
+        }
+
+        /**
+         * A verdict on what the step before it exchanged (the remote certificate, which the TLS handshake carries), so a
+         * recorded failure is shown even after an earlier failure, and a pass does not show that the attempt got past it.
+         */
+        void addVerdict(final S2SCheck check, final Optional<CheckResult> recorded)
+        {
+            add(check, recorded, true, false);
         }
 
         /**
@@ -215,10 +224,10 @@ public final class S2SChecklistBuilder
          */
         void addConsequence(final S2SCheck check, final Optional<CheckResult> recorded)
         {
-            add(check, recorded, false);
+            add(check, recorded, false, true);
         }
 
-        private void add(final S2SCheck check, final Optional<CheckResult> recorded, final boolean failureShownAfterStop)
+        private void add(final S2SCheck check, final Optional<CheckResult> recorded, final boolean failureShownAfterStop, final boolean passResumes)
         {
             if (recorded.isEmpty()) {
                 results.add(stopped ? notReached(check) : notObserved(check));
@@ -230,7 +239,7 @@ public final class S2SChecklistBuilder
                 stopped = true;
             } else {
                 results.add(result);
-                stopped = false;
+                stopped = stopped && !passResumes;
             }
         }
     }
@@ -305,6 +314,8 @@ public final class S2SChecklistBuilder
             case TIMED_OUT -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.timed_out", tls.reason());
             case NOT_SET_UP_IN_TIME -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.stalled", tls.reason());
             case CLOSED_BEFORE_SET_UP -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.closed");
+            // OF-3507: this server completed its side of a TLS 1.3 handshake that the remote never answered.
+            case CLOSED_AFTER_HANDSHAKE -> result(S2SCheck.TLS, CheckStatus.FAIL, "fail.closed_after_handshake");
         };
     }
 

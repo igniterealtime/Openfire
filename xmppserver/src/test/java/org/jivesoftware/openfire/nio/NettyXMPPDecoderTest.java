@@ -17,18 +17,38 @@ package org.jivesoftware.openfire.nio;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderException;
+import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.NotSslRecordException;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.handler.ssl.SslHandler;
+import io.netty.handler.ssl.SslProvider;
+import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
+import org.jivesoftware.openfire.keystore.KeystoreTestUtils;
+import org.jivesoftware.openfire.server.diagnostics.AttemptMilestones;
+import org.jivesoftware.openfire.server.diagnostics.AttemptRecorder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.xmpp.packet.StreamError;
 
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.X509TrustManager;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Unit tests that verify the functionality as implemented in {@link NettyXMPPDecoder}.
@@ -137,6 +157,200 @@ public class NettyXMPPDecoderTest {
 
         // Verify results: channel should be closed after an SSL handshake exception.
         assertFalse(channel.isOpen(), "Channel should be closed after an SSL handshake exception.");
+    }
+
+    /**
+     * Asserts that when the remote server's rejection of the handshake arrives after this server completed its side of
+     * it (as it does over TLS 1.3 when the remote rejects this server's certificate), the rejection replaces the
+     * completed handshake on the attempt's recorder.
+     */
+    @Test
+    public void testExceptionCaughtRecordsHandshakeRejectedAfterCompletion() {
+        // Setup test fixture.
+        final AttemptRecorder recorder = negotiatedRecorder();
+        final NettyConnection connection = connectionOnChannel(Optional.of(recorder));
+        // An alert from the remote, with no CertificateException behind it: this server did not reject a certificate.
+        final DecoderException cause = new DecoderException(new SSLHandshakeException("Received fatal alert: certificate_unknown"));
+
+        // Execute system under test.
+        channel.pipeline().fireExceptionCaught(cause);
+        channel.runPendingTasks();
+
+        // Verify results.
+        assertEquals(AttemptMilestones.Tls.Outcome.HANDSHAKE_FAILED, recorder.snapshot().getTls().map(AttemptMilestones.Tls::outcome).orElse(null), "the remote's rejection must replace the handshake that this server completed before it arrived");
+        verify(connection, times(1).description("the connection must be closed after the remote rejected the handshake")).close();
+    }
+
+    /**
+     * Asserts that a connection reset after this server completed the handshake leaves the completed handshake on the
+     * attempt's recorder: the decoder records nothing for a reset. The close that follows it is recorded by the
+     * recorder itself, which holds it against an unanswered TLS 1.3 handshake (see AttemptRecorderTest).
+     */
+    @Test
+    public void testExceptionCaughtLeavesCompletedHandshakeRecordedOnConnectionReset() {
+        // Setup test fixture.
+        final AttemptRecorder recorder = negotiatedRecorder();
+        final NettyConnection connection = connectionOnChannel(Optional.of(recorder));
+        final DecoderException cause = new DecoderException(new SocketException("Connection reset"));
+
+        // Execute system under test.
+        channel.pipeline().fireExceptionCaught(cause);
+        channel.runPendingTasks();
+
+        // Verify results.
+        assertEquals(AttemptMilestones.Tls.Outcome.NEGOTIATED, recorder.snapshot().getTls().map(AttemptMilestones.Tls::outcome).orElse(null), "a connection reset must not change how the completed handshake is recorded");
+        verify(connection, times(1).description("the connection must be closed after it was reset")).close(any(StreamError.class));
+    }
+
+    /**
+     * Asserts that a rejected handshake on a connection that has no attempt recorder (an inbound connection) still
+     * closes the connection.
+     */
+    @Test
+    public void testExceptionCaughtClosesConnectionWithoutAttemptRecorderOnSslHandshakeError() {
+        // Setup test fixture.
+        final NettyConnection connection = connectionOnChannel(Optional.empty());
+        final DecoderException cause = new DecoderException(new SSLHandshakeException("Received fatal alert: certificate_unknown"));
+
+        // Execute system under test.
+        channel.pipeline().fireExceptionCaught(cause);
+        channel.runPendingTasks();
+
+        // Verify results.
+        verify(connection, times(1).description("a connection without an attempt recorder must still be closed after a rejected handshake")).close();
+    }
+
+    /**
+     * Asserts that when a remote server rejects this server's expired certificate over TLS 1.3, the rejection is read
+     * through a real TLS handler in front of the decoder (as {@link NettyConnection#startTLS(boolean, boolean)} places
+     * it) and recorded as a failed handshake, after this server has completed its side of the handshake.
+     *
+     * The two ends exchange bytes in memory, so no connection reset can discard the remote's alert.
+     */
+    @Test
+    public void testRecordsRemoteRejectionOfExpiredCertificateReadThroughTls() throws Exception {
+        // Setup test fixture.
+        final AttemptRecorder recorder = negotiatedRecorder();
+        final NettyConnection connection = connectionOnChannel(Optional.of(recorder));
+
+        final KeystoreTestUtils.ResultHolder localIdentity = KeystoreTestUtils.generateExpiredSelfSignedCertificate("example.org");
+        final SslContext localContext = SslContextBuilder.forClient()
+            .sslProvider(SslProvider.JDK)
+            .protocols("TLSv1.3")
+            .keyManager(localIdentity.getKeyPair().getPrivate(), localIdentity.getCertificateChain())
+            .trustManager(InsecureTrustManagerFactory.INSTANCE)
+            .endpointIdentificationAlgorithm(null)
+            .build();
+        final SslHandler localSslHandler = localContext.newHandler(channel.alloc(), "remote.example.com", 5269);
+
+        final KeystoreTestUtils.ResultHolder remoteIdentity = KeystoreTestUtils.generateSelfSignedCertificate("remote.example.com");
+        final SslContext remoteContext = SslContextBuilder.forServer(remoteIdentity.getKeyPair().getPrivate(), remoteIdentity.getCertificateChain())
+            .sslProvider(SslProvider.JDK)
+            .protocols("TLSv1.3")
+            .clientAuth(ClientAuth.REQUIRE)
+            .trustManager(new RejectingTrustManager())
+            .build();
+        final EmbeddedChannel remote = new EmbeddedChannel(remoteContext.newHandler(UnpooledByteBufAllocator.DEFAULT));
+
+        try {
+            // Execute system under test.
+            channel.pipeline().addFirst(NettyConnection.SSL_HANDLER_NAME, localSslHandler);
+            exchangeUntilQuiet(channel, remote);
+
+            // Verify results.
+            assertTrue(localSslHandler.handshakeFuture().isSuccess(), "over TLS 1.3, this server must complete its side of the handshake before the remote's rejection arrives");
+            assertEquals(AttemptMilestones.Tls.Outcome.HANDSHAKE_FAILED, recorder.snapshot().getTls().map(AttemptMilestones.Tls::outcome).orElse(null), "the remote's rejection of this server's expired certificate must be recorded as a failed handshake");
+            verify(connection, times(1).description("the connection must be closed after the remote rejected the handshake")).close();
+        } finally {
+            remote.finishAndReleaseAll();
+        }
+    }
+
+    /**
+     * Passes the bytes that each end writes to the other until neither has anything left to send.
+     *
+     * @param local the channel of this server.
+     * @param remote the channel of the remote server.
+     */
+    private static void exchangeUntilQuiet(final EmbeddedChannel local, final EmbeddedChannel remote) {
+        boolean moved;
+        int rounds = 0;
+        do {
+            moved = transfer(local, remote) | transfer(remote, local);
+            assertTrue(++rounds < 20, "the TLS exchange must come to rest");
+        } while (moved);
+    }
+
+    /**
+     * Moves everything one channel has written to the inbound side of another.
+     *
+     * The remote's TLS handler reports its own rejection of the handshake as an exception on its channel, which the
+     * embedded channel rethrows; that is expected, and is ignored here.
+     *
+     * @param from the channel whose written bytes are moved.
+     * @param to the channel that receives them.
+     * @return whether anything was moved.
+     */
+    private static boolean transfer(final EmbeddedChannel from, final EmbeddedChannel to) {
+        boolean moved = false;
+        ByteBuf written;
+        while ((written = from.readOutbound()) != null) {
+            moved = true;
+            if (!to.isOpen()) {
+                written.release();
+                continue;
+            }
+            try {
+                to.writeInbound(written);
+            } catch (final DecoderException e) {
+                if (!(e.getCause() instanceof SSLHandshakeException)) {
+                    throw e;
+                }
+            }
+        }
+        return moved;
+    }
+
+    /**
+     * A trust manager for the remote server, that rejects every certificate this server presents.
+     */
+    private static final class RejectingTrustManager implements X509TrustManager {
+        @Override
+        public void checkClientTrusted(final X509Certificate[] chain, final String authType) throws CertificateException {
+            throw new CertificateException("The certificate of the connecting server is expired.");
+        }
+
+        @Override
+        public void checkServerTrusted(final X509Certificate[] chain, final String authType) throws CertificateException {
+            throw new CertificateException("Not used: the remote server acts as the TLS server.");
+        }
+
+        @Override
+        public X509Certificate[] getAcceptedIssuers() {
+            return new X509Certificate[0];
+        }
+    }
+
+    /**
+     * @return a recorder on which this server completed a TLS 1.3 handshake.
+     */
+    private static AttemptRecorder negotiatedRecorder() {
+        final AttemptRecorder recorder = new AttemptRecorder("example.org", "remote.example.com");
+        recorder.negotiated(AttemptMilestones.Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        return recorder;
+    }
+
+    /**
+     * Associates a connection stub with the channel, as the connection handler does once the connection is set up.
+     *
+     * @param recorder the attempt recorder the connection returns.
+     * @return the connection stub.
+     */
+    private NettyConnection connectionOnChannel(final Optional<AttemptRecorder> recorder) {
+        final NettyConnection connection = mock(NettyConnection.class);
+        doReturn(recorder).when(connection).getAttemptRecorder();
+        channel.attr(NettyConnectionHandler.CONNECTION).set(connection);
+        return connection;
     }
 
     /**

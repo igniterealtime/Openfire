@@ -1,7 +1,7 @@
 <%@ page contentType="text/html; charset=UTF-8" %>
 <%--
   -
-  - Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -85,26 +85,33 @@
             errors.put("userJID","userJID");
         }
 
+        final List<JID> memberJIDs = new ArrayList<>();
+        if (errors.isEmpty() && userJID != null) {
+            try {
+                final JID addMe;
+                // Escape username
+                if (userJID.indexOf('@') == -1) {
+                    String username = JID.escapeNode(userJID);
+                    String domain = webManager.getXMPPServer().getServerInfo().getXMPPDomain();
+                    addMe = new JID(username, domain, null);
+                    userJID = username + '@' + domain;
+                }
+                else {
+                    String username = JID.escapeNode(userJID.substring(0, userJID.indexOf('@')));
+                    String rest = userJID.substring(userJID.indexOf('@') + 1);
+                    addMe = new JID(username, rest.trim(), null);
+                    userJID = username + rest.trim();
+                }
+                memberJIDs.add(addMe);
+            }
+            catch (IllegalArgumentException e) {
+                // OF-3402: Report a value that cannot be used as an XMPP address, rather than producing an error page.
+                errors.put("userJID", "userJID");
+            }
+        }
+
         if (errors.isEmpty()) {
             try {
-                List<JID> memberJIDs = new ArrayList<>();
-                if (userJID != null) {
-                    final JID addMe;
-                    // Escape username
-                    if (userJID.indexOf('@') == -1) {
-                        String username = JID.escapeNode(userJID);
-                        String domain = webManager.getXMPPServer().getServerInfo().getXMPPDomain();
-                        addMe = new JID(username, domain, null);
-                        userJID = username + '@' + domain;
-                    }
-                    else {
-                        String username = JID.escapeNode(userJID.substring(0, userJID.indexOf('@')));
-                        String rest = userJID.substring(userJID.indexOf('@') + 1);
-                        addMe = new JID(username, rest.trim(), null);
-                        userJID = username + rest.trim();
-                    }
-                    memberJIDs.add(addMe);
-                }
                 if (groupNames != null) {
                     // create a group JID for each group
                     for (String groupName : groupNames) {

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -60,7 +60,7 @@ import java.util.Iterator;
  */
 public class IQPrivateHandler extends IQHandler implements ServerFeaturesProvider {
 
-    private static final Logger Log = LoggerFactory.getLogger(IQPrivacyHandler.class);
+    private static final Logger Log = LoggerFactory.getLogger(IQPrivateHandler.class);
 
     public static final String NAMESPACE = "jabber:iq:private";
 
@@ -77,10 +77,11 @@ public class IQPrivateHandler extends IQHandler implements ServerFeaturesProvide
         IQ replyPacket = IQ.createResultIQ(packet);
 
         Element child = packet.getChildElement();
-        Element dataElement = child.elementIterator().next();
+        final Iterator<Element> dataElements = child.elementIterator();
+        Element dataElement = dataElements.hasNext() ? dataElements.next() : null;
 
         if ( !UserManager.getInstance().isRegisteredUser( packet.getFrom(), false ) ) {
-            Log.trace("Responding with 'service-unavailable': service unavailable to non-local, unregistered users: {}", packet);
+            Log.trace("Responding with 'service-unavailable': service unavailable to non-local, unregistered users. Request {} from {}", packet.getID(), packet.getFrom());
             replyPacket.setChildElement(packet.getChildElement().createCopy());
             replyPacket.setError(PacketError.Condition.service_unavailable);
             replyPacket.getError().setText( "Service available only to locally registered users." );
@@ -101,14 +102,17 @@ public class IQPrivateHandler extends IQHandler implements ServerFeaturesProvide
                 if (privateStorage.isEnabled()) {
                     privateStorage.add(packet.getFrom().getNode(), dataElement);
                 } else {
-                    Log.trace("Responding with 'service-unavailable': private storage is not enabled: {}", packet);
+                    Log.trace("Responding with 'service-unavailable': private storage is not enabled. Request {} from {}", packet.getID(), packet.getFrom());
                     replyPacket.setChildElement(packet.getChildElement().createCopy());
                     replyPacket.setError(PacketError.Condition.service_unavailable);
                 }
             }
         }
         else {
-            replyPacket.setChildElement("query", "jabber:iq:private");
+            // OF-3412: XEP-0049 section 2.3 requires a 'Not Acceptable' error for a query without a child element.
+            Log.trace("Responding with 'not-acceptable': query has no child element. Request {} from {}", packet.getID(), packet.getFrom());
+            replyPacket.setChildElement(packet.getChildElement().createCopy());
+            replyPacket.setError(PacketError.Condition.not_acceptable);
         }
         return replyPacket;
     }

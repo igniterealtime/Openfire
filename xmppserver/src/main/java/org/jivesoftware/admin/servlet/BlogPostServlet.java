@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2023-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2023-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -75,6 +75,7 @@ public class BlogPostServlet extends HttpServlet {
         .setKey("rss.refresh")
         .setDynamic(true)
         .setDefaultValue(Duration.ofHours(6))
+        .setMinValue(Duration.ofMinutes(1))
         .setChronoUnit(ChronoUnit.MINUTES)
         .addListener((b) -> lastRSSFetch = Instant.EPOCH)
         .build();
@@ -92,7 +93,7 @@ public class BlogPostServlet extends HttpServlet {
     public void doGet(HttpServletRequest request, HttpServletResponse response) throws ServletException, IOException
     {
         synchronized (this) {
-            if (lastItems == null || Duration.between(lastRSSFetch, Instant.now()).compareTo(REFRESH.getDefaultValue()) > 0) {
+            if (lastItems == null || Duration.between(lastRSSFetch, Instant.now()).compareTo(REFRESH.getValue()) > 0) {
                 Log.debug("Trying to obtain latest blog posts from IgniteRealtime.org");
 
                 final String proxyHost = UpdateManager.PROXY_HOST.getValue();

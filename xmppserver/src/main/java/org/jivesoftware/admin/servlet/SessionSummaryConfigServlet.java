@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -48,7 +48,7 @@ public class SessionSummaryConfigServlet extends HttpServlet
         request.setAttribute("showStatus", webManager.getPageProperty("session-summary", "console.showStatusColumn", 1) == 1);
         request.setAttribute("showPresence", webManager.getPageProperty("session-summary", "console.showPresenceColumn", 1) == 1);
         request.setAttribute("showRxTx", webManager.getPageProperty("session-summary", "console.showRxTxColumn", 1) == 1);
-        request.setAttribute("showIp", webManager.getPageProperty("session-summary", "console.ShowIpColumn", 1) == 1);
+        request.setAttribute("showIp", webManager.getPageProperty("session-summary", "console.showIpColumn", 1) == 1);
     }
 
     @Override

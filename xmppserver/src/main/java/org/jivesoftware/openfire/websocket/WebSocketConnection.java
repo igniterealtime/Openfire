@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2015 Tom Evans, 2017-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2015 Tom Evans, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.websocket;
 
 import org.dom4j.Namespace;
+import org.eclipse.jetty.ee8.websocket.api.Session;
 import org.jivesoftware.openfire.ConnectionManager;
 import org.jivesoftware.openfire.PacketDeliverer;
 import org.jivesoftware.openfire.XMPPServer;
@@ -73,7 +74,13 @@ public class WebSocketConnection extends VirtualConnection
             }
             deliverRawText0(closeElement);
         } finally {
-            socket.getWsSession().close();
+            // OF-3444: the websocket session is cleared when Jetty reports an error, which can happen before this runs.
+            final Session wsSession = socket.getWsSession();
+            if (wsSession != null) {
+                wsSession.close();
+            } else {
+                Log.debug("Not closing websocket session of connection {}, as it is already gone.", this);
+            }
         }
     }
 
@@ -150,9 +157,14 @@ public class WebSocketConnection extends VirtualConnection
 
     private void deliverRawText0(String text)
     {
+        final Session wsSession = socket.getWsSession();
+        if (wsSession == null) {
+            Log.trace("Not delivering raw text on connection {}, as its websocket session is already gone.", this);
+            return;
+        }
         boolean errorDelivering = false;
         try {
-            socket.getWsSession().getRemote().sendString(text);
+            wsSession.getRemote().sendString(text);
         } catch (Exception e) {
             Log.debug("Error delivering raw text:\n" + text, e);
             errorDelivering = true;

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,8 +23,8 @@ import org.jivesoftware.util.SystemProperty;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 /**
@@ -67,7 +67,8 @@ public class ReverseLookupUpdatingCacheEntryListener<K, V> implements ClusteredC
     @Override
     public void entryAdded(@Nonnull final K key, @Nullable final V value, @Nonnull final NodeID nodeID) {
         synchronized (mutex.intern(key)) {
-            reverseCacheRepresentation.computeIfAbsent(nodeID, k -> new HashSet<>()).add(key);
+            // Concurrent, as other threads iterate it (for example when a cluster node leaves) while cache events change it (OF-3518).
+            reverseCacheRepresentation.computeIfAbsent(nodeID, k -> ConcurrentHashMap.newKeySet()).add(key);
 
             if (uniqueOwnerExpected && !DISABLE_OPTIMIZATION.getValue()) {
                 // As the entry is now owned by the nodeID processed above, it can no longer be owned by any of the others.

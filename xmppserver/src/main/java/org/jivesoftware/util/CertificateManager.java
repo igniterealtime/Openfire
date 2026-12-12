@@ -25,6 +25,7 @@ import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.ASN1TaggedObject;
 import org.bouncycastle.asn1.DERSequence;
 import org.bouncycastle.asn1.DERTaggedObject;
+import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -604,13 +605,17 @@ public class CertificateManager {
                                                                         String signAlgoritm, Set<String> sanDnsNames)
             throws GeneralSecurityException, IOException {
 
+        // The common names are added as encoded values. Bouncy Castle refuses a common name longer than 64 characters
+        // (the RFC 5280 upper bound) when it is added as a String, but an XMPP domain name can be longer (OF-3484).
+        // The encoding is the same either way.
+
         // subjectDN
         X500NameBuilder subjectBuilder = new X500NameBuilder();
-        subjectBuilder.addRDN(BCStyle.CN, subjectCommonName);
+        subjectBuilder.addRDN(BCStyle.CN, new DERUTF8String(subjectCommonName));
 
         // issuerDN
         X500NameBuilder issuerBuilder = new X500NameBuilder();
-        issuerBuilder.addRDN(BCStyle.CN, issuerCommonName);
+        issuerBuilder.addRDN(BCStyle.CN, new DERUTF8String(issuerCommonName));
 
         return createX509V3Certificate(kp, days, issuerBuilder, subjectBuilder, domain, signAlgoritm, sanDnsNames);
     }

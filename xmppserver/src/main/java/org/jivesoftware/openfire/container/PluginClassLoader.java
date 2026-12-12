@@ -17,7 +17,6 @@
 package org.jivesoftware.openfire.container;
 
 import java.io.File;
-import java.io.FilenameFilter;
 import java.net.JarURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;

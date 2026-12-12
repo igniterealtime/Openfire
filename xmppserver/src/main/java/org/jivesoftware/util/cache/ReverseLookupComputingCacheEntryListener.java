@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,10 +20,10 @@ import org.jivesoftware.openfire.cluster.NodeID;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 /**
@@ -68,7 +68,8 @@ public class ReverseLookupComputingCacheEntryListener<K, V> implements Clustered
         // Step 2 : add entries for node ids that were not in the reverse lookup before
         for (final NodeID nodeIdForWhichTheValueExists : newNodesWithThisKey) {
             if (!reverseCacheRepresentation.containsKey(nodeIdForWhichTheValueExists)) {
-                reverseCacheRepresentation.computeIfAbsent(nodeIdForWhichTheValueExists, k -> new HashSet<>()).add(key);
+                // Concurrent, as other threads iterate it (for example when a cluster node leaves) while cache events change it (OF-3518).
+                reverseCacheRepresentation.computeIfAbsent(nodeIdForWhichTheValueExists, k -> ConcurrentHashMap.newKeySet()).add(key);
             }
         }
     }

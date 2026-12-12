@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,8 +19,10 @@ import org.jivesoftware.openfire.cluster.NodeID;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ReverseLookupComputingCacheEntryListenerTest {
@@ -96,5 +98,34 @@ public class ReverseLookupComputingCacheEntryListenerTest {
         assertTrue(reverseLookupMap.get(clusterNodeA).contains("somekey"));
         assertTrue(reverseLookupMap.containsKey(clusterNodeB));
         assertTrue(reverseLookupMap.get(clusterNodeB).contains("somekey"));
+    }
+
+    /**
+     * Verifies that the entries recorded for a cluster node can be iterated over while a cache event adds an entry for
+     * that cluster node, as happens when a cluster node leaves while other cache events are processed (OF-3518).
+     */
+    @Test
+    public void testIterateWhileEntryIsAdded() throws Exception
+    {
+        // Setup test fixture.
+        final Map<NodeID, Set<String>> reverseLookupMap = new ConcurrentHashMap<>();
+        final Function<Set<NodeID>, Set<NodeID>> deducer = nodeIDS -> nodeIDS;
+        final ReverseLookupComputingCacheEntryListener<String, Set<NodeID>> listener = new ReverseLookupComputingCacheEntryListener<>(reverseLookupMap, deducer);
+        final NodeID clusterNode = NodeID.getInstance(UUID.randomUUID().toString().getBytes());
+        listener.entryAdded("first", Collections.singleton(clusterNode), clusterNode);
+        listener.entryAdded("second", Collections.singleton(clusterNode), clusterNode);
+
+        // Execute system under test.
+        assertDoesNotThrow(() -> {
+            int added = 0;
+            for (final String ignored : reverseLookupMap.get(clusterNode)) {
+                if (added++ < 3) { // A concurrent set can show entries that are added while iterating: keep this finite.
+                    listener.entryAdded("added-" + added, Collections.singleton(clusterNode), clusterNode);
+                }
+            }
+        }, "Iterating over the entries of a cluster node while a cache event adds an entry for that node should not fail.");
+
+        // Verify result.
+        assertTrue(reverseLookupMap.get(clusterNode).containsAll(Set.of("first", "second")), "Expected the entries that existed before the iteration to still be recorded for the cluster node.");
     }
 }

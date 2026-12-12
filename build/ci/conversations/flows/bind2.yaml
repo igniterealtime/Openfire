@@ -38,7 +38,7 @@ onFlowComplete:
       visible:
         id: keyboard_view
     commands:
-      - tapOn: Done
+      - hideKeyboard
     label: Close AOSP keyboard, if visible
 
 - assertVisible:

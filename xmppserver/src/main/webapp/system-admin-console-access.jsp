@@ -202,11 +202,7 @@
                 {
                     AdminConsolePlugin.ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_ENABLED.setValue(isCSPEnabled);
 
-                    if (cspValue == null || cspValue.trim().isEmpty()) {
-                        AdminConsolePlugin.ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE.setValue(null);
-                    } else {
-                        AdminConsolePlugin.ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE.setValue(cspValue.trim());
-                    }
+                    AdminConsolePlugin.saveContentSecurityPolicyResponseValue(cspValue);
 
                     // Log the event
                     webManager.logEvent("Updated Admin Console access configuration (Content-Security-Policy).", "Content-Security-Policy enabled: " + isCSPEnabled + "\nHeader Value: " + AdminConsolePlugin.ADMIN_CONSOLE_CONTENT_SECURITY_POLICY_RESPONSEVALUE.getValue());

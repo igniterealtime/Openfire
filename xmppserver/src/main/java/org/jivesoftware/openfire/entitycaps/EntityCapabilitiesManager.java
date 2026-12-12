@@ -219,13 +219,11 @@ public class EntityCapabilitiesManager extends BasicModule implements IQResultLi
             return;
         }
 
-        // Examine the packet and check if it's in legacy format (pre version 1.4
-        // of XEP-0115). If so, do nothing by returning.
-        // TODO: if this packet is in legacy format, we SHOULD check the 'node',
-        // 'ver', and 'ext' combinations as specified in the archived version
-        // 1.3 of the specification, and cache the results. See JM-1447
+        // Caps without a 'hash' attribute use the legacy format (before XEP-0115 version 1.4). That format is not
+        // supported, so these are ignored and not cached, as XEP-0115 section 13 allows. OF-310
         final String hashAttribute = capsElement.attributeValue("hash");
         if (hashAttribute == null || hashAttribute.trim().isEmpty()) {
+            Log.trace( "Ignoring legacy-format caps (no 'hash' attribute) in presence from '{}'", packet.getFrom() );
             return;
         }
         

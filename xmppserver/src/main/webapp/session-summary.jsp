@@ -1,7 +1,7 @@
 <%@ page contentType="text/html; charset=UTF-8" %>
 <%--
   -
-  - Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -196,7 +196,7 @@
     final boolean showStatus = webManager.getPageProperty("session-summary", "console.showStatusColumn", 1) == 1;
     final boolean showPresence = webManager.getPageProperty("session-summary", "console.showPresenceColumn", 1) == 1;
     final boolean showRxTx = webManager.getPageProperty("session-summary", "console.showRxTxColumn", 1) == 1;
-    final boolean showIp = webManager.getPageProperty("session-summary", "console.ShowIpColumn", 1) == 1;
+    final boolean showIp = webManager.getPageProperty("session-summary", "console.showIpColumn", 1) == 1;
 
     int totalColumns = 2;
     if (showName) totalColumns++;

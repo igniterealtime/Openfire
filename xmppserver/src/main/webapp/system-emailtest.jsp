@@ -266,7 +266,7 @@ function checkClick() {
             <label for="body"><fmt:message key="system.emailtest.body" />:</label>
         </td>
         <td>
-            <textarea id="body" name="body" cols="45" rows="5" wrap="virtual"><%= StringUtils.escapeHTMLTags(body) %></textarea>
+            <textarea id="body" name="body" cols="45" rows="5"><%= StringUtils.escapeHTMLTags(body) %></textarea>
         </td>
     </tr>
     <tr>

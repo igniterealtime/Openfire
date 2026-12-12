@@ -267,7 +267,7 @@ function updateSelect(el) {
                     <br>
 
                 <%  } %>
-                <textarea id="message" name="message" cols="55" rows="5" wrap="virtual"></textarea>
+                <textarea id="message" name="message" cols="55" rows="5"></textarea>
             </td>
         </tr>
         </table>

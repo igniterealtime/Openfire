@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2018-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2018-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -98,6 +98,46 @@ public class OfflineMessageStoreTest {
         PacketExtension chatState = new PacketExtension("composing", "http://jabber.org/protocol/chatstates");
         message.addExtension(chatState);
         assertFalse(OfflineMessageStore.shouldStoreMessage(message));
+    }
+
+    /**
+     * Verifies that a chat message that holds only a chat state notification and a 'delay' element is not stored.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-2081">OF-2081</a>
+     */
+    @Test
+    public void shouldNotStoreEmptyChatMessagesWithOnlyChatStatesAndDelay() {
+        // Setup test fixture.
+        final Message message = new Message();
+        message.setType(Message.Type.chat);
+        message.addExtension(new PacketExtension("composing", "http://jabber.org/protocol/chatstates"));
+        message.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-12-13T10:00:00Z");
+
+        // Execute system under test.
+        final boolean result = OfflineMessageStore.shouldStoreMessage(message);
+
+        // Verify result.
+        assertFalse(result, "A message that holds only a chat state notification and a 'delay' element has no content worth storing.");
+    }
+
+    /**
+     * Verifies that a chat message that has a body is stored, also when it has a 'delay' element.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-2081">OF-2081</a>
+     */
+    @Test
+    public void shouldStoreChatMessagesWithBodyAndDelay() {
+        // Setup test fixture.
+        final Message message = new Message();
+        message.setType(Message.Type.chat);
+        message.setBody("hello");
+        message.addChildElement("delay", "urn:xmpp:delay").addAttribute("stamp", "2026-12-13T10:00:00Z");
+
+        // Execute system under test.
+        final boolean result = OfflineMessageStore.shouldStoreMessage(message);
+
+        // Verify result.
+        assertTrue(result, "A message with a body should be stored, whether or not it has a 'delay' element.");
     }
 
     @Test

@@ -62,6 +62,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -205,6 +206,11 @@ public class NettySessionInitializer {
     private final String location;
 
     private final AttemptRecorder recorder;
+
+    /**
+     * The progress of the negotiation on the connections that this initialiser opens (OF-3515).
+     */
+    private final NegotiationProgress negotiationProgress = new NegotiationProgress();
     private boolean directTLS = false;
     private final AtomicBoolean isStopped = new AtomicBoolean(false);
     private Channel channel;
@@ -336,6 +342,7 @@ public class NettySessionInitializer {
                     // startTLS can obtain it for SNI without racing the removal of the outbound connection handler (OF-3332).
                     ch.attr(NettyConnection.DOMAIN_PAIR).set(domainPair);
                     ch.attr(NettyConnection.ATTEMPT_RECORDER).set(recorder);
+                    ch.attr(NettyConnection.NEGOTIATION_PROGRESS).set(negotiationProgress);
 
                     Duration maxIdleTimeBeforeClosing = businessLogicHandler.getMaxIdleTime().isNegative() ? Duration.ZERO : businessLogicHandler.getMaxIdleTime();
 
@@ -461,6 +468,22 @@ public class NettySessionInitializer {
             stop();
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Waits for the session that {@link #init(ConnectionListener)} returned the future of, for as long as the negotiation
+     * progresses (see {@link NegotiationProgress#await(Future, Duration, Duration)}).
+     *
+     * @param session the future that {@link #init(ConnectionListener)} returned.
+     * @param noProgressLimit the time allowed without a completed negotiation step.
+     * @param maximumDuration the longest time to wait in total.
+     * @return the session, or null when none was established.
+     * @throws NegotiationProgress.NegotiationTimeoutException when the negotiation stalled or took too long.
+     * @throws ExecutionException when establishing the session failed.
+     * @throws InterruptedException when the waiting thread is interrupted.
+     */
+    public LocalSession awaitSession(Future<LocalSession> session, Duration noProgressLimit, Duration maximumDuration) throws NegotiationProgress.NegotiationTimeoutException, ExecutionException, InterruptedException {
+        return negotiationProgress.await(session, noProgressLimit, maximumDuration);
     }
 
     public void stop() {

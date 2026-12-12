@@ -539,7 +539,9 @@
 
             <p>
                 <strong>Settings:</strong> <code>xmpp.server.session.initialise-timeout</code> (how long this server
-                waits for an outgoing session to be set up, 10 seconds by default).
+                waits for the next step of setting up an outgoing session, 10 seconds by default) and
+                <code>xmpp.server.session.initialise-max-duration</code> (the longest the whole set-up can take,
+                120 seconds by default).
             </p>
 
         </section>
@@ -661,8 +663,11 @@
                 <strong>Settings:</strong> the STARTTLS policy (Disabled, Optional or Required) under
                 <code>Advanced configuration</code> on the <code>Server to Server</code> settings page
                 (<code>xmpp.server.tls.policy</code>); the certificate settings listed under <a href="#check-6">check 6</a> (the remote certificate), which decide
-                whether the handshake accepts the remote certificate; <code>xmpp.server.session.initialise-timeout</code>
-                for the direct TLS timeout.
+                whether the handshake accepts the remote certificate; <code>xmpp.server.tls.handshake-timeout</code>
+                (the time allowed for the TLS handshake, over direct TLS and STARTTLS alike, 10 seconds by default);
+                <code>xmpp.server.session.initialise-timeout</code> (how long this server waits for each other step of
+                setting up the session); and <code>xmpp.server.session.initialise-max-duration</code>, which still
+                limits how long the whole set-up can take, whatever the handshake is allowed.
             </p>
 
         </section>

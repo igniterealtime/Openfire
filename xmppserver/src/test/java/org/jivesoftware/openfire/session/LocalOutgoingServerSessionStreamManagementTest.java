@@ -24,6 +24,7 @@ import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.RoutingTable;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.nio.NegotiationProgress;
 import org.jivesoftware.openfire.nio.NettySessionInitializer;
 import org.jivesoftware.openfire.nio.NetworkEntityUnreachableException;
 import org.jivesoftware.openfire.server.OutgoingSessionPromise;
@@ -2745,6 +2746,7 @@ public class LocalOutgoingServerSessionStreamManagementTest
                          return initialiseResult;
                      }).when(initialiser).init(any());
                      doAnswer(invocation -> abandonResumeAsHandlerDoes(provider)).when(initialiser).abandonResume();
+                     awaitSessionAsInitialiserDoes(initialiser);
                  }))
         {
             remoteServers.when(() -> RemoteServerManager.canAccess(anyString())).thenReturn(true);
@@ -2753,6 +2755,17 @@ public class LocalOutgoingServerSessionStreamManagementTest
             attempt.run();
             initialisers.addAll(constructed.constructed());
         }
+    }
+
+    /**
+     * Makes a mocked initialiser wait for its session as {@link NettySessionInitializer#awaitSession} does: for as long
+     * as the negotiation progresses, which on a mocked connection is never.
+     */
+    @SuppressWarnings("unchecked")
+    private static void awaitSessionAsInitialiserDoes(final NettySessionInitializer initialiser) throws Exception
+    {
+        doAnswer(invocation -> new NegotiationProgress().await(invocation.getArgument(0, java.util.concurrent.Future.class), invocation.getArgument(1, Duration.class), invocation.getArgument(2, Duration.class)))
+            .when(initialiser).awaitSession(any(), any(), any());
     }
 
     /**
@@ -3068,7 +3081,10 @@ public class LocalOutgoingServerSessionStreamManagementTest
     {
         try (final MockedStatic<RemoteServerManager> remoteServers = mockStatic(RemoteServerManager.class);
              final MockedConstruction<NettySessionInitializer> constructed = mockConstruction(NettySessionInitializer.class,
-                 (initialiser, context) -> doReturn(CompletableFuture.completedFuture(newConnectionSession)).when(initialiser).init(any())))
+                 (initialiser, context) -> {
+                     doReturn(CompletableFuture.completedFuture(newConnectionSession)).when(initialiser).init(any());
+                     awaitSessionAsInitialiserDoes(initialiser);
+                 }))
         {
             remoteServers.when(() -> RemoteServerManager.canAccess(anyString())).thenReturn(true);
             remoteServers.when(() -> RemoteServerManager.getPortForServer(anyString())).thenReturn(5269);

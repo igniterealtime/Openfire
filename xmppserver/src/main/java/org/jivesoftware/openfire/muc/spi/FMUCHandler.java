@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2020-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2020-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -954,6 +954,12 @@ public class FMUCHandler
                 Log.warn( "Unable to process stanza: {}", stanza.toXML() );
             }
         } else {
+            if ( senderOccupantData == null ) {
+                // OF-3502: the author named by the remote FMUC peer is not an occupant of this room.
+                Log.debug("(room: '{}'): Ignoring stanza {} from remote FMUC peer '{}', as the author it names ('{}') is not an occupant of the room.", room.getJID(), stanza.getID(), remoteMUC, author );
+                return;
+            }
+
             // Strip all FMUC data.
             final Packet stripped = createCopyWithoutFMUC( stanza );
 

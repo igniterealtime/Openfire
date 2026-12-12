@@ -595,8 +595,10 @@ public class OfflineMessageStore extends BasicModule implements UserEventListene
                         if (Namespace.NO_NAMESPACE.equals(el.getNamespace())) {
                             continue;
                         }
+                        // Chat states, real-time text and a 'delay' element (XEP-0203, OF-2081) carry no content.
                         if (!el.getNamespaceURI().equals("http://jabber.org/protocol/chatstates")
                                 && !(el.getQName().equals(QName.get("rtt", "urn:xmpp:rtt:0")))
+                                && !(el.getQName().equals(QName.get("delay", "urn:xmpp:delay")))
                                 ) {
                             return true;
                         }

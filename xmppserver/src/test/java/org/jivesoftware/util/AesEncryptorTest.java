@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -88,6 +88,30 @@ public class AesEncryptorTest {
         assertEquals(test, encryptor.decrypt(b64Encrypted, iv));
     }
 
+
+    /**
+     * Verifies that stored values that are too short to hold the AES-GCM authentication tag are unreadable. Some
+     * security providers (such as NSS, used by Java on Red Hat Enterprise Linux in FIPS mode) decrypt an empty value
+     * to an empty string, while the JDK's own provider rejects it.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3489">OF-3489</a>
+     */
+    @Test
+    public void testDecryptionOfValueShorterThanTag() {
+        // Setup test fixture.
+        final byte[] iv = generateRandomIV();
+        final Encryptor encryptor = new AesEncryptor();
+        final String empty = "";
+        final String fifteenBytes = java.util.Base64.getEncoder().encodeToString(new byte[15]);
+
+        // Execute system under test.
+        final String emptyResult = encryptor.decrypt(empty, iv);
+        final String fifteenBytesResult = encryptor.decrypt(fifteenBytes, iv);
+
+        // Verify result.
+        assertNull(emptyResult, "An empty stored value should not be readable.");
+        assertNull(fifteenBytesResult, "A stored value that is shorter than the authentication tag should not be readable.");
+    }
 
     @Test
     public void testEncryptionForNullString() {

@@ -439,7 +439,7 @@ public class ServerDialback {
                         // validating the session
                         session.setLocalDomain(localDomain);
                         // After the session has been created, inform all listeners as well.
-                        ServerSessionEventDispatcher.dispatchEvent(session, ServerSessionEventDispatcher.EventType.session_created);
+                        ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_created);
                         return session;
                     } catch (StreamErrorException e) {
                         Log.debug("ServerDialback: RS - Validation of remote domain for incoming session from {} to {} was not successful.", hostname, recipient, e);

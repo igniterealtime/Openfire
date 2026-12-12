@@ -22,6 +22,7 @@ import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.event.RecordingServerSessionEventListener;
 import org.jivesoftware.openfire.net.SASLAuthentication;
 import org.jivesoftware.openfire.server.RemoteServerManager;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
@@ -148,6 +149,46 @@ public class LocalIncomingServerSessionSubsequentDomainTest
         final String delivered = String.join("", captor.getAllValues());
         assertTrue(delivered.contains("from=\"" + Fixtures.XMPP_DOMAIN + "\""), "The reply must report success from the normalised domain.");
         assertFalse(delivered.contains("from=\"" + Fixtures.XMPP_DOMAIN.toUpperCase(Locale.ROOT) + "\""), "The reply must not report success from the domain in the case the peer wrote.");
+    }
+
+    /**
+     * Asserts that a session on which the remote server authenticated its domain with dialback, within a stream that
+     * uses XMPP 1.0 stream features, is reported to server session event listeners as created.
+     */
+    @Test
+    public void testDomainValidatedWithDialbackReportsSessionCreated()
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register();
+             final MockedStatic<RemoteServerManager> remoteServers = mockStatic(RemoteServerManager.class);
+             final MockedStatic<SASLAuthentication> sasl = mockStatic(SASLAuthentication.class))
+        {
+            // Setup test fixture.
+            remoteServers.when(() -> RemoteServerManager.canAccess(anyString())).thenReturn(true);
+            sasl.when(() -> SASLAuthentication.verifyCertificates(any(), anyString(), anyBoolean())).thenReturn(true);
+
+            // Execute system under test.
+            final boolean result = session.validateSubsequentDomain(dialbackRequest(REMOTE_DOMAIN, Fixtures.XMPP_DOMAIN));
+
+            // Verify result.
+            assertTrue(result, "Test fixture expects the domain to be validated.");
+            assertEquals(List.of(RecordingServerSessionEventListener.created(session)), events.events(), "A session on which a domain is validated with dialback must be reported as created, once.");
+        }
+    }
+
+    /**
+     * Asserts that a dialback request for a further domain that is refused does not report the session as created
+     * again, as no domain was validated.
+     */
+    @Test
+    public void testRefusedAdditionalDomainDoesNotReportSessionCreatedAgain()
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Execute system under test.
+            validateAfterFirstDomain(dialbackRequest(OTHER_REMOTE_DOMAIN, Fixtures.XMPP_DOMAIN));
+
+            // Verify result.
+            assertEquals(List.of(RecordingServerSessionEventListener.created(session)), events.events(), "Only the validation of the first domain must report the session as created; a refused further domain must not.");
+        }
     }
 
     /**

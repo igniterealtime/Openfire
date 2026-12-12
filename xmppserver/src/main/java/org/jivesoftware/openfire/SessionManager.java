@@ -26,6 +26,7 @@ import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.cluster.ClusteredCacheEntryListener;
 import org.jivesoftware.openfire.cluster.NodeID;
 import org.jivesoftware.openfire.container.BasicModule;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.event.SessionEventDispatcher;
 import org.jivesoftware.openfire.http.HttpConnection;
 import org.jivesoftware.openfire.http.HttpSession;
@@ -458,7 +459,27 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     private void endDetachedOutgoingServerSession(@Nonnull final LocalOutgoingServerSession session) {
         final Collection<DomainPair> domainPairs = List.copyOf(session.getOutgoingDomainPairs());
         Log.debug("Ending detached outgoing server session '{}' ({}), which was not resumed. Removing its routes: {}", session.getAddress(), session.getStreamID(), domainPairs);
-        session.getStreamManager().onClose(router, serverAddress, domainPairs, routingTable::removeServerRoute);
+        endOutgoingServerSession(session, domainPairs, routingTable::removeServerRoute);
+    }
+
+    /**
+     * Ends an outgoing server session of this cluster node, which every way in which such a session ends goes through:
+     * when its connection closes while it cannot be resumed, and when it was detached and is not resumed. Per domain
+     * pair, its route is removed, after which the stanzas of that domain pair are handled (see
+     * {@link RequestingStreamManager#onClose(PacketRouter, JID, Collection, java.util.function.Consumer)}). The session is
+     * then reported to server session event listeners as destroyed, which {@link ServerSessionEventDispatcher} does once
+     * per session. No lock of this instance is held.
+     *
+     * @param session The session to end.
+     * @param domainPairs The domain pairs of the session, of which the routes are removed.
+     * @param routeRemover Removes the route of a domain pair.
+     */
+    private void endOutgoingServerSession(@Nonnull final LocalOutgoingServerSession session, @Nonnull final Collection<DomainPair> domainPairs, @Nonnull final Consumer<DomainPair> routeRemover) {
+        try {
+            session.getStreamManager().onClose(router, serverAddress, domainPairs, routeRemover);
+        } finally {
+            ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_destroyed);
+        }
     }
 
     /**
@@ -844,6 +865,9 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      * This will retain a cache entry for the session as long as there is one or more validated domains remain
      * associated with the session.
      *
+     * When the session of this cluster node is removed completely, it has ended, and is reported to server session event
+     * listeners as destroyed (see {@link #incomingServerSessionRemoved(LocalIncomingServerSession)}).
+     *
      * @param domain the domain that is no longer being served by the remote server.
      * @param session the session from which to unregister the domain.
      */
@@ -852,6 +876,7 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         final StreamID streamID = session.getStreamID();
         Log.trace("Unregistering incoming server session for domain {} and stream ID {}", domain, streamID);
         final Set<String> remaining = session.getValidatedDomains().stream().filter(d -> !d.equals(domain)).collect(Collectors.toSet());
+        LocalIncomingServerSession removed = null;
         final Lock lock = incomingServerSessionInfoCache.getLock(streamID);
         lock.lock();
         try {
@@ -861,7 +886,7 @@ public class SessionManager extends BasicModule implements ClusterEventListener
                 incomingServerSessionInfoCache.put(streamID, new IncomingServerSessionInfo(session));
             } else {
                 Log.trace("This session does not have any validated domains anymore. Remove it completely.");
-                localSessionManager.removeIncomingServerSessions(streamID);
+                removed = localSessionManager.removeIncomingServerSessions(streamID);
                 incomingServerSessionInfoCache.remove(streamID);
             }
         } finally {
@@ -870,10 +895,17 @@ public class SessionManager extends BasicModule implements ClusterEventListener
 
         // Update list of sockets/sessions coming from the same remote domain
         CacheUtil.removeValueFromMultiValuedCache(domainSessionsCache, domain, streamID);
+
+        if (removed != null) {
+            incomingServerSessionRemoved(removed);
+        }
     }
 
     /**
      * Unregisters a remote server session identified by a stream ID, and disassociates all associated domains.
+     *
+     * When a session of this cluster node is removed, it has ended, and is reported to server session event listeners as
+     * destroyed (see {@link #incomingServerSessionRemoved(LocalIncomingServerSession)}).
      *
      * @param streamID identifier for the session to unregister.
      */
@@ -882,10 +914,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         Log.trace("Unregistering incoming server session for stream ID {}", streamID);
 
         final Set<String> domainsToRemove = new HashSet<>();
+        final LocalIncomingServerSession local;
         final Lock lock = incomingServerSessionInfoCache.getLock(streamID);
         lock.lock();
         try {
-            final LocalIncomingServerSession local = localSessionManager.removeIncomingServerSessions(streamID);;
+            local = localSessionManager.removeIncomingServerSessions(streamID);
             Log.trace("Found {} local incoming server session to remove for stream ID {}.", local == null ? "NO" : "a", streamID);
             if (local != null) {
                 domainsToRemove.addAll(local.getValidatedDomains());
@@ -902,6 +935,25 @@ public class SessionManager extends BasicModule implements ClusterEventListener
 
         // Update list of sockets/sessions coming from the same remote domain
         domainsToRemove.forEach(domain -> CacheUtil.removeValueFromMultiValuedCache(domainSessionsCache, domain, streamID));
+
+        if (local != null) {
+            incomingServerSessionRemoved(local);
+        }
+    }
+
+    /**
+     * Invoked when an incoming server session of this cluster node is no longer registered, which every way in which such
+     * a session ends goes through: its connection closes while it cannot be resumed, it was detached and is not resumed,
+     * it provided the connection on which another session is resumed, or the stream that it carried continues in another
+     * session (as after TLS or SASL negotiation). The session is reported to server session event listeners as destroyed,
+     * which {@link ServerSessionEventDispatcher} does only for a session that was reported as created, and once. No lock
+     * of this instance is held.
+     *
+     * @param session The session that is no longer registered.
+     */
+    private void incomingServerSessionRemoved(@Nonnull final LocalIncomingServerSession session)
+    {
+        ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_destroyed);
     }
 
     /**
@@ -1949,15 +2001,13 @@ public class SessionManager extends BasicModule implements ClusterEventListener
                 Log.debug("Closing incoming server session with address {} and streamID {} is not detached, although its stream can be resumed, as the current settings do not allow resumption on server connections (Stream Management enabled: {}, resumption enabled: {}).", session.getAddress(), session.getStreamID(), StreamManager.SERVER_ACTIVE.getValue(), StreamManager.SERVER_RESUME_ENABLED.getValue());
             }
 
-            CompletableFuture<Void> result = CompletableFuture.runAsync(() -> Log.debug("Closing incoming server session with address {} and streamID {}.", session.getAddress(), session.getStreamID()));
-
-            // Remove all the domains that were registered for this server session.
-            final Collection<CompletableFuture<Void>> tasks = new ArrayList<>();
-            for (String domain : session.getValidatedDomains()) {
-                tasks.add(CompletableFuture.runAsync(() -> unregisterIncomingServerSession(domain, session)));
-            }
-
-            return result.thenCompose(e -> CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])));
+            // Remove the whole session, with all the domains that were registered for it. Unregistering domain by domain
+            // keeps the session registered while it holds another domain, which it does when a domain was authenticated
+            // again in another spelling, so that it would never be removed.
+            return CompletableFuture.runAsync(() -> {
+                Log.debug("Closing incoming server session with address {} and streamID {}.", session.getAddress(), session.getStreamID());
+                unregisterIncomingServerSession(session.getStreamID());
+            });
         }
 
         @Override
@@ -2017,7 +2067,7 @@ public class SessionManager extends BasicModule implements ClusterEventListener
                 final Collection<DomainPair> domainPairs = List.copyOf(session.getOutgoingDomainPairs());
                 return CompletableFuture.runAsync(() -> {
                     Log.debug("Closing outgoing server session with address {} and streamID {}. Removing its routes: {}", session.getAddress(), session.getStreamID(), domainPairs);
-                    localSession.getStreamManager().onClose(router, serverAddress, domainPairs, server.getRoutingTable()::removeServerRoute);
+                    endOutgoingServerSession(localSession, domainPairs, server.getRoutingTable()::removeServerRoute);
                 });
             }
 

@@ -25,6 +25,7 @@ import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.StreamID;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
+import org.jivesoftware.openfire.event.RecordingServerSessionEventListener;
 import org.jivesoftware.openfire.session.ServerSession;
 import org.jivesoftware.openfire.session.LocalIncomingServerSession;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
@@ -169,6 +170,23 @@ public class ServerStanzaHandlerSaslRestartTest
         assertEquals(new JID(REMOTE_DOMAIN), restarted.getClaimedIdentity().orElse(null), "The session of the restarted stream must keep the identity that the remote server claimed.");
         assertEquals(original.getFirstAuthentication(), restarted.getFirstAuthentication(), "The session of the restarted stream must keep the record of the first authentication.");
         verify(connection, times(1).description("The connection must be handed to the session of the restarted stream.")).reinit(restarted);
+    }
+
+    /**
+     * Verifies that a session that the remote server authenticated with SASL is reported to server session event
+     * listeners as created once the stream is restarted, as the session of the restarted stream, and that the session of
+     * the previous stream, which only carried the SASL negotiation, is not reported.
+     */
+    @Test
+    public void sessionOfRestartedStreamIsReportedAsCreated()
+    {
+        try (final RecordingServerSessionEventListener events = RecordingServerSessionEventListener.register()) {
+            // Execute system under test.
+            handler.saslSuccessful();
+
+            // Verify result.
+            assertEquals(List.of(RecordingServerSessionEventListener.created(handler.session)), events.events(), "The session of the stream that is restarted after SASL authentication must be reported as created, once, and the session of the previous stream must not be reported.");
+        }
     }
 
     /**

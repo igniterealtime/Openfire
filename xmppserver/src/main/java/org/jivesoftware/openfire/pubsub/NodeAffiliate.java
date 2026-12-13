@@ -269,32 +269,56 @@ public class NodeAffiliate implements Cacheable
     private void sendEventNotification(Message notification, List<NodeSubscription> notifySubscriptions) {
         if (node.isMultipleSubscriptionsEnabled() || node.isCollectionNode()) {
             // Group subscriptions with the same subscriber JID
-            Map<JID, Collection<String>> groupedSubs = new HashMap<>();
+            Map<JID, List<NodeSubscription>> groupedSubs = new HashMap<>();
             for (NodeSubscription subscription : notifySubscriptions) {
-                groupedSubs.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription.getID());
+                groupedSubs.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription);
             }
             // Send an event notification to each subscriber with a different JID
-            for (final Map.Entry<JID, Collection<String>> entry : groupedSubs.entrySet()) {
+            for (final Map.Entry<JID, List<NodeSubscription>> entry : groupedSubs.entrySet()) {
                 final JID subscriberJID = entry.getKey();
-                final Collection<String> subIDs = entry.getValue();
+                final List<NodeSubscription> subs = entry.getValue();
+                final Collection<String> subIDs = subs.stream().map(NodeSubscription::getID).collect(Collectors.toList());
+
+                // Determine, based on the (group of) subscription(s) that are backing this notification, whether
+                // subscriber-interest based filtering is to be applied, before the subscriptions get collapsed
+                // into a single notification for this JID.
+                final boolean applyNotifyFiltering = requiresNotifyFiltering(subs);
 
                 // Send the notification to the subscriber
-                node.sendEventNotification(subscriberJID, notification, subIDs);
+                node.sendEventNotification(subscriberJID, notification, subIDs, applyNotifyFiltering);
             }
         }
         else {
             // Affiliate should have at most one subscription per unique JID
             if (!notifySubscriptions.isEmpty()) {
-                List<JID> subs = new ArrayList<>();
-                for(NodeSubscription subscription: notifySubscriptions) {
-                    JID sub = subscription.getJID();
-                    if (!subs.contains(sub)) {
-                        node.sendEventNotification(sub, notification, null);
-                        subs.add(sub);
-                    }
+                Map<JID, List<NodeSubscription>> groupedSubs = new LinkedHashMap<>();
+                for (NodeSubscription subscription : notifySubscriptions) {
+                    groupedSubs.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription);
+                }
+                for (final Map.Entry<JID, List<NodeSubscription>> entry : groupedSubs.entrySet()) {
+                    final boolean applyNotifyFiltering = requiresNotifyFiltering(entry.getValue());
+                    node.sendEventNotification(entry.getKey(), notification, null, applyNotifyFiltering);
                 }
             }
         }
+    }
+
+    /**
+     * Determines whether subscriber-interest based filtering (such as XEP-0163 '+notify' CAPS filtering, which PEP
+     * services apply to presence-based subscriptions) is to be applied to a notification that's backed by the
+     * provided group of subscriptions (that is: all subscriptions that share the same subscriber JID, for which a
+     * single, collapsed notification is going to be sent). As filtering only applies to implicit, presence-based
+     * subscriptions, this is the case only when all of the subscriptions in the group are presence-based.
+     *
+     * @param subscriptions the subscription(s) for the same JID that are backing a to-be-sent notification.
+     * @return true when filtering is to be applied.
+     */
+    private boolean requiresNotifyFiltering(Collection<NodeSubscription> subscriptions) {
+        if (!(node.getService() instanceof PEPService)) {
+            return false;
+        }
+        final PEPService service = (PEPService) node.getService();
+        return subscriptions.stream().allMatch(subscription -> service.appliesNotifyFiltering(subscription.getJID()));
     }
 
     private Map<List<NodeSubscription>, List<PublishedItem>> getItemsBySubscriptions(LeafNode leafNode, List<PublishedItem> publishedItems) {

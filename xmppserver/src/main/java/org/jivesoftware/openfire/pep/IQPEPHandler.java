@@ -512,7 +512,7 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
      * @param subscriber the JID of the entity that is subscribing to the PEP service.
      * @param owner      the JID of the owner of the PEP service.
      */
-    private void createSubscriptionToPEPService(PEPService pepService, JID subscriber, JID owner) {
+    private NodeSubscription createSubscriptionToPEPService(PEPService pepService, JID subscriber, JID owner) {
         // If `owner` has a PEP service, generate and process a pubsub subscription packet
         // that is equivalent to: (where 'from' field is JID of subscriber and 'to' field is JID of owner)
         //
@@ -573,6 +573,11 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         // explicit PubSub 'subscribe' request. Record this, so that notifications sent to this subscriber remain
         // subject to XEP-0163 '+notify' CAPS filtering.
         pepService.markPresenceBasedSubscriber(subscriber);
+
+        // Return the subscription that was just created, so that callers that need to act on it (eg: to send a
+        // notification based on this specific, new subscription) don't need to re-derive its filtering properties.
+        final Collection<NodeSubscription> newSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
+        return newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
     }
 
     /**
@@ -638,7 +643,7 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
     public void subscribedToPresence(JID subscriberJID, JID authorizerJID) {
         final PEPService pepService = pepServiceManager.getPEPService(authorizerJID.asBareJID(), false);
         if (pepService != null) {
-            createSubscriptionToPEPService(pepService, subscriberJID, authorizerJID);
+            final NodeSubscription newSubscription = createSubscriptionToPEPService(pepService, subscriberJID, authorizerJID);
 
             // Delete any leaf node subscriptions the subscriber may have already
             // had (since a subscription to the PEP service, and thus its leaf PEP
@@ -653,7 +658,13 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
                 }
             }
 
-            pepService.sendLastPublishedItems(subscriberJID);
+            // This send only needs to depend on the subscription that was just created, not the recipient's
+            // entire (possibly pre-existing) set of subscriptions.
+            if (newSubscription != null) {
+                pepService.sendLastPublishedItems(newSubscription);
+            } else {
+                pepService.sendLastPublishedItems(subscriberJID);
+            }
         }
     }
 

@@ -43,8 +43,12 @@ import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.PacketExtension;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -351,6 +355,25 @@ public class PEPService implements PubSubService, Cacheable {
         return presenceBasedSubscribers.contains(subscriber.asBareJID());
     }
 
+    /**
+     * Determines whether XEP-0163 section 4.3 '+notify' CAPS filtering is to be applied to notifications sent to
+     * the provided JID. Filtering only applies to subscriptions that were created implicitly, as a result of a
+     * presence subscription. It must never be applied to explicit subscriptions (those created through an actual
+     * PubSub 'subscribe' request), even when the same (bare) JID also happens to have an implicit subscription.
+     *
+     * As individual subscriptions are not separately tagged as being implicit or explicit, this is approximated by
+     * not applying filtering whenever the JID has more than one subscription to the root collection node: a JID
+     * that was marked as a presence-based subscriber through {@link #markPresenceBasedSubscriber(JID)} is expected
+     * to have exactly one (implicit) subscription; any additional subscription indicates that an explicit
+     * subscription has since been added, which, per spec, must not be filtered.
+     *
+     * @param subscriber the JID for which to determine whether '+notify' filtering applies.
+     * @return true when filtering is to be applied.
+     */
+    public boolean appliesNotifyFiltering(JID subscriber) {
+        return isPresenceBasedSubscriber(subscriber) && rootCollectionNode.getSubscriptionsByJID(subscriber).size() <= 1;
+    }
+
     @Override
     public void send(Packet packet) {
         router.route(packet);
@@ -371,6 +394,14 @@ public class PEPService implements PubSubService, Cacheable {
 
     @Override
     public void sendNotification(Node node, Message orig, JID recipientJID) {
+        // No caller-provided information about the nature of the subscription(s) behind this recipient is
+        // available, so fall back to looking up whether this (bare) JID is currently known to only have a
+        // presence-based (implicit) subscription.
+        sendNotification(node, orig, recipientJID, appliesNotifyFiltering(recipientJID));
+    }
+
+    @Override
+    public void sendNotification(Node node, Message orig, JID recipientJID, boolean applyNotifyFiltering) {
         Log.trace( "Recipient '{}' is an intended recipient of service '{}' sending a notification for node '{}': {}", recipientJID, this.getServiceID(), node.getUniqueIdentifier().getNodeId(), orig.toXML() );
 
         final boolean recipientIsOwner = serviceOwner.asBareJID().equals(recipientJID.asBareJID());
@@ -449,7 +480,7 @@ public class PEPService implements PubSubService, Cacheable {
                 // (created through an actual PubSub 'subscribe' request) are not filtered this way.
                 // If the recipient has not yet requested any notification filtering, continue and send
                 // the notification.
-                if (isPresenceBasedSubscriber(recipientJID)) {
+                if (applyNotifyFiltering) {
                     EntityCapabilities entityCaps = entityCapsManager.getEntityCapabilities(deliveryAddress);
                     if (entityCaps != null) {
                         if (!entityCaps.containsFeature(nodeID + "+notify")) {
@@ -541,6 +572,20 @@ public class PEPService implements PubSubService, Cacheable {
     }
 
     /**
+     * Sends an event notification for the last published item of each leaf node under the root collection node to
+     * a subscriber that just created a new subscription. Unlike {@link #sendLastPublishedItems(JID, Set)}, this
+     * does not look up (and depend on) any other subscriptions that the recipient might have to this service: as
+     * this is invoked right after a single, new subscription has been created, the filtering decision (eg: XEP-0163
+     * '+notify' CAPS filtering, which applies only to presence-based subscriptions) can be based entirely on that
+     * one new subscription.
+     *
+     * @param newSubscription the subscription that was just created.
+     */
+    public void sendLastPublishedItems(NodeSubscription newSubscription) {
+        sendLastPublishedItems(newSubscription.getJID(), Collections.singletonList(newSubscription), null);
+    }
+
+    /**
      * Sends an event notification for the last published item of each leaf node under the
      * root collection node to the recipient JID. If the recipient is not the owner of this service,
      * has no subscription to the root collection node, has not yet been authorized, or is pending to be
@@ -566,6 +611,21 @@ public class PEPService implements PubSubService, Cacheable {
             return;
         }
 
+        sendLastPublishedItems(recipientJID, subscriptions, nodeIdFilter);
+    }
+
+    /**
+     * Sends an event notification for the last published item of each leaf node under the root collection node to
+     * the recipient JID, using the provided collection of subscriptions (of that recipient) to determine both which
+     * published items can be sent, as well as whether '+notify' CAPS filtering is to be applied. The collection of
+     * subscriptions is expected to be built (and, where relevant, be subject to filtering) by the caller, before any
+     * duplicate JIDs amongst the subscriptions get collapsed.
+     *
+     * @param recipientJID the recipient that is to receive the last published item notifications.
+     * @param subscriptions the subscriptions of the recipient to this service's root collection node (can be empty, when the recipient is the service owner).
+     * @param nodeIdFilter An optional filter of nodes to process (only IDs that are included in the filter are processed).
+     */
+    private void sendLastPublishedItems(JID recipientJID, Collection<NodeSubscription> subscriptions, Set<String> nodeIdFilter) {
         // Send the last published item of each leaf node to the recipient.
         for (Node leafNode : rootCollectionNode.getNodes()) {
             if ( nodeIdFilter != null && !nodeIdFilter.contains( leafNode.getUniqueIdentifier().getNodeId() ) ) {
@@ -604,13 +664,17 @@ public class PEPService implements PubSubService, Cacheable {
                 // Because of the 'subscriptions is empty' check above, recipient _must_ be an owner.
                 this.sendNotification(leafNode, notification, recipientJID);
             } else {
-                // Send the event notification to the subscriber
-                final HashSet<JID> notifiedJids = new HashSet<>(); // XEP-0060 section 6.1.6: When the pubsub service generates event notifications, it SHOULD send only one event notification to an entity that has multiple subscriptions.
+                // Group the subscriptions by JID (XEP-0060 section 6.1.6: only one event notification should be
+                // sent to an entity that has multiple subscriptions), determining per group of subscriptions for
+                // the same JID whether '+notify' CAPS filtering is to be applied, before the JIDs get collapsed.
+                final Map<JID, List<NodeSubscription>> subscriptionsByJid = new LinkedHashMap<>();
                 for (final NodeSubscription subscription : subscriptions) {
-                    final JID notifiedJid = subscription.getJID();
-                    if (notifiedJids.add(notifiedJid)) {
-                        this.sendNotification(subscription.getNode(), notification, notifiedJid);
-                    }
+                    subscriptionsByJid.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription);
+                }
+                for (final Map.Entry<JID, List<NodeSubscription>> entry : subscriptionsByJid.entrySet()) {
+                    final JID notifiedJid = entry.getKey();
+                    final boolean applyNotifyFiltering = entry.getValue().stream().allMatch(subscription -> appliesNotifyFiltering(subscription.getJID()));
+                    this.sendNotification(entry.getValue().get(0).getNode(), notification, notifiedJid, applyNotifyFiltering);
                 }
             }
         }

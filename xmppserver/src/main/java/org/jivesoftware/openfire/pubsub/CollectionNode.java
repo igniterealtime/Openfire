@@ -351,7 +351,11 @@ public class CollectionNode extends Node {
         }
         // TODO Possibly use a thread pool for sending packets (based on the jids size)
         for (NodeSubscription subscription : subscriptions) {
-            getService().sendNotification(subscription.getNode(), notification, subscription.getJID());
+            // Determine, from the subscription itself, whether subscriber-interest based filtering (such as
+            // XEP-0163 '+notify' CAPS filtering, that PEP services apply to presence-based subscriptions) is to
+            // be applied, rather than that decision being re-derived later, from an already-resolved JID.
+            final boolean applyNotifyFiltering = (getService() instanceof PEPService) && ((PEPService) getService()).appliesNotifyFiltering(subscription.getJID());
+            getService().sendNotification(subscription.getNode(), notification, subscription.getJID(), applyNotifyFiltering);
         }
         Log.trace("Broadcast event notification to {} subscriber(s) of node '{}'.", subscriptions.size(), child.getNodeID());
 

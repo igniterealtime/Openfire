@@ -2128,6 +2128,24 @@ public abstract class Node implements Cacheable, Externalizable {
      *        allow multiple subscriptions.
      */
     protected void sendEventNotification(JID subscriberJID, Message notification, Collection<String> subIDs) {
+        sendEventNotification(subscriberJID, notification, subIDs, null);
+    }
+
+    /**
+     * Sends an event notification to the specified subscriber. The event notification may
+     * include information about the affected subscriptions.
+     *
+     * @param subscriberJID the subscriber JID that will get the notification.
+     * @param notification the message to send to the subscriber.
+     * @param subIDs the list of affected subscription IDs or null when node does not
+     *        allow multiple subscriptions.
+     * @param applyNotifyFiltering when non-null, indicates whether subscriber-interest based filtering (such as
+     *        XEP-0163 '+notify' CAPS filtering, that PEP services apply to presence-based subscriptions) should be
+     *        applied, where supported. This is expected to have been determined by the caller, based on the
+     *        subscription(s) that are backing this notification, before any duplicate JIDs amongst the
+     *        subscriptions got collapsed. When null, the decision is left to the {@link PubSubService} implementation.
+     */
+    protected void sendEventNotification(JID subscriberJID, Message notification, Collection<String> subIDs, Boolean applyNotifyFiltering) {
         Element headers = null;
         if (subIDs != null) {
             // Notate the event notification with the ID of the affected subscriptions
@@ -2156,7 +2174,11 @@ public abstract class Node implements Cacheable, Externalizable {
         if (!XMPPServer.getInstance().isLocal(subscriberJID) || subscriberJID.getResource() == null ||
             SessionManager.getInstance().getSession(subscriberJID) != null) {
             getLogger().trace("Send pub/sub notification to subscriber {}", subscriberJID);
-            getService().sendNotification(this, notification, subscriberJID);
+            if (applyNotifyFiltering == null) {
+                getService().sendNotification(this, notification, subscriberJID);
+            } else {
+                getService().sendNotification(this, notification, subscriberJID, applyNotifyFiltering);
+            }
         } else {
             getLogger().trace("Suppressing pub/sub notification to subscriber {} as intended recipient is known to be offline.", subscriberJID);
         }

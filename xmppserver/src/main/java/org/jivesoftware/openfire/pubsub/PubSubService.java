@@ -209,6 +209,26 @@ public interface PubSubService
     void sendNotification(Node node, Message message, JID jid);
 
     /**
+     * Sends the specified Message containing an event notification to a specific subscriber of the specified
+     * node, indicating whether filtering that's based on the nature of the subscriber's subscription (such as
+     * XEP-0163 '+notify' CAPS filtering, that PEP services apply to implicit/presence-based subscriptions) is to
+     * be applied. Implementations that do not have such a notion of filtering can ignore the flag.
+     *
+     * This method allows a caller that is iterating over subscriptions (rather than already-collapsed JIDs) to
+     * determine, per subscription (or group of subscriptions for the same JID), whether filtering should apply,
+     * instead of that decision being re-derived later, when a JID has already been resolved to possibly several
+     * delivery addresses.
+     *
+     * @param node the node that triggered the event notification.
+     * @param message the message containing the event notification.
+     * @param jid the entity to get the event notification.
+     * @param applyNotifyFiltering true when subscriber-interest based filtering should be applied, where supported.
+     */
+    default void sendNotification(Node node, Message message, JID jid, boolean applyNotifyFiltering) {
+        sendNotification(node, message, jid);
+    }
+
+    /**
      * Returns the default node configuration for the specified node type or {@code null}
      * if the specified node type is not supported by the service.
      *

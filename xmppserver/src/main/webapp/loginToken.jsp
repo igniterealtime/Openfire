@@ -1,6 +1,6 @@
 <%--
   -
-  - Copyright (C) 2019-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2019-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -30,6 +30,7 @@
 <%@ page import="java.util.HashMap" %>
 <%@ page import="java.util.Map" %>
 <%@ page import="org.slf4j.LoggerFactory" %>
+<%@ page import="org.eclipse.jetty.util.URIUtil" %>
 
 <%@ taglib uri="http://java.sun.com/jsp/jstl/core" prefix="c" %>
 <%@ taglib uri="http://java.sun.com/jsp/jstl/fmt" prefix="fmt" %>
@@ -40,12 +41,25 @@
 
 <%!
     /**
-     * Makes sure that a path starts with exactly one slash. Browsers interpret a path that starts with "//host" (as
-     * well as "/\host" or "/<tab>/host") as a reference to another host, which would turn the redirect after login
-     * into an open redirect (OF-834).
+     * Returns the path, with its dot segments resolved, if it is safe to redirect to after login; otherwise
+     * "index.jsp". Browsers interpret a path that starts with "//host" or "/\host" as a reference to another host,
+     * which would turn the redirect into an open redirect (OF-834). Jetty's {@code sendRedirect} resolves dot
+     * segments after this method runs, so "/.//host" and "/a/..//host" become "//host": the check must run on the
+     * normalised value, which is also what gets returned.
      */
     static String localPath(String path) {
-        return "/" + path.replaceFirst("^[/\\\\\\s\\p{Cntrl}]+", "");
+        // Browsers drop tabs and newlines from URLs, so "/<tab>/host" would also reach another host.
+        for (int i = 0; i < path.length(); i++) {
+            if (Character.isISOControl(path.charAt(i))) {
+                return "index.jsp";
+            }
+        }
+        final String normalized = URIUtil.normalizePathQuery(path);
+        if (normalized == null || !normalized.startsWith("/")
+            || (normalized.length() > 1 && (normalized.charAt(1) == '/' || normalized.charAt(1) == '\\'))) {
+            return "index.jsp";
+        }
+        return normalized;
     }
 
     static String go(String url) {

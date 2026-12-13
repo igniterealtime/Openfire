@@ -42,7 +42,19 @@ jobs:
       with:
         java-version: 17
         distribution: zulu
-        cache: maven
+
+    # Use a cache key of our own, not setup-java's 'cache: maven'. That key is shared with the CI build jobs, and this
+    # job only runs 'package' without tests. If it saved the shared cache first, the CI builds would download the
+    # plugins this job never uses (install, surefire, ...) from Maven Central on every run.
+    - name: Cache Maven repository
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.m2/wrapper
+        key: ${{ runner.os }}-codeql-maven-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+        restore-keys: |
+          ${{ runner.os }}-codeql-maven-
 
     - name: Build with Maven
       run: ./mvnw -B -Dmaven.test.skip=true package

@@ -106,19 +106,29 @@
     // Filter out the dodgy looking sessions
     List<ClientSession> sessions = new ArrayList<>(sessionManager.getSessions( sessionResultFilter));
 
+    final boolean showName = webManager.getPageProperty("session-summary", "console.showNameColumn", 1) == 1;
+    final boolean showResource = webManager.getPageProperty("session-summary", "console.showResourceColumn", 0) == 1;
+    final boolean showVersion = webManager.getPageProperty("session-summary", "console.showVersionColumn", 1) == 1;
+    final boolean showClusterNode = webManager.getPageProperty("session-summary", "console.showClusterNodeColumn", 1) == 1;
+    final boolean showStatus = webManager.getPageProperty("session-summary", "console.showStatusColumn", 1) == 1;
+    final boolean showPresence = webManager.getPageProperty("session-summary", "console.showPresenceColumn", 1) == 1;
+    final boolean showRxTx = webManager.getPageProperty("session-summary", "console.showRxTxColumn", 1) == 1;
+    final boolean showIp = webManager.getPageProperty("session-summary", "console.showIpColumn", 1) == 1;
+
     // By default, display all nodes
+    // OF-3282: a filter applies only while its column is shown, as its field is hidden with the column.
     Predicate<ClientSession> filter = clientSession -> true;
-    final String searchName = ParamUtils.getStringParameter(request, "searchName", "");
+    final String searchName = showName ? ParamUtils.getStringParameter(request, "searchName", "") : "";
     if(!searchName.trim().isEmpty()) {
         final String searchCriteria = searchName.trim();
         filter = filter.and(clientSession -> StringUtils.containsIgnoringCase(clientSession.getAddress().getNode(), searchCriteria));
     }
-    final String searchResource = ParamUtils.getStringParameter(request, "searchResource", "");
+    final String searchResource = showResource ? ParamUtils.getStringParameter(request, "searchResource", "") : "";
     if(!searchResource.trim().isEmpty()) {
         final String searchCriteria = searchResource.trim();
         filter = filter.and(clientSession -> StringUtils.containsIgnoringCase(clientSession.getAddress().getResource(), searchCriteria));
     }
-    final String searchVersion = ParamUtils.getStringParameter(request, "searchVersion", "");
+    final String searchVersion = showVersion ? ParamUtils.getStringParameter(request, "searchVersion", "") : "";
         if(!searchVersion.trim().isEmpty()) {
             final String searchCriteria = searchVersion.trim();
             filter = filter.and(clientSession -> {
@@ -137,13 +147,13 @@
                 return StringUtils.containsIgnoringCase(softwareString, searchCriteria);
             });
         }
-    final String searchNode = ParamUtils.getStringParameter(request, "searchNode", "");
+    final String searchNode = showClusterNode ? ParamUtils.getStringParameter(request, "searchNode", "") : "";
     if(searchNode.equals("local")) {
         filter = filter.and(LocalClientSession.class::isInstance);
     } else if (searchNode.equals("remote")) {
         filter = filter.and(clientSession -> !LocalClientSession.class.isInstance(clientSession));
     }
-    final String searchStatus = ParamUtils.getStringParameter(request, "searchStatus", "");
+    final String searchStatus = showStatus ? ParamUtils.getStringParameter(request, "searchStatus", "") : "";
     if(!searchStatus.isEmpty()) {
         filter = filter.and(clientSession -> {
             if (searchStatus.equals("detached")) {
@@ -157,7 +167,7 @@
             };
         });
     }
-    final String searchPresence = ParamUtils.getStringParameter(request, "searchPresence", "");
+    final String searchPresence = showPresence ? ParamUtils.getStringParameter(request, "searchPresence", "") : "";
     if(!searchPresence.isEmpty()) {
         filter = filter.and(clientSession -> {
             final Presence presence = clientSession.getPresence();
@@ -177,7 +187,7 @@
             };
         });
     }
-    final String searchHostAddress = ParamUtils.getStringParameter(request, "searchHostAddress", "");
+    final String searchHostAddress = showIp ? ParamUtils.getStringParameter(request, "searchHostAddress", "") : "";
     if(!searchHostAddress.trim().isEmpty()) {
         final String searchCriteria = searchHostAddress.trim();
         filter = filter.and(clientSession -> {
@@ -189,14 +199,6 @@
         });
     }
 
-    final boolean showName = webManager.getPageProperty("session-summary", "console.showNameColumn", 1) == 1;
-    final boolean showResource = webManager.getPageProperty("session-summary", "console.showResourceColumn", 0) == 1;
-    final boolean showVersion = webManager.getPageProperty("session-summary", "console.showVersionColumn", 1) == 1;
-    final boolean showClusterNode = webManager.getPageProperty("session-summary", "console.showClusterNodeColumn", 1) == 1;
-    final boolean showStatus = webManager.getPageProperty("session-summary", "console.showStatusColumn", 1) == 1;
-    final boolean showPresence = webManager.getPageProperty("session-summary", "console.showPresenceColumn", 1) == 1;
-    final boolean showRxTx = webManager.getPageProperty("session-summary", "console.showRxTxColumn", 1) == 1;
-    final boolean showIp = webManager.getPageProperty("session-summary", "console.showIpColumn", 1) == 1;
 
     int totalColumns = 2;
     if (showName) totalColumns++;

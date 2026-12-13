@@ -26,6 +26,7 @@ import org.xmpp.packet.StreamError;
 import java.net.InetSocketAddress;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -44,7 +45,8 @@ public class WebSocketConnectionTest
 
     /**
      * Verifies that closing a connection whose websocket session has already been cleared (as happens when a client
-     * drops its connection without closing the stream) does not throw.
+     * drops its connection without closing the stream) does not throw, and does not treat the missing session as a
+     * delivery failure that closes the connection again.
      *
      * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3444">OF-3444</a>
      */
@@ -54,7 +56,7 @@ public class WebSocketConnectionTest
         // Setup test fixture.
         final WebSocketClientConnectionHandler handler = mock(WebSocketClientConnectionHandler.class);
         when(handler.getWsSession()).thenReturn(null);
-        final WebSocketConnection connection = new WebSocketConnection(handler, mock(PacketDeliverer.class), new InetSocketAddress("127.0.0.1", 5222));
+        final WebSocketConnection connection = spy(new WebSocketConnection(handler, mock(PacketDeliverer.class), new InetSocketAddress("127.0.0.1", 5222)));
 
         // Execute system under test.
         RuntimeException thrown = null;
@@ -66,6 +68,7 @@ public class WebSocketConnectionTest
 
         // Verify result.
         assertNull(thrown, "Closing a connection of which the websocket session has already been cleared should not throw.");
+        verify(connection, never().description("A missing websocket session should not be treated as a delivery failure that closes the connection.")).close(any());
     }
 
     /**

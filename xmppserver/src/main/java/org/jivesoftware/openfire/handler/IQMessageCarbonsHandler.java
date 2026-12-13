@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2018 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,8 @@ import org.jivesoftware.openfire.IQHandlerInfo;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.disco.ServerFeaturesProvider;
 import org.jivesoftware.openfire.session.ClientSession;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.xmpp.packet.IQ;
 import org.xmpp.packet.PacketError;
 
@@ -33,6 +35,8 @@ import java.util.Iterator;
  * @author Christian Schudt
  */
 public final class IQMessageCarbonsHandler extends IQHandler implements ServerFeaturesProvider {
+
+    private static final Logger Log = LoggerFactory.getLogger(IQMessageCarbonsHandler.class);
 
     private static final String NAMESPACE = "urn:xmpp:carbons:2";
 
@@ -47,13 +51,20 @@ public final class IQMessageCarbonsHandler extends IQHandler implements ServerFe
     public IQ handleIQ(IQ packet) {
         Element enable = packet.getChildElement();
         if (XMPPServer.getInstance().isLocal(packet.getFrom())) {
+            final ClientSession clientSession = sessionManager.getSession(packet.getFrom());
+            if (clientSession == null) {
+                // OF-2477: the sender has no client session (any more), for example because it is being closed.
+                Log.debug("Refusing request {} to change Message Carbons, as there is no client session for {}.", packet.getID(), packet.getFrom());
+                IQ error = IQ.createResultIQ(packet);
+                error.setChildElement(packet.getChildElement().createCopy());
+                error.setError(PacketError.Condition.not_allowed);
+                return error;
+            }
             if (enable.getName().equals("enable")) {
-                ClientSession clientSession = sessionManager.getSession(packet.getFrom());
                 clientSession.setMessageCarbonsEnabled(true);
                 return IQ.createResultIQ(packet);
 
             } else if (enable.getName().equals("disable")) {
-                ClientSession clientSession = sessionManager.getSession(packet.getFrom());
                 clientSession.setMessageCarbonsEnabled(false);
                 return IQ.createResultIQ(packet);
             } else {

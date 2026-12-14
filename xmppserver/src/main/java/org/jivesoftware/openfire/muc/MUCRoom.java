@@ -2426,6 +2426,51 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Removes every occupant that uses a nickname from the room, as an action of the service itself rather than of a
+     * moderator: no permissions are checked, and other clients of the same users that use other nicknames stay in the
+     * room. Each removed occupant is sent an 'unavailable' presence with the status code and status code 110, and the
+     * remaining occupants are told that it left.
+     *
+     * @param nickname The nickname of the occupants to remove (compared ignoring case).
+     * @param reason   An optional reason for the removal (can be {@code null}).
+     * @param status   The status code that references the reason for the removal (typically 307).
+     * @return the occupants that were removed (possibly empty).
+     */
+    @Nonnull
+    public List<MUCOccupant> kickOccupantsByNickname(@Nonnull final String nickname, @Nullable final String reason, final int status)
+    {
+        final List<MUCOccupant> kickedOccupants;
+        try {
+            kickedOccupants = getOccupantsByNickname(nickname);
+        } catch (UserNotFoundException e) {
+            return Collections.emptyList();
+        }
+
+        // Each occupant gets a presence of its own, as occupants that share a nickname can be different users.
+        final Map<MUCOccupant, Presence> kickPresences = new LinkedHashMap<>();
+        for (final MUCOccupant occupant : kickedOccupants) {
+            occupant.setRole(Role.none);
+            final Presence presence = occupant.getPresence();
+            final Element frag = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+            frag.addElement("status").addAttribute("code", String.valueOf(status));
+            if (reason != null && !reason.trim().isEmpty()) {
+                frag.element("item").addElement("reason").setText(reason);
+            }
+            kickPresences.put(occupant, presence);
+        }
+
+        // Remove all of them before sending anything, so that none of them is told that the others left.
+        kickedOccupants.forEach(this::removeOccupant);
+        Log.debug("Kicked {} occupant(s) using nickname '{}' from '{}' because of: {}", kickedOccupants.size(), nickname, getJID(), reason);
+
+        kickPresences.forEach((occupant, presence) -> {
+            occupant.send(createSelfPresenceCopy(presence, false));
+            broadcastPresence(presence, false, getSelfRepresentation());
+        });
+        return kickedOccupants;
+    }
+
+    /**
      * Updates the internal state of a given occupant after an affiliation change has been applied.
      * <p>
      * Evaluate the given JID to determine what the appropriate affiliation should be

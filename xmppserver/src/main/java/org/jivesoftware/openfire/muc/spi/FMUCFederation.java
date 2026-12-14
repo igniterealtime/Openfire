@@ -647,7 +647,7 @@ final class FMUCFederation implements Serializable
                 if (!now.isBefore(pendingProbeSentAt.plus(s.probeTimeout()))) {
                     // The probe is no longer answerable (R54).
                     clearProbes();
-                    actions.addAll(failure("a probe was not answered within the probe timeout", now, s));
+                    actions.addAll(failure(FMUCCause.PROBE_TIMEOUT, now, s));
                 }
             } else if (isProbeDue(now, s)) {
                 actions.add(probe(now));
@@ -655,7 +655,7 @@ final class FMUCFederation implements Serializable
         }
         if (phase == Phase.JOINING && joinDeadline != null && !now.isBefore(joinDeadline)) {
             actions.add(new JoinTimedOut());
-            joinFailed("no complete answer within the join timeout", now, s);
+            joinFailed(FMUCCause.JOIN_TIMEOUT, now, s);
         }
         if (phase == Phase.WAITING && nextAttempt != null && !now.isBefore(nextAttempt)) {
             nextAttempt = null;
@@ -666,7 +666,7 @@ final class FMUCFederation implements Serializable
         if ((phase != Phase.FEDERATED || role == Role.JOINED) && linkDeadline != null && !now.isBefore(linkDeadline)) {
             linkDeadline = null;
             linkDeadlineGraced = false;
-            final String cause = "the link timeout passed without the federation being re-established";
+            final String cause = FMUCCause.LINK_TIMEOUT;
             if (role == Role.JOINED) {
                 phase = Phase.NOT_FEDERATED;
                 lastCause = cause;

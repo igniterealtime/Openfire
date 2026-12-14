@@ -3372,11 +3372,17 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param targetUserAddress the (real) JID of the occupant to give moderator privileges.
      * @param actorAffiliation The room affiliation of the user that is granting moderator privileges to an occupant.
      * @return the list of updated presences of all the client resources that the occupant has used to join the room.
-     * @throws ForbiddenException If the user is not allowed to grant moderator privileges.
+     * @throws ForbiddenException If the user is not allowed to grant moderator privileges, or the occupant is known only
+     * through another node of a federated room, whose role that node governs.
      */
     public List<Presence> addModerator(@Nonnull final JID targetUserAddress, @Nonnull final Affiliation actorAffiliation) throws ForbiddenException
     {
         if (Affiliation.admin != actorAffiliation&& Affiliation.owner != actorAffiliation) {
+            throw new ForbiddenException();
+        }
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here (R40). ForbiddenException is the only refusal that this method declares.
+        if (isKnownOnlyThroughFmuc(targetUserAddress)) {
             throw new ForbiddenException();
         }
         // Update the presence with the new role and inform all occupants

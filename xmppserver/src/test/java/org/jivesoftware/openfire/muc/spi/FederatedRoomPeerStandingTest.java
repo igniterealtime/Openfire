@@ -41,10 +41,10 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 
 /**
- * Verifies what another node may claim about its occupants (R44 as changed by decision 132): it may not announce a
+ * Verifies what another node may claim about its occupants (R44): it may not announce a
  * user of a domain that this server hosts, so that it can neither speak for that user nor receive the private
  * messages sent to that user's nickname. A private message from another node's occupant is subject to this room's
- * rule on who may send private messages (R30 as changed by decision 133).
+ * rule on who may send private messages (R30).
  *
  * @author Matthew Vivian
  */

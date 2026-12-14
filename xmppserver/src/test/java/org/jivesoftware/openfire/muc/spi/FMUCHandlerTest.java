@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -316,6 +317,22 @@ public class FMUCHandlerTest
             final Future<?> message = h.handler.propagate(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m1'><body>Hello</body></message>"), ada);
 
             assertTrue(message.isDone(), "the room works as an ordinary room whatever the state of the federation: a message must not wait");
+        }
+
+        @Test
+        @Tag("xep-C34")
+        @DisplayName("C34: a message of a local occupant is sent to the live peer and handed back at once, without waiting for the peer")
+        public void testLocalMessageDoesNotWaitForALivePeer() {
+            // Arrange: a complete federation, in which the peer has sent nothing since the join
+            final MUCOccupant ada = h.federateWithNorth();
+
+            // Act
+            final Future<?> message = h.handler.propagate(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Ada' id='m1'><body>Hello</body></message>"), ada);
+
+            // Assert
+            assertAll(
+                () -> assertTrue(message.isDone(), "the room delivers its own user's message locally at once: the call returns, and the room broadcasts, without waiting for anything from the peer"),
+                () -> assertEquals(1, chatTo(NORTH).size(), "the message is sent to the live peer in the same call: " + describe(h.sentTo(NORTH))));
         }
 
         @Test

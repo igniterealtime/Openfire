@@ -78,7 +78,7 @@ public class FederatedRoomRetryTest
     }
 
     @Test
-    public void testRoomSwitchedOffWithoutBeingToldKeepsNoDeadline() {
+    public void testRoomSwitchedOffWithoutBeingToldEndsItsFederationAndKeepsNoDeadline() {
         // Arrange
         h.localJoins("Ada");
         h.receive(refusal(NORTH, "No."));
@@ -87,10 +87,13 @@ public class FederatedRoomRetryTest
 
         // Act
         h.elapse(Duration.ofSeconds(1));
+        final int sentByTheSwitchOff = h.sent().size();
+        h.elapse(Duration.ofSeconds(30));
 
         // Assert
         assertAll(
             () -> assertTrue(!h.handler.hasDeadlines(), "a room for which FMUC is off keeps no deadline, so that no timer runs for it"),
-            () -> assertTrue(h.sent().isEmpty(), "a room for which FMUC is off sends nothing: " + FMUCTestHarness.describe(h.sent())));
+            () -> assertEquals(1, h.endNoticesTo(NORTH).size(), "a switch-off ends the federation that awaits its retry with an end notice (R51): " + FMUCTestHarness.describe(h.sent())),
+            () -> assertEquals(sentByTheSwitchOff, h.sent().size(), "after the switch-off the room sends nothing more: " + FMUCTestHarness.describe(h.sent())));
     }
 }

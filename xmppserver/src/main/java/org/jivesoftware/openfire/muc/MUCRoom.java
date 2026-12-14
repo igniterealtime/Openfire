@@ -1224,22 +1224,44 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param leavingOccupant the occupant that is leaving.
      */
     public CompletableFuture<Void> sendLeavePresenceToExistingOccupants(MUCOccupant leavingOccupant) {
+        return sendLeavePresenceToExistingOccupants(leavingOccupant, null);
+    }
+
+    /**
+     * Builds the presence with which the leave of an occupant is shown: a copy of the occupant's presence, unavailable,
+     * without status text, with role 'none' in its 'muc#user' item and, when given, a status code in that element.
+     *
+     * @param leavingOccupant the occupant that leaves (cannot be {@code null}).
+     * @param statusCode a status code to include (for example 333 for an occupant of another FMUC node that is removed
+     *                   because the link to it failed), or {@code null} for none.
+     * @return the leave presence.
+     */
+    @Nonnull
+    static Presence createLeavePresence(@Nonnull final MUCOccupant leavingOccupant, @Nullable final Integer statusCode) {
+        final Presence presence = leavingOccupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.
+        presence.setType(Presence.Type.unavailable);
+        presence.setStatus(null);
+        // Change (or add) presence information about roles and affiliations
+        Element childElement = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        if (childElement == null) {
+            childElement = presence.addChildElement("x", "http://jabber.org/protocol/muc#user");
+        }
+        Element item = childElement.element("item");
+        if (item == null) {
+            item = childElement.addElement("item");
+        }
+        item.addAttribute("role", "none");
+        if (statusCode != null) {
+            childElement.addElement("status").addAttribute("code", String.valueOf(statusCode));
+        }
+        return presence;
+    }
+
+    private CompletableFuture<Void> sendLeavePresenceToExistingOccupants(@Nonnull final MUCOccupant leavingOccupant, @Nullable final Integer statusCode) {
         // Send the presence of this new occupant to existing occupants
         Log.trace( "Send presence of leaving occupant '{}' to existing occupants of room '{}'.", leavingOccupant.getUserAddress(), this.getJID() );
         try {
-            final Presence presence = leavingOccupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.
-            presence.setType(Presence.Type.unavailable);
-            presence.setStatus(null);
-            // Change (or add) presence information about roles and affiliations
-            Element childElement = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
-            if (childElement == null) {
-                childElement = presence.addChildElement("x", "http://jabber.org/protocol/muc#user");
-            }
-            Element item = childElement.element("item");
-            if (item == null) {
-                item = childElement.addElement("item");
-            }
-            item.addAttribute("role", "none");
+            final Presence presence = createLeavePresence(leavingOccupant, statusCode);
 
             // Check to see if the user's original occupant data is one we should broadcast a leave packet for,
             // or if the leaving occupant is using multi-session nick (in which case _only_ the leaving client should be informed).
@@ -1364,16 +1386,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         if (!occupant.isRemoteFmuc()) {
             throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be removed by one: " + occupant);
         }
-        if (statusCode != null) {
-            final Presence presence = occupant.getPresence();
-            Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
-            if (x == null) {
-                x = presence.addChildElement("x", "http://jabber.org/protocol/muc#user");
-            }
-            x.addElement("status").addAttribute("code", String.valueOf(statusCode));
-            occupant.setPresence(presence);
-        }
-        sendLeavePresenceToExistingOccupants(occupant)
+        // The status code goes on the leave itself: MUCOccupant.setPresence replaces the 'muc#user' element with the
+        // occupant's own, so a status added to the stored presence would never be shown.
+        sendLeavePresenceToExistingOccupants(occupant, statusCode)
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun(() -> removeOccupant(occupant));
     }

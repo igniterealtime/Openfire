@@ -79,6 +79,18 @@ final class FMUCStanzas
     private static final String MUC_NAMESPACE = "http://jabber.org/protocol/muc";
 
     /**
+     * The name and namespace of the element of an XMPP Ping (XEP-0199), which is what a probe is (R54).
+     */
+    private static final String PING_ELEMENT = "ping";
+    private static final String PING_NAMESPACE = "urn:xmpp:ping";
+
+    /**
+     * The start of the stanza identifier of every probe that a room sends, by which the MUC service recognises an answer
+     * to one without looking up a room.
+     */
+    static final String PROBE_ID_PREFIX = "fmuc-probe-";
+
+    /**
      * The namespace of the element that carries an occupant's role and affiliation (XEP-0045).
      */
     private static final String MUC_USER_NAMESPACE = "http://jabber.org/protocol/muc#user";
@@ -644,7 +656,11 @@ final class FMUCStanzas
      * @return the probe.
      */
     static IQ probe(JID fromRoom, JID toRoom, String id) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final IQ probe = new IQ(IQ.Type.get, id);
+        probe.setFrom(fromRoom.asBareJID());
+        probe.setTo(toRoom.asBareJID());
+        probe.setChildElement(PING_ELEMENT, PING_NAMESPACE);
+        return probe;
     }
 
     /**

@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.util.Set;
 import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 
 /**
@@ -65,6 +66,13 @@ final class FMUCTicker
      * The repeating task, or null when none is scheduled. Guarded by this.
      */
     private TimerTask task;
+
+    /**
+     * True while a run of the task is in progress. The task engine starts a run every period whether or not the
+     * previous one has ended; a run that finds another in progress is skipped, so that runs never pile up behind one
+     * slow room.
+     */
+    private final AtomicBoolean running = new AtomicBoolean(false);
 
     private FMUCTicker() {
     }
@@ -105,7 +113,7 @@ final class FMUCTicker
             task = new TimerTask() {
                 @Override
                 public void run() {
-                    tickAll(Instant.now());
+                    tickAll();
                 }
             };
             TaskEngine.getInstance().schedule(task, PERIOD, PERIOD);
@@ -119,18 +127,26 @@ final class FMUCTicker
         }
     }
 
-    private void tickAll(@Nonnull final Instant now) {
-        for (final JID room : rooms) {
-            try {
-                tick(room, now);
-            } catch (final Exception e) {
-                Log.warn("An exception occurred while acting on the FMUC deadlines of room '{}'.", room, e);
+    private void tickAll() {
+        if (!running.compareAndSet(false, true)) {
+            Log.debug("Skipping a run of the FMUC ticker: the previous run is still in progress.");
+            return;
+        }
+        try {
+            for (final JID room : rooms) {
+                try {
+                    tick(room);
+                } catch (final Exception e) {
+                    Log.warn("An exception occurred while acting on the FMUC deadlines of room '{}'.", room, e);
+                }
             }
+        } finally {
+            running.set(false);
         }
         cancelWhenIdle();
     }
 
-    private void tick(@Nonnull final JID roomAddress, @Nonnull final Instant now) {
+    private void tick(@Nonnull final JID roomAddress) {
         final MultiUserChatManager manager = XMPPServer.getInstance().getMultiUserChatManager();
         final MultiUserChatService service = manager == null ? null : manager.getMultiUserChatService(roomAddress);
         if (service == null) {
@@ -146,7 +162,8 @@ final class FMUCTicker
                 return;
             }
             final FMUCHandler handler = room.getFmucHandler();
-            if (handler.tick(now)) {
+            // The time is read once the lock is held, so that it is never earlier than a time the handler has already used.
+            if (handler.tick(Instant.now())) {
                 // Make the change visible to other cluster nodes; a second in which nothing was due changes nothing.
                 service.syncChatRoom(room);
             }

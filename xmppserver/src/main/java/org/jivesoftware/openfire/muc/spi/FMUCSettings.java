@@ -49,7 +49,8 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
     }
 
     /**
-     * Returns the settings as the system properties of the server set them.
+     * Returns the settings as the system properties of the server set them, kept within bounds (see
+     * {@link #withinBounds()}).
      *
      * @return the settings in effect.
      */
@@ -61,6 +62,49 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             FMUCHandler.CONFIRM_DELAY.getValue(),
             FMUCHandler.PROBE_INTERVAL.getValue(),
             FMUCHandler.PROBE_TIMEOUT.getValue(),
-            FMUCHandler.LINK_TIMEOUT.getValue());
+            FMUCHandler.LINK_TIMEOUT.getValue()
+        ).withinBounds();
+    }
+
+    /**
+     * The shortest duration that any setting takes. Deadlines are acted on once a second, so nothing shorter has an
+     * effect, and a zero or negative value would make a node retry or fail on every tick.
+     */
+    static final Duration MIN_DURATION = Duration.ofSeconds(1);
+
+    /**
+     * The longest duration that any setting takes: long enough for any link, and short enough that adding it to the
+     * current time can never overflow.
+     */
+    static final Duration MAX_DURATION = Duration.ofDays(1);
+
+    /**
+     * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, and the
+     * maximum retry interval no shorter than the initial one. A missing duration takes its default.
+     *
+     * @return the settings within bounds.
+     */
+    FMUCSettings withinBounds() {
+        final FMUCSettings d = defaults();
+        final Duration initial = bound(retryInitial, d.retryInitial);
+        final Duration max = bound(retryMax, d.retryMax);
+        return new FMUCSettings(
+            bound(joinTimeout, d.joinTimeout),
+            initial,
+            max.compareTo(initial) < 0 ? initial : max,
+            bound(confirmDelay, d.confirmDelay),
+            bound(probeInterval, d.probeInterval),
+            bound(probeTimeout, d.probeTimeout),
+            bound(linkTimeout, d.linkTimeout));
+    }
+
+    private static Duration bound(final Duration value, final Duration defaultValue) {
+        if (value == null) {
+            return defaultValue;
+        }
+        if (value.compareTo(MIN_DURATION) < 0) {
+            return MIN_DURATION;
+        }
+        return value.compareTo(MAX_DURATION) > 0 ? MAX_DURATION : value;
     }
 }

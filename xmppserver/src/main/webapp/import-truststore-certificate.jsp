@@ -203,7 +203,7 @@
                         <label for="certificate"><fmt:message key="ssl.import.certificate.keystore.certificate"/></label>
                     </td>
                     <td>
-                        <textarea name="certificate" id="certificate" cols="80" rows="20" wrap="virtual"><c:if test="${not empty param.certificate}"><c:out value="${param.certificate}"/></c:if></textarea>
+                        <textarea name="certificate" id="certificate" cols="80" rows="20"><c:if test="${not empty param.certificate}"><c:out value="${param.certificate}"/></c:if></textarea>
                     </td>
                 </tr>
             </table>

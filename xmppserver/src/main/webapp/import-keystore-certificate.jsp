@@ -188,7 +188,7 @@
                     <label for="privateKey"><fmt:message key="ssl.import.certificate.keystore.private-key" /></label>
                 </td>
                 <td>
-                    <textarea name="privateKey" id="privateKey" cols="80" rows="15" wrap="virtual"><c:if test="${not empty param.privateKey}"><c:out value="${param.privateKey}"/></c:if></textarea>
+                    <textarea name="privateKey" id="privateKey" cols="80" rows="15"><c:if test="${not empty param.privateKey}"><c:out value="${param.privateKey}"/></c:if></textarea>
                 </td>
             </tr>
         </table>
@@ -203,7 +203,7 @@
                     <label for="certificate"><fmt:message key="ssl.import.certificate.keystore.certificate" /></label>
                 </td>
                 <td>
-                    <textarea name="certificate" id="certificate" cols="80" rows="15" wrap="virtual"><c:if test="${not empty param.certificate}"><c:out value="${param.certificate}"/></c:if></textarea>
+                    <textarea name="certificate" id="certificate" cols="80" rows="15"><c:if test="${not empty param.certificate}"><c:out value="${param.certificate}"/></c:if></textarea>
                 </td>
             </tr>
         </table>

@@ -66,8 +66,6 @@
         <link rel="stylesheet" href="<%= path %>/style/framework/css/bootstrap.min.css" type="text/css">
         <link rel="stylesheet" href="<%= path %>/style/framework/css/font-awesome.min.css" type="text/css">
         <link rel="stylesheet" type="text/css" href="<%= path %>/style/global.css">
-        <script src="<%= path %>/js/cookies.js"></script>
-        <script src="<%= path %>/js/behaviour.js"></script>
         <decorator:head />
     </head>
 

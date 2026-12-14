@@ -188,7 +188,33 @@ final class FMUCTestHarness
     final FMUCFakeRoom room = new FMUCFakeRoom(ROOM, clock);
     final RecordingOutbox outbox = new RecordingOutbox();
     final AtomicReference<FMUCSettings> settings = new AtomicReference<>(FMUCSettings.defaults());
-    final FMUCHandler handler = new FMUCHandler(room, outbox, clock, settings::get, Runnable::run);
+
+    /**
+     * The sender through which the handler under test sends. It writes on the thread that hands a stanza over, so
+     * everything that may be written is in the outbox when an event returns.
+     */
+    final FMUCTransmitter transmitter;
+    final FMUCHandler handler;
+
+    /**
+     * Creates a harness whose sender does not pace repairs: everything that an event causes to be sent is written at
+     * once.
+     */
+    FMUCTestHarness() {
+        this(Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND);
+    }
+
+    /**
+     * Creates a harness whose sender paces repairs and holds a bounded number of stanzas, as the sender of a service
+     * does.
+     *
+     * @param windowSize how many repair stanzas are written to a peer server before a probe must be answered.
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTestHarness(int windowSize, int queueBound) {
+        transmitter = new FMUCTransmitter(outbox, clock, settings::get, Runnable::run, windowSize, queueBound);
+        handler = new FMUCHandler(room, outbox, clock, settings::get, transmitter);
+    }
 
     // --- The server around the handler ------------------------------------------------------------------------------
 
@@ -698,6 +724,22 @@ final class FMUCTestHarness
         }
         final List<IQ> probes = probesTo(node);
         return probes.isEmpty() ? null : probes.get(probes.size() - 1);
+    }
+
+    /**
+     * Lets a room that is Waiting after its link went silent join again: time passes until the room probes the link,
+     * for at most the given time, and the node answers that probe, at which the room sends its join request. Fails
+     * when the room sends no probe in that time.
+     *
+     * @return the probe that was answered.
+     */
+    IQ elapseUntilProbeIsAnswered(JID node, Duration atMost) {
+        final IQ probe = elapseUntilProbe(node, atMost);
+        if (probe == null) {
+            throw new AssertionError("scenario: a room whose link went silent must probe the link before it asks to join again, but sent: " + describe(sent()));
+        }
+        answerProbe(probe);
+        return probe;
     }
 
     // --- Reading stanzas --------------------------------------------------------------------------------------------

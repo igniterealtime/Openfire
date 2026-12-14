@@ -20,12 +20,15 @@ import java.time.Duration;
 /**
  * The durations and limits that govern the federations of a room.
  *
- * @param joinTimeout how long a joining node waits for a complete answer to a join request.
+ * @param joinTimeout how long a joining node waits without progress for the answer to a join request: the time is
+ * counted from the last stanza of the answer to arrive, or from the last sign that repair traffic moves on the link.
+ * See FMUCLinkSupervisor.
  * @param retryInitial the interval after which a failed join is first tried again.
  * @param retryMax the longest interval between two attempts to join.
  * @param confirmDelay how long after sending a stanza a probe is sent to confirm that it arrived.
  * @param probeInterval how long nothing may be received from the peer before a probe is sent.
- * @param probeTimeout how long a probe may go unanswered before the link is regarded as failed.
+ * @param probeTimeout how long a probe may go unanswered, without any other progress on the link, before the link is
+ * regarded as failed.
  * @param linkTimeout how long the occupants of a peer stay listed after a failure or an end notice.
  * @author Matthew Vivian
  */

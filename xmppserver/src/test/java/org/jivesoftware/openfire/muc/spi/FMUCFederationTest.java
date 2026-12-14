@@ -257,8 +257,21 @@ public class FMUCFederationTest
         federation.joinRequested(now, S);
 
         final List<Timed> actions = elapse(federation, Duration.ofMinutes(10), S);
+        final List<Timed> probes = of(actions, FMUCFederation.SendProbe.class);
+        final List<Timed> next = new ArrayList<>();
+        for (int second = 0; second < 120 && next.isEmpty(); second++) {
+            next.addAll(of(elapse(federation, Duration.ofSeconds(1), S), FMUCFederation.SendProbe.class));
+        }
+        assertEquals(1, next.size(), "scenario: a further probe must be sent within two minutes");
 
-        assertTrue(of(actions, FMUCFederation.RetryJoin.class).size() >= 5, "a join that is never answered must be retried again and again: in ten minutes, with a 30 s timeout and at most a minute between attempts, at least five times");
+        assertAll(
+            () -> assertTrue(probes.size() >= 5, "a join that is never answered must be retried again and again, with a probe of the silent link: in ten minutes, with a 30 s timeout and at most a minute between attempts, at least five times"),
+            () -> assertTrue(of(actions, FMUCFederation.RetryJoin.class).isEmpty(), "no join request is due while nothing is heard from the peer"),
+            () -> assertTrue(federation.probeAnswered(idOf(next.get(0)), now), "once a probe is answered the join request is due at once"));
+    }
+
+    private static String idOf(Timed probe) {
+        return ((FMUCFederation.SendProbe) probe.action()).id();
     }
 
     @Test
@@ -773,11 +786,11 @@ public class FMUCFederationTest
         // Assert
         assertAll(
             () -> assertTrue(of(early, FMUCFederation.Lost.class).isEmpty(), "the peer's occupants stay listed until the link timeout has passed"),
-            () -> assertFalse(of(early, FMUCFederation.RetryJoin.class).isEmpty(), "the joining node tries to join again while the peer's occupants stay listed"),
+            () -> assertFalse(of(early, FMUCFederation.SendProbe.class).isEmpty(), "the joining node tries to reach the peer again while the peer's occupants stay listed, with a probe of the link that failed"),
             () -> assertEquals(1, of(late, FMUCFederation.Lost.class).size(), "when the link timeout has passed without a join completing, the link is lost, once"),
             () -> assertNull(federation.getLinkDeadline(), "once the link is lost there is no link deadline left"),
             () -> assertTrue(of(after, FMUCFederation.Lost.class).isEmpty(), "the link is lost only once"),
-            () -> assertFalse(of(after, FMUCFederation.RetryJoin.class).isEmpty(), "a joining node goes on retrying after the link is lost"));
+            () -> assertFalse(of(after, FMUCFederation.SendProbe.class).isEmpty(), "a joining node goes on retrying after the link is lost: it goes on probing the link"));
     }
 
     @Test
@@ -877,7 +890,10 @@ public class FMUCFederationTest
         now = now.plusSeconds(60);
         federation.failure("probe not answered", now, S);
         final List<Timed> beforeTheJoin = elapse(federation, S.linkTimeout().minusSeconds(1), S);
-        assertFalse(of(beforeTheJoin, FMUCFederation.RetryJoin.class).isEmpty(), "scenario: the joining node must have joined again within the link timeout");
+        final List<Timed> probes = of(beforeTheJoin, FMUCFederation.SendProbe.class);
+        assertFalse(probes.isEmpty(), "scenario: the joining node must have probed the link that failed within the link timeout");
+        assertTrue(federation.probeAnswered(idOf(probes.get(0)), now), "scenario: the answered probe must make the join request due");
+        federation.joinRequested(now, S);
 
         // Act
         federation.joinCompleted(now);
@@ -900,7 +916,10 @@ public class FMUCFederationTest
         federation.failure("probe not answered", now, S);
         final List<Timed> untilTheLoss = elapse(federation, S.linkTimeout(), S);
         assertEquals(1, of(untilTheLoss, FMUCFederation.Lost.class).size(), "scenario: the link must be lost at the link timeout");
-        assertEquals(Phase.JOINING, federation.getPhase(), "scenario: the join that the retry started must still be in progress when the link is lost");
+        assertEquals(Phase.WAITING, federation.getPhase(), "scenario: the room must still be Waiting when the link is lost, as its probe of the link was not answered");
+        final List<Timed> probes = of(untilTheLoss, FMUCFederation.SendProbe.class);
+        assertTrue(federation.probeAnswered(idOf(probes.get(probes.size() - 1)), now), "scenario: the probe, answered after the loss, must make the join request due");
+        federation.joinRequested(now, S);
 
         // Act
         federation.joinCompleted(now);

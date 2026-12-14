@@ -91,7 +91,7 @@ public class FederatedRoomTimestampTest
     public void testStanzaHeldInADiscardedAnswerDoesNotAdvanceTheTimestamp() {
         // Arrange
         final Instant before = northFailed();
-        h.elapse(h.settings.get().retryInitial().plusSeconds(1));
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(1));
         assertEquals(FMUCFederation.Phase.JOINING, h.handler.getOutboundFederation().getPhase(), "scenario: the room must be joining again");
 
         // Act
@@ -108,7 +108,7 @@ public class FederatedRoomTimestampTest
     public void testStanzasOfACompletedAnswerAdvanceTheTimestamp() {
         // Arrange
         northFailed();
-        h.elapse(h.settings.get().retryInitial().plusSeconds(1));
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(1));
         final Instant answeredAt = h.now();
 
         // Act

@@ -109,6 +109,18 @@ final class FMUCTransmitter
     private final Map<String, Instant> arranged = new ConcurrentHashMap<>();
 
     /**
+     * How many peer servers are remembered in {@link #linkProgress} at most. Any server that may open a connection can
+     * send a ping, so the number is bounded; a service federates with far fewer servers than this.
+     */
+    private static final int MAX_PEERS_REMEMBERED = 1000;
+
+    /**
+     * When repair traffic last moved on the link to each peer server, by the domain of the peer's service: see
+     * {@link #linkProgress(String)}.
+     */
+    private final Map<String, Instant> linkProgress = new ConcurrentHashMap<>();
+
+    /**
      * True while a run of {@link #drainAll()} is submitted and has not yet started, so that many stanzas submit one.
      */
     private final AtomicBoolean runRequested = new AtomicBoolean( false );
@@ -215,11 +227,62 @@ final class FMUCTransmitter
             Log.debug( "The probe that followed a window of repair stanzas to '{}' was returned: the server could not be reached.", answer.getFrom() );
             return true;
         }
+        // Whichever window the answer is to, the peer's server received repair stanzas and says so.
+        noteLinkProgress( domainOf( answer.getFrom() ) );
         final FMUCPeerTransmit transmit = transmits.get( domainOf( answer.getFrom() ) );
         if ( transmit != null && transmit.confirm( answer.getID() ) ) {
             requestRun();
         }
         return true;
+    }
+
+    /**
+     * Takes note of a ping that a peer server sent after a window of its own repair stanzas, which is recognised by its
+     * id: the link from that server carries a repair that is paced. The ping is answered by the caller, as any ping.
+     *
+     * @param ping a ping request that the service received.
+     * @return true when the ping is one that follows a window of repair stanzas.
+     */
+    boolean windowPingReceived( @Nonnull final IQ ping )
+    {
+        final JID from = ping.getFrom();
+        if ( from == null || from.getNode() != null || ping.getID() == null || !ping.getID().startsWith( FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX ) ) {
+            return false;
+        }
+        noteLinkProgress( from.getDomain() );
+        return true;
+    }
+
+    /**
+     * Records that repair traffic moved on the link to a peer server now. The peer servers that are remembered are
+     * bounded: when there are too many, those not seen for a day (longer than any timeout) are forgotten, and a server
+     * that is new is remembered only if that made room.
+     */
+    private void noteLinkProgress( @Nonnull final String peerDomain )
+    {
+        final Instant now = clock.instant();
+        if ( linkProgress.size() >= MAX_PEERS_REMEMBERED && !linkProgress.containsKey( peerDomain ) ) {
+            linkProgress.values().removeIf( seen -> seen.isBefore( now.minus( FMUCSettings.MAX_DURATION ) ) );
+            if ( linkProgress.size() >= MAX_PEERS_REMEMBERED ) {
+                return;
+            }
+        }
+        linkProgress.put( peerDomain, now );
+    }
+
+    /**
+     * Returns when repair traffic last moved on the link to a peer server: when that server last confirmed a window of
+     * the repair stanzas that this service sent it, or sent the ping that follows a window of its own. Whatever
+     * supervises a link measures its deadlines from this, as well as from what the peer room itself sends: a stanza
+     * that waits behind a paced repair, in either direction, is not late while the repair moves.
+     *
+     * @param peerDomain the domain of the peer's group chat service.
+     * @return the time, or null when the server never did either.
+     */
+    @Nullable
+    Instant linkProgress( @Nonnull final String peerDomain )
+    {
+        return linkProgress.get( peerDomain );
     }
 
     /**

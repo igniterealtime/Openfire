@@ -443,7 +443,7 @@ public class FMUCHandlerTest
             // Act
             h.elapse(h.settings.get().joinTimeout().plusSeconds(2));
             final Phase afterTimeout = outboundPhase();
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
             h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
 
@@ -641,8 +641,15 @@ public class FMUCHandlerTest
             h.forget();
 
             h.elapse(Duration.ofMinutes(10));
+            final int probes = h.probesTo(NORTH).size();
+            final int requestsIntoSilence = h.joinRequestsTo(NORTH).size();
+            h.forget();
+            h.elapseUntilProbeIsAnswered(NORTH, Duration.ofMinutes(2));
 
-            assertTrue(h.joinRequestsTo(NORTH).size() >= 5, "a room whose join is never answered must keep trying for as long as it has an occupant, but sent only " + h.joinRequestsTo(NORTH).size() + " requests in ten minutes");
+            assertAll(
+                () -> assertTrue(probes >= 5, "a room whose join is never answered must keep trying for as long as it has an occupant: it probes the silent link again and again, but sent only " + probes + " probes in ten minutes"),
+                () -> assertEquals(0, requestsIntoSilence, "a join request is not repeated into a link from which nothing is heard"),
+                () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "once a probe is answered the room asks to join again: " + describe(h.sent())));
         }
 
         @Test
@@ -3672,13 +3679,14 @@ public class FMUCHandlerTest
             h.localUpdates(ada, "<show>away</show>");
             h.localJoins("Bea");
             final List<Packet> sentAtOnce = h.sentTo(NORTH);
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
 
             // Assert
             assertAll(
                 () -> assertTrue(sentAtOnce.isEmpty(), "after a failure the node sends the peer nothing more for that federation, and no end notice because of the failure: " + describe(sentAtOnce)),
-                () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "a joining node joins again after the retry interval: " + describe(h.sentTo(NORTH))),
-                () -> assertEquals(1, h.sentTo(NORTH).size(), "the join request is all that is sent: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "after the retry interval a joining node probes the link that failed: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "a joining node joins again once that probe is answered: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(1, h.stanzasTo(NORTH).size(), "the join request is all that is sent besides the probe: " + describe(h.sentTo(NORTH))),
                 () -> assertEquals("true", fmucAttribute(h.joinRequestsTo(NORTH).get(0), "initial"), "the join carries the first-join marker, which makes the joined node replace its view of this node"));
         }
 
@@ -3816,7 +3824,7 @@ public class FMUCHandlerTest
         public void testJoinAfterAFailureIsAppliedByDifference() {
             // Arrange
             northFailedWithBenAndCyListed();
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again");
 
             // Act
@@ -3841,7 +3849,7 @@ public class FMUCHandlerTest
         public void testJoinAfterAFailureUpdatesAnOccupantWhosePresenceChanged() {
             // Arrange
             northFailedWithBenAndCyListed();
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
 
             // Act
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Changed while the link was down</status>"));
@@ -3861,7 +3869,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-needs-R56")
         public void testRefusalAfterAFailureRemovesTheOtherSidesOccupants() {
             northFailedWithBenAndCyListed();
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
 
             h.receive(refusal(NORTH, "No longer permitted."));
 
@@ -3881,16 +3889,19 @@ public class FMUCHandlerTest
             h.elapse(h.settings.get().linkTimeout().minusSeconds(3));
             final int removedEarly = h.room.removed.size();
             h.elapse(Duration.ofSeconds(6));
-            final int requestsByTheTimeout = h.joinRequestsTo(NORTH).size();
+            final int probesByTheTimeout = h.probesTo(NORTH).size();
             h.elapse(Duration.ofMinutes(3));
+            final int probesAfterTheLoss = h.probesTo(NORTH).size();
+            h.answerProbe(h.probesTo(NORTH).get(probesAfterTheLoss - 1));
 
             // Assert
             assertAll(
                 () -> assertEquals(0, removedEarly, "the peer's occupants stay listed until the link timeout has passed since the failure"),
                 () -> assertEquals(List.of("Ben", "Cy"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).sorted().collect(Collectors.toList()), "when the link timeout has passed without a join completing, the occupants known through the peer are removed"),
                 () -> assertTrue(h.room.removed.stream().allMatch(removal -> Integer.valueOf(333).equals(removal.statusCode())), "they are removed with status code 333: " + h.room.removed),
-                () -> assertTrue(requestsByTheTimeout >= 1, "the joining node tried to join again while the occupants stayed listed: " + describe(h.sentTo(NORTH))),
-                () -> assertTrue(h.joinRequestsTo(NORTH).size() > requestsByTheTimeout, "a joining node goes on retrying after the loss"));
+                () -> assertTrue(probesByTheTimeout >= 1, "the joining node tried to reach the peer again while the occupants stayed listed, with a probe of the link that failed: " + describe(h.sentTo(NORTH))),
+                () -> assertTrue(probesAfterTheLoss > probesByTheTimeout, "a joining node goes on retrying after the loss: it goes on probing the link"),
+                () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "and asks to join again once a probe is answered: " + describe(h.sentTo(NORTH))));
         }
 
         @Test
@@ -4009,8 +4020,10 @@ public class FMUCHandlerTest
         @Tag("fmuc-needs-R10")
         public void testJoinThatCompletesOneTickBeforeTheLinkTimeoutIsAppliedByDifferenceAndNoLeaveIsShown() {
             // Arrange
+            final Instant failedAt = h.now();
             northFailedWithBenAndCyListed();
-            h.elapse(h.settings.get().linkTimeout().minusSeconds(1));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().linkTimeout().minusSeconds(1));
+            h.elapse(Duration.between(h.now(), failedAt.plus(h.settings.get().linkTimeout().minusSeconds(1))));
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must have joined again within the link timeout: " + describe(h.sentTo(NORTH)));
 
             // Act
@@ -4036,10 +4049,13 @@ public class FMUCHandlerTest
             northFailedWithBenAndCyListed();
             h.elapse(h.settings.get().linkTimeout());
             assertEquals(2, h.room.removed.size(), "scenario: the peer's occupants must have been removed at the link timeout: " + h.room.events);
-            assertEquals(Phase.JOINING, outboundPhase(), "scenario: the join that the retry started must still be in progress");
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the room must still be Waiting, as no probe of the link was answered");
             h.forget();
 
             // Act
+            h.elapseUntilProbeIsAnswered(NORTH, Duration.ofMinutes(1));
+            assertEquals(Phase.JOINING, outboundPhase(), "scenario: the answered probe must have started a join");
+            h.forget();
             h.elapse(Duration.ofSeconds(2));
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
             h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
@@ -4635,7 +4651,7 @@ public class FMUCHandlerTest
             h.forget();
 
             // Act
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again");
             h.forget();
             h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
@@ -4751,7 +4767,7 @@ public class FMUCHandlerTest
             final Instant saidInTheNorth = h.now().plusSeconds(2);
 
             // Act
-            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
             h.forget();
             h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
             h.receive(h.peerHistory(NORTH, "Ben", BEN, "b1", "said in the north during the outage", UUID.randomUUID().toString(), saidInTheNorth));

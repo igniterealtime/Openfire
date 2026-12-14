@@ -95,7 +95,7 @@ public class FMUCHandler
         .build();
 
     /**
-     * How long a joining room waits for a complete answer to a join request.
+     * How long a joining room waits, without any progress of the answer, for a complete answer to a join request.
      */
     static final SystemProperty<Duration> JOIN_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
         .setKey("xmpp.muc.room.fmuc.join.timeout")
@@ -145,7 +145,7 @@ public class FMUCHandler
         .build();
 
     /**
-     * How long a probe may go unanswered before the link is regarded as failed.
+     * How long a probe may go unanswered, without any other progress on the link, before the link is regarded as failed.
      */
     static final SystemProperty<Duration> PROBE_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
         .setKey("xmpp.muc.room.fmuc.link.probe-timeout")
@@ -476,22 +476,22 @@ public class FMUCHandler
 
             final FMUCFederation outbound = state.getOutbound();
             if ( outbound != null ) {
-                final List<FMUCFederation.Action> actions = outbound.tick( now, s );
+                final List<FMUCFederation.Action> actions = outbound.tick( now, s, linkProgressOf( outbound ) );
                 changed |= !actions.isEmpty();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.JoinTimedOut ) {
-                        state.pending = null;
-                        Log.info( "(room: '{}'): No complete answer from '{}' within the join timeout. The room tries again later.", room.getJID(), outbound.getPeer() );
+                        // What arrived of the answer is kept: should the rest of it arrive after all, the join resumes
+                        // and completes with all of it (see FMUCSynchroniser#processWhileWaiting).
+                        Log.info( "(room: '{}'): Nothing arrived from '{}' for the join timeout while the room awaited the answer to its join request. The room keeps what arrived of the answer, probes the link, and asks again once a probe is answered.", room.getJID(), outbound.getPeer() );
                     } else if ( action instanceof FMUCFederation.RetryJoin ) {
-                        try {
-                            synchroniser.retryJoin( outbound );
-                        } catch ( final RuntimeException e ) {
-                            // Keep a retry scheduled, so that one failure to build a request does not stop the room
-                            // joining for good.
-                            Log.warn( "(room: '{}'): Could not send a join request to '{}'. The room tries again later.", room.getJID(), outbound.getPeer(), e );
-                            state.pending = null;
-                            outbound.joinFailed( FMUCCause.JOIN_REQUEST_NOT_SENT, now, s );
-                        }
+                        retryJoin( outbound, now, s );
+                    } else if ( action instanceof FMUCFederation.SendProbe && outbound.getPhase() == FMUCFederation.Phase.WAITING && !synchroniser.wouldAskAgain( outbound ) ) {
+                        // The outbound peer was changed or cleared, or the room has no occupant left for it: there is
+                        // no link to probe, and the retry ends the federation or joins the new peer.
+                        retryJoin( outbound, now, s );
+                    } else if ( action instanceof FMUCFederation.SendProbe && outbound.getPhase() == FMUCFederation.Phase.WAITING ) {
+                        Log.debug( "(room: '{}'): Nothing was heard from '{}' since the link failed. Probing the link before asking to join again.", room.getJID(), outbound.getPeer() );
+                        actOnLinkAction( outbound, action );
                     } else if ( action instanceof FMUCFederation.Lost ) {
                         Log.info( "(room: '{}'): The link timeout passed without the federation with '{}' being re-established. Its occupants are removed.", room.getJID(), outbound.getPeer() );
                         removeOccupantsThrough( outbound.getPeer(), STATUS_REMOVED_BY_FAILURE );
@@ -506,7 +506,7 @@ public class FMUCHandler
                     synchroniser.removeUnconfirmed( inbound );
                     changed = true;
                 }
-                final List<FMUCFederation.Action> actions = inbound.tick( now, s );
+                final List<FMUCFederation.Action> actions = inbound.tick( now, s, linkProgressOf( inbound ) );
                 changed |= !actions.isEmpty();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.Lost ) {
@@ -524,8 +524,42 @@ public class FMUCHandler
     }
 
     /**
-     * Carries out an action about the link of a federation: sends a probe (R54, R58), or records that the federation
-     * was interrupted (R56).
+     * Returns when repair traffic last moved on the link to the server of a federation's peer: the progress, other
+     * than stanzas of the peer room itself, from which the deadlines of the link are measured.
+     *
+     * @param federation the federation.
+     * @return when the peer's server last confirmed a window of repair stanzas or sent the ping that follows one of
+     * its own, or null when it never did.
+     */
+    @Nullable
+    private Instant linkProgressOf( @Nonnull final FMUCFederation federation )
+    {
+        return transmitter.linkProgress( federation.getPeer().getDomain() );
+    }
+
+    /**
+     * Sends a new join request to the outbound peer, or ends the federation when the room has no occupant left for
+     * it (R14). A request that cannot be built leaves a retry scheduled, so that one failure does not stop the room
+     * joining for good.
+     *
+     * @param outbound the federation with the outbound peer, which is Waiting.
+     * @param now the current time.
+     * @param s the settings.
+     */
+    private void retryJoin( @Nonnull final FMUCFederation outbound, @Nonnull final Instant now, @Nonnull final FMUCSettings s )
+    {
+        try {
+            synchroniser.retryJoin( outbound );
+        } catch ( final RuntimeException e ) {
+            Log.warn( "(room: '{}'): Could not send a join request to '{}'. The room tries again later.", room.getJID(), outbound.getPeer(), e );
+            state.pending = null;
+            outbound.joinFailed( FMUCCause.JOIN_REQUEST_NOT_SENT, now, s );
+        }
+    }
+
+    /**
+     * Carries out an action about the link of a federation: sends a probe (R14, R54, R58), or records that the
+     * federation was interrupted (R56).
      *
      * @param federation the federation that returned the action.
      * @param action the action.
@@ -621,10 +655,17 @@ public class FMUCHandler
     private void linkFailed( @Nonnull final FMUCFederation federation, @Nonnull final String cause )
     {
         final Instant now = clock.instant();
+        // Whatever was sent into the link may be lost: the room probes it before it asks to join again (R14).
+        federation.linkWentSilent();
         if ( federation.getRole() == FMUCFederation.Role.JOINING && federation.getPhase() == FMUCFederation.Phase.JOINING ) {
             state.pending = null;
             federation.joinFailed( cause, now, settings.get() );
             Log.info( "(room: '{}'): The join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
+            return;
+        }
+        if ( federation.getPhase() == FMUCFederation.Phase.WAITING && federation.hasPendingProbe() ) {
+            federation.probeBeforeJoinFailed( now, settings.get() );
+            Log.debug( "(room: '{}'): The probe that precedes a join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
             return;
         }
         final List<FMUCFederation.Action> actions = federation.failure( cause, now, settings.get() );
@@ -656,25 +697,37 @@ public class FMUCHandler
             if ( federation == null ) {
                 return false;
             }
+            final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
             if ( !federation.isProbePending( answer.getID() ) ) {
                 Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
+                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && ( condition == null || !LINK_FAILURES.contains( condition ) ) ) {
+                    // It confirms nothing, but it came from the peer's server: a room that waits to join again into a
+                    // link that it had not heard from need not wait any longer (R14). After a silent outage the
+                    // answers to the probes sent during it arrive together, the pending one not always among them.
+                    federation.received( clock.instant(), null );
+                    updateTicker();
+                }
                 return true;
             }
-            final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
             if ( condition != null && LINK_FAILURES.contains( condition ) ) {
                 linkFailed( federation, FMUCCause.returnedWithError( "probe", condition.toXMPP() ) );
                 updateTicker();
                 return true;
             }
-            if ( condition == PacketError.Condition.item_not_found ) {
+            if ( condition == PacketError.Condition.item_not_found && federation.getPhase() != FMUCFederation.Phase.WAITING ) {
                 // The peer room no longer exists (R78): this is read as an end notice from it (R52).
                 Log.info( "(room: '{}'): '{}' answered a probe with 'item-not-found': the room no longer exists. This is taken as an end notice.", room.getJID(), answer.getFrom() );
                 endNoticeReceived( federation );
                 updateTicker();
                 return true;
             }
-            federation.probeAnswered( answer.getID(), clock.instant() );
-            Log.trace( "(room: '{}'): '{}' answered a probe.", room.getJID(), answer.getFrom() );
+            final Instant now = clock.instant();
+            if ( federation.probeAnswered( answer.getID(), now ) ) {
+                Log.debug( "(room: '{}'): '{}' answered the probe that precedes a join request: the link works. Asking to join again.", room.getJID(), answer.getFrom() );
+                retryJoin( federation, now, settings.get() );
+            } else {
+                Log.trace( "(room: '{}'): '{}' answered a probe.", room.getJID(), answer.getFrom() );
+            }
             updateTicker();
             return true;
         }
@@ -761,15 +814,18 @@ public class FMUCHandler
             final Instant now = clock.instant();
             final FMUCFederation outbound = state.getOutbound();
             if ( outbound != null && outbound.getPeer().equals( peer ) && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
-                if ( outbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
+                if ( outbound.getPhase() == FMUCFederation.Phase.FEDERATED || outbound.getPhase() == FMUCFederation.Phase.WAITING ) {
+                    // While Waiting it shows that the link works, so that the room need not probe it before it asks
+                    // to join again (R14).
                     outbound.received( now, null );
+                    updateTicker();
                 }
                 return;
             }
             final FMUCFederation inbound = state.getInbound( peer );
             if ( inbound != null && inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
                 inbound.received( now, null );
-                inbound.peerActive();
+                inbound.peerActive( now );
                 // A node probes only after its presences of R12, so anything it did not announce again by now is gone (R15).
                 if ( inbound.isConfirming() ) {
                     synchroniser.removeUnconfirmed( inbound );
@@ -1468,6 +1524,12 @@ public class FMUCHandler
                     processLiveTraffic( outbound, stanza, parsed );
                 }
                 break;
+            case WAITING:
+                if ( synchroniser.processWhileWaiting( outbound, stanza, parsed ) ) {
+                    break;
+                }
+                Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                break;
             default:
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}', which this room awaits to join again: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
@@ -1641,7 +1703,7 @@ public class FMUCHandler
             synchroniser.processJoinRequestFromFederatedNode( inbound, (Presence) stanza, parsed );
             return;
         }
-        inbound.peerActive();
+        inbound.peerActive( clock.instant() );
         processLiveTraffic( inbound, stanza, parsed );
     }
 
@@ -2441,15 +2503,21 @@ public class FMUCHandler
      * has to remember to send what was queued.
      *
      * A stanza that the sender refuses, because too many stanzas wait for the peer server, is dropped. The sender logs
-     * that, and its backlog view shows it.
+     * that, and its backlog view shows it. The peer room then misses a stanza, which nothing but a join repairs: when
+     * the room has a federation with the room that the stanza is addressed to, this is a failure of its link (R55).
      *
      * @param stanza the stanza.
      * @param traffic whether the stanza is live traffic or part of a repair, which is paced.
      */
     void send( @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
-        if ( !transmitter.submit( stanza, traffic ) ) {
-            Log.debug( "(room: '{}'): A stanza to '{}' was dropped: too many stanzas wait to be sent to that server.", room.getJID(), stanza.getTo() );
+        if ( transmitter.submit( stanza, traffic ) ) {
+            return;
+        }
+        Log.debug( "(room: '{}'): A stanza to '{}' was dropped: too many stanzas wait to be sent to that server.", room.getJID(), stanza.getTo() );
+        final FMUCFederation federation = stanza.getTo() == null ? null : federationWith( stanza.getTo().asBareJID() );
+        if ( federation != null ) {
+            linkFailed( federation, FMUCCause.SEND_QUEUE_FULL );
         }
     }
 

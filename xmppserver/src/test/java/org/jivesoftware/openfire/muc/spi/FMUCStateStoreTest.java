@@ -118,7 +118,7 @@ public class FMUCStateStoreTest
         live.setType(Message.Type.groupchat);
         live.setBody("Now");
         final FMUCState state = new FMUCState();
-        state.pending = new FMUCState.PendingAnswer(author, "Ada");
+        state.pending = new FMUCState.PendingAnswer(author, "Ada", "fmuc-join-1");
         state.pending.presences.put(new JID("bea@north.example/phone"), presence);
         state.pending.history.add(history);
         state.pending.held.add(live);
@@ -143,6 +143,7 @@ public class FMUCStateStoreTest
         assertAll(
             () -> assertEquals(author, pending.requestAuthor, "the author of the join request is kept"),
             () -> assertEquals("Ada", pending.requestNickname, "the nickname of the join request is kept"),
+            () -> assertEquals("fmuc-join-1", pending.requestId, "the id of the join request is kept"),
             () -> assertTrue(pending.sawTimestamp, "whether the peer sent a timestamp is kept"),
             () -> assertEquals(1, presences.size(), "the presence of the answer is kept"),
             () -> assertEquals(presence.toXML(), presences.get(0).toXML(), "the presence is kept as it arrived"),

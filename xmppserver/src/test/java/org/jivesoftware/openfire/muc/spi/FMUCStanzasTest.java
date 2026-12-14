@@ -912,6 +912,22 @@ public class FMUCStanzasTest
     }
 
     @Test
+    @Tag("fmuc-R84")
+    public void testSubjectEchoingAnotherJoinRequestIsAnAnswerToAnEarlierRequest() {
+        // Arrange
+        final String latest = FMUCStanzas.JOIN_REQUEST_ID_PREFIX + "latest";
+        final String subject = "<message from='orchard@rooms.north.example' to='harbour@talk.south.example' type='groupchat'%s><subject>Site link trials</subject></message>";
+
+        // Act and assert
+        assertAll(
+            () -> assertTrue(FMUCStanzas.answersAnEarlierJoinRequest(message(String.format(subject, " id='" + FMUCStanzas.JOIN_REQUEST_ID_PREFIX + "earlier'")), latest), "a subject that echoes the id of another join request answers an earlier request"),
+            () -> assertFalse(FMUCStanzas.answersAnEarlierJoinRequest(message(String.format(subject, " id='" + latest + "'")), latest), "a subject that echoes the latest request's id answers that request"),
+            () -> assertFalse(FMUCStanzas.answersAnEarlierJoinRequest(message(String.format(subject, "")), latest), "a subject without an id, from a peer that does not echo, is not taken for an earlier answer"),
+            () -> assertFalse(FMUCStanzas.answersAnEarlierJoinRequest(message(String.format(subject, " id='subject-7'")), latest), "a subject whose id is not that of a join request is not taken for an earlier answer"),
+            () -> assertFalse(FMUCStanzas.answersAnEarlierJoinRequest(message(String.format(subject, " id='" + FMUCStanzas.JOIN_REQUEST_ID_PREFIX + "earlier'")), null), "with no request id to compare, no subject is taken for an earlier answer"));
+    }
+
+    @Test
     @Tag("fmuc-R43")
     public void testParsingNeverThrowsAndNeverReturnsNull() {
         // Act

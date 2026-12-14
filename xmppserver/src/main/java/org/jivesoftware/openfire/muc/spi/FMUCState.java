@@ -103,9 +103,20 @@ final class FMUCState implements Serializable
          */
         boolean sawTimestamp;
 
+        /**
+         * The id of the join request that this answer is for, which a peer of this profile echoes on the subject that
+         * completes its answer (R84), or null when it is not known.
+         */
+        final String requestId;
+
         PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname) {
+            this(requestAuthor, requestNickname, null);
+        }
+
+        PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname, final String requestId) {
             this.requestAuthor = requestAuthor;
             this.requestNickname = requestNickname;
+            this.requestId = requestId;
         }
 
         /**
@@ -120,7 +131,7 @@ final class FMUCState implements Serializable
             return new SerialForm(requestAuthor, requestNickname, presenceXml,
                 history.stream().map(Packet::toXML).collect(Collectors.toCollection(ArrayList::new)),
                 held.stream().map(Packet::toXML).collect(Collectors.toCollection(ArrayList::new)),
-                sawTimestamp);
+                sawTimestamp, requestId);
         }
 
         /**
@@ -145,9 +156,10 @@ final class FMUCState implements Serializable
      * @param history the history messages of the answer.
      * @param held the live traffic that arrived during the join.
      * @param sawTimestamp whether any stanza from the peer since the request carried a timestamp.
+     * @param requestId the id of the join request that the answer is for, or null when it is not known.
      */
     record SerialForm(JID requestAuthor, String requestNickname, LinkedHashMap<JID, String> presences,
-                      ArrayList<String> history, ArrayList<String> held, boolean sawTimestamp) implements Serializable
+                      ArrayList<String> history, ArrayList<String> held, boolean sawTimestamp, String requestId) implements Serializable
     {
         @Serial
         private static final long serialVersionUID = 1L;
@@ -159,7 +171,7 @@ final class FMUCState implements Serializable
          */
         @Serial
         private Object readResolve() {
-            final PendingAnswer answer = new PendingAnswer(requestAuthor, requestNickname);
+            final PendingAnswer answer = new PendingAnswer(requestAuthor, requestNickname, requestId);
             presences.forEach((author, xml) -> {
                 if (FMUCStanzas.fromXml(xml) instanceof Presence presence) {
                     answer.presences.put(author, presence);

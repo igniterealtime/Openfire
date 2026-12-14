@@ -536,10 +536,13 @@ public class FMUCRoomAdapterTest
         outbox.sent.clear();
 
         // Act: the room joins again, and NORTH answers with twenty messages of its history from before the failure.
-        for (int i = 0; i < FMUCSettings.defaults().retryInitial().toSeconds() + 2 && outbox.sent.stream().noneMatch(FMUCTestHarness::isJoinRequest); i++) {
+        for (int i = 0; i < FMUCSettings.defaults().retryInitial().toSeconds() + 2 && outbox.sent.stream().noneMatch(FMUCTestHarness::isProbe); i++) {
             clock.advance(Duration.ofSeconds(1));
             handler.tick(clock.instant());
         }
+        // The room probes the link that failed before it asks to join again; NORTH answers the probe.
+        final Packet probe = outbox.sent.stream().filter(FMUCTestHarness::isProbe).findFirst().orElseThrow(() -> new AssertionError("scenario: the room must probe the link to NORTH: " + FMUCTestHarness.describe(outbox.sent)));
+        handler.processProbeAnswer(IQ.createResultIQ((IQ) probe));
         assertTrue(outbox.sent.stream().anyMatch(FMUCTestHarness::isJoinRequest), "scenario: the room must join NORTH again: " + FMUCTestHarness.describe(outbox.sent));
         outbox.sent.clear();
         handler.process(FMUCTestHarness.parse(presenceOfBen()));
@@ -623,10 +626,13 @@ public class FMUCRoomAdapterTest
         // Act: the room joins again, and NORTH answers with twenty-five messages said on its side while the link was down,
         // each newer than anything the room holds, so that merging them leaves none of the room's own messages in its
         // history.
-        for (int i = 0; i < FMUCSettings.defaults().retryInitial().toSeconds() + 2 && outbox.sent.stream().noneMatch(FMUCTestHarness::isJoinRequest); i++) {
+        for (int i = 0; i < FMUCSettings.defaults().retryInitial().toSeconds() + 2 && outbox.sent.stream().noneMatch(FMUCTestHarness::isProbe); i++) {
             clock.advance(Duration.ofSeconds(1));
             handler.tick(clock.instant());
         }
+        // The room probes the link that failed before it asks to join again; NORTH answers the probe.
+        final Packet probe = outbox.sent.stream().filter(FMUCTestHarness::isProbe).findFirst().orElseThrow(() -> new AssertionError("scenario: the room must probe the link to NORTH: " + FMUCTestHarness.describe(outbox.sent)));
+        handler.processProbeAnswer(IQ.createResultIQ((IQ) probe));
         assertTrue(outbox.sent.stream().anyMatch(FMUCTestHarness::isJoinRequest), "scenario: the room must join NORTH again: " + FMUCTestHarness.describe(outbox.sent));
         outbox.sent.clear();
         final Instant newestHere = newestStampInTheRoomsHistory();

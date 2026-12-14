@@ -188,6 +188,26 @@ public interface FMUCRoom
     void removeLocalOccupantForConflict(MUCOccupant occupant);
 
     /**
+     * Removes a local occupant that a moderator of another node kicked there (R87), showing the kick to the user and
+     * to the local occupants.
+     *
+     * @param occupant the local occupant.
+     * @param actorNickname the nickname of the moderator, or null.
+     * @param reason the reason that the moderator gave, or null.
+     */
+    void kickLocalOccupant(MUCOccupant occupant, String actorNickname, String reason);
+
+    /**
+     * Tells a local occupant, in a message from the room, that a moderator of another node removed it there and that
+     * this room did not carry out that kick (R87).
+     *
+     * @param occupant the local occupant.
+     * @param peer the bare address of the node.
+     * @param actorNickname the nickname of the moderator, or null.
+     */
+    void tellOfRemoteKick(MUCOccupant occupant, JID peer, String actorNickname);
+
+    /**
      * Delivers a groupchat message that was accepted from another node: to the local occupants, to the history and
      * conversation log of the room, and to the listeners for room events.
      *

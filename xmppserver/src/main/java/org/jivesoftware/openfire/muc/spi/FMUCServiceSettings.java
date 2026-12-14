@@ -37,8 +37,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The FMUC settings of one group chat service (R85, R86): its defaults for the timing settings, its overrides of them
- * for each peer server, and the presence extensions it leaves out of what it relays.
+ * The FMUC settings of one group chat service (R85, R86, R87): its defaults for the timing settings, its overrides of
+ * them for each peer server, the presence extensions it leaves out of what it relays, and whether its rooms carry out a
+ * kick that a federated room announces for one of their own occupants.
  *
  * Each timing setting that governs the federations with a peer is resolved as the override for that peer, else the
  * service's default, else the server-wide system property. An override is kept for a domain: it applies to the
@@ -46,11 +47,17 @@ import java.util.regex.Pattern;
  * its group chat services, and one for a group chat service's own domain wins over the one for its server. With
  * nothing set, the server-wide settings apply, as they did before these settings existed.
  *
+ * Whether a room carries out a kick announced by a federated room is resolved as the room's own setting, else the
+ * override for the peer (found as the timing overrides are), else the service's default, which is on. Each level
+ * overrides the one below it in both directions.
+ *
  * Everything is stored as properties of the group chat service, so no table or column is added: a service default as
  * {@code fmuc.timing.<setting>}, in whole seconds, and the overrides for a peer as one property
- * {@code fmuc.peer.<domain>} that lists them as {@code <setting>=<seconds>} separated by commas. A setting is named as
- * its system property is, without the prefix {@code xmpp.muc.room.fmuc.}. The settings are read each time a room needs
- * them, so a change takes effect at once.
+ * {@code fmuc.peer.<domain>} that lists them as {@code <setting>=<seconds>} separated by commas, with
+ * {@code remote-kicks=true} or {@code remote-kicks=false} among them for the kick setting. A setting is named as its
+ * system property is, without the prefix {@code xmpp.muc.room.fmuc.}. The service's kick default is
+ * {@code fmuc.remote-kicks} (stored only when off) and a room's own kick setting {@code fmuc.room-remote-kicks.<room>}.
+ * The settings are read each time a room needs them, so a change takes effect at once.
  *
  * Used by the group chat service's FMUC settings page of the admin console.
  *
@@ -71,9 +78,32 @@ public final class FMUCServiceSettings
     static final String PEER_PREFIX = "fmuc.peer.";
 
     /**
+     * The name of the service property that holds the service's default for kicks announced by federated rooms; it is
+     * stored only when that default is off.
+     */
+    static final String REMOTE_KICKS_PROPERTY = "fmuc.remote-kicks";
+
+    /**
+     * The start of the name of the service property that holds a room's own setting for kicks announced by federated
+     * rooms; the room's name follows.
+     */
+    static final String ROOM_REMOTE_KICKS_PREFIX = "fmuc.room-remote-kicks.";
+
+    /**
+     * The name of the kick setting among the overrides for a peer.
+     */
+    static final String REMOTE_KICKS_KEY = "remote-kicks";
+
+    /**
      * The longest name that a service property can have.
      */
     private static final int MAX_PROPERTY_NAME_LENGTH = 100;
+
+    /**
+     * The longest name of a room that can have a kick setting of its own: the name of the service property that holds
+     * it must fit.
+     */
+    public static final int MAX_ROOM_NAME_LENGTH = MAX_PROPERTY_NAME_LENGTH - ROOM_REMOTE_KICKS_PREFIX.length();
 
     /**
      * The longest peer domain for which overrides can be kept: the name of the service property that holds them must
@@ -282,16 +312,48 @@ public final class FMUCServiceSettings
      */
     @Nonnull
     private Map<Timing, Duration> overridesApplyingTo(@Nonnull final String peerDomain) {
+        final Map.Entry<String, String> stored = storedOverridesApplyingTo(peerDomain);
+        return stored == null ? Map.of() : parseOverrides(stored.getKey(), stored.getValue());
+    }
+
+    /**
+     * Returns the domain and stored value of the overrides that apply to a peer's domain: those kept for the domain
+     * itself, else for the nearest of its parent domains that has any, or null when none applies.
+     */
+    @Nullable
+    private Map.Entry<String, String> storedOverridesApplyingTo(@Nonnull final String peerDomain) {
         String domain = peerDomain.toLowerCase(Locale.ROOT);
         while (!domain.isEmpty()) {
             final String value = store.get(PEER_PREFIX + domain);
             if (value != null) {
-                return parseOverrides(domain, value);
+                return Map.entry(domain, value);
             }
             final int dot = domain.indexOf('.');
             domain = dot < 0 ? "" : domain.substring(dot + 1);
         }
-        return Map.of();
+        return null;
+    }
+
+    /**
+     * Returns whether a room of the service carries out a kick that a federated room of a peer announced for one of the
+     * room's own occupants (R87): the room's own setting, else the kick setting among the overrides that apply to the
+     * peer (found as for the timing settings), else the service's default, which is on.
+     *
+     * @param roomName the name of the room.
+     * @param peerDomain the domain of the group chat service of the room that announced the kick.
+     * @return true when the kick is carried out.
+     */
+    boolean carriesOutRemoteKicks(@Nonnull final String roomName, @Nonnull final String peerDomain) {
+        final Boolean room = getRoomRemoteKicks(roomName);
+        if (room != null) {
+            return room;
+        }
+        final Map.Entry<String, String> peer = storedOverridesApplyingTo(peerDomain);
+        final Boolean forPeer = peer == null ? null : parseRemoteKicks(peer.getValue());
+        if (forPeer != null) {
+            return forPeer;
+        }
+        return getServiceRemoteKicks();
     }
 
     // ================================================================================================================
@@ -359,7 +421,29 @@ public final class FMUCServiceSettings
     }
 
     /**
-     * Sets the overrides for a peer, replacing any it had. An empty map removes the peer's overrides.
+     * Returns the kick setting of the service for each peer that has one (R87).
+     *
+     * @return whether a room carries out a kick announced by a room of the peer, by peer domain, in the order of the
+     * domains; a peer whose overrides do not set it is not listed.
+     */
+    @Nonnull
+    public SortedMap<String, Boolean> getPeerRemoteKicks() {
+        final SortedMap<String, Boolean> kicks = new TreeMap<>();
+        for (final String name : store.names()) {
+            if (name.startsWith(PEER_PREFIX)) {
+                final String value = store.get(name);
+                final Boolean kick = value == null ? null : parseRemoteKicks(value);
+                if (kick != null) {
+                    kicks.put(name.substring(PEER_PREFIX.length()), kick);
+                }
+            }
+        }
+        return Collections.unmodifiableSortedMap(kicks);
+    }
+
+    /**
+     * Sets the timing overrides for a peer, replacing any it had and keeping its kick setting. With no timing override
+     * and no kick setting, the peer's overrides are removed.
      *
      * @param peerDomain the domain of the peer, as {@link #normalisePeerDomain(String)} returns it.
      * @param overrides the overrides, each a whole number of seconds from {@link #MIN_SECONDS} to {@link #MAX_SECONDS}.
@@ -367,11 +451,28 @@ public final class FMUCServiceSettings
      * already has overrides for {@link #MAX_PEERS} other peers.
      */
     public void setPeerOverride(@Nonnull final String peerDomain, @Nonnull final Map<Timing, Duration> overrides) {
+        final String stored = store.get(PEER_PREFIX + peerDomain);
+        setPeerOverride(peerDomain, overrides, stored == null ? null : parseRemoteKicks(stored));
+    }
+
+    /**
+     * Sets the overrides for a peer, replacing any it had: its timing overrides and whether a room carries out a kick
+     * announced by a room of the peer (R87). With no timing override and no kick setting, the peer's overrides are
+     * removed.
+     *
+     * @param peerDomain the domain of the peer, as {@link #normalisePeerDomain(String)} returns it.
+     * @param overrides the overrides, each a whole number of seconds from {@link #MIN_SECONDS} to {@link #MAX_SECONDS}.
+     * @param remoteKicks whether kicks announced by the peer's rooms are carried out, or null to leave that to the
+     * service's default.
+     * @throws IllegalArgumentException when the domain cannot be stored, a duration is out of bounds, or the service
+     * already has overrides for {@link #MAX_PEERS} other peers.
+     */
+    public void setPeerOverride(@Nonnull final String peerDomain, @Nonnull final Map<Timing, Duration> overrides, @Nullable final Boolean remoteKicks) {
         final String domain = normalisePeerDomain(peerDomain);
         if (domain == null || !domain.equals(peerDomain)) {
             throw new IllegalArgumentException("Not a domain for which overrides can be kept: " + peerDomain);
         }
-        if (overrides.isEmpty()) {
+        if (overrides.isEmpty() && remoteKicks == null) {
             removePeerOverride(domain);
             return;
         }
@@ -390,7 +491,74 @@ public final class FMUCServiceSettings
                 value.append(timing.getKey()).append('=').append(duration.toSeconds());
             }
         }
+        if (remoteKicks != null) {
+            if (value.length() > 0) {
+                value.append(',');
+            }
+            value.append(REMOTE_KICKS_KEY).append('=').append(remoteKicks);
+        }
         store.set(name, value.toString());
+    }
+
+    /**
+     * Returns the service's default for whether its rooms carry out a kick announced by a federated room (R87).
+     *
+     * @return the default, which is true unless it was switched off.
+     */
+    public boolean getServiceRemoteKicks() {
+        return !"false".equals(store.get(REMOTE_KICKS_PROPERTY));
+    }
+
+    /**
+     * Sets the service's default for whether its rooms carry out a kick announced by a federated room (R87). The
+     * default, on, is kept by storing nothing.
+     *
+     * @param carriedOut whether such kicks are carried out.
+     */
+    public void setServiceRemoteKicks(final boolean carriedOut) {
+        if (carriedOut) {
+            if (store.get(REMOTE_KICKS_PROPERTY) != null) {
+                store.delete(REMOTE_KICKS_PROPERTY);
+            }
+        } else if (!"false".equals(store.get(REMOTE_KICKS_PROPERTY))) {
+            store.set(REMOTE_KICKS_PROPERTY, "false");
+        }
+    }
+
+    /**
+     * Returns a room's own setting for whether it carries out a kick announced by a federated room (R87).
+     *
+     * @param roomName the name of the room.
+     * @return the setting, or null when the room has none and the peer's override or the service's default applies.
+     */
+    @Nullable
+    public Boolean getRoomRemoteKicks(@Nonnull final String roomName) {
+        if (roomName.length() > MAX_ROOM_NAME_LENGTH) {
+            return null;
+        }
+        final String value = store.get(ROOM_REMOTE_KICKS_PREFIX + roomName);
+        return value == null ? null : parseBoolean(value);
+    }
+
+    /**
+     * Sets a room's own setting for whether it carries out a kick announced by a federated room (R87).
+     *
+     * @param roomName the name of the room.
+     * @param carriedOut the setting, or null to remove it, so that the peer's override or the service's default applies.
+     * @throws IllegalArgumentException when the room's name is longer than {@link #MAX_ROOM_NAME_LENGTH}.
+     */
+    public void setRoomRemoteKicks(@Nonnull final String roomName, @Nullable final Boolean carriedOut) {
+        if (roomName.isEmpty() || roomName.length() > MAX_ROOM_NAME_LENGTH) {
+            throw new IllegalArgumentException("Not a room for which a setting can be kept: " + roomName);
+        }
+        final String name = ROOM_REMOTE_KICKS_PREFIX + roomName;
+        if (carriedOut == null) {
+            if (store.get(name) != null) {
+                store.delete(name);
+            }
+        } else if (!carriedOut.toString().equals(store.get(name))) {
+            store.set(name, carriedOut.toString());
+        }
     }
 
     /**
@@ -531,6 +699,9 @@ public final class FMUCServiceSettings
         final EnumMap<Timing, Duration> overrides = new EnumMap<>(Timing.class);
         for (final String entry : entries(value)) {
             final int equals = entry.indexOf('=');
+            if (equals >= 0 && REMOTE_KICKS_KEY.equals(entry.substring(0, equals).trim())) {
+                continue;
+            }
             final Timing timing = equals < 0 ? null : Timing.ofKey(entry.substring(0, equals).trim());
             final Duration duration = timing == null ? null : parseSeconds(entry.substring(equals + 1));
             if (duration == null) {
@@ -540,5 +711,32 @@ public final class FMUCServiceSettings
             overrides.put(timing, duration);
         }
         return overrides;
+    }
+
+    /**
+     * Returns the kick setting among a peer's stored overrides, or null when they do not set it.
+     */
+    @Nullable
+    private static Boolean parseRemoteKicks(@Nonnull final String value) {
+        for (final String entry : entries(value)) {
+            final int equals = entry.indexOf('=');
+            if (equals >= 0 && REMOTE_KICKS_KEY.equals(entry.substring(0, equals).trim())) {
+                return parseBoolean(entry.substring(equals + 1));
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static Boolean parseBoolean(@Nonnull final String value) {
+        final String trimmed = value.trim();
+        if ("true".equals(trimmed)) {
+            return true;
+        }
+        if ("false".equals(trimmed)) {
+            return false;
+        }
+        Log.debug("Ignoring a stored FMUC kick setting that is neither true nor false: {}", value);
+        return null;
     }
 }

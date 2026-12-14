@@ -27,6 +27,7 @@ import org.xmpp.packet.JID;
 import javax.annotation.Nonnull;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.Set;
 import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
@@ -106,6 +107,17 @@ final class FMUCTicker
         if (rooms.remove(room.asBareJID())) {
             cancelWhenIdle();
         }
+    }
+
+    /**
+     * Returns the rooms that have a deadline. Every room with a Federated federation is among them, as its link is
+     * probed when idle (R58).
+     *
+     * @return a view of the bare addresses of the rooms, which changes as rooms register and deregister.
+     */
+    @Nonnull
+    Set<JID> getRooms() {
+        return Collections.unmodifiableSet(rooms);
     }
 
     private synchronized void schedule() {

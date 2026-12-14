@@ -28,8 +28,8 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.refusal;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.doThrow;
 
 /**
  * Verifies that a joining room keeps a retry scheduled when a join request cannot be built, so that one failure does
@@ -64,7 +64,8 @@ public class FederatedRoomRetryTest
         // Arrange
         final MUCOccupant ada = h.localJoins("Ada");
         h.receive(refusal(NORTH, "No."));
-        doThrow(new IllegalStateException("cannot read the presence")).when(ada).getPresence();
+        h.room.entry(ada).presence = FederatedRoomFaultTest.unreadablePresence();
+        assertThrows(IllegalStateException.class, ada::getPresence, "scenario: the occupant's presence must not be readable");
 
         // Act
         h.elapse(h.settings.get().retryInitial().plusSeconds(2));

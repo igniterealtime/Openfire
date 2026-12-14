@@ -26,6 +26,7 @@ import org.jivesoftware.openfire.cluster.ClusterEventListener;
 import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.cluster.NodeID;
 import org.jivesoftware.openfire.disco.*;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.group.ConcurrentGroupList;
 import org.jivesoftware.openfire.group.GroupAwareList;
 import org.jivesoftware.openfire.group.GroupJID;
@@ -147,6 +148,13 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
      * Responsible for maintaining the in-memory collection of MUCRooms for this service.
      */
     private final LocalMUCRoomManager localMUCRoomManager;
+
+    /**
+     * Tells the FMUC handlers of the rooms of this service that a server-to-server session closed (R58). Does nothing
+     * but register a close listener on each new server connection while FMUC is switched off for the server. Null until
+     * the service is initialised.
+     */
+    private FederationServerSessionListener fmucServerSessionListener;
 
     /**
      * Responsible for maintaining the in-memory collection of MUCUsers for this service.
@@ -1778,6 +1786,12 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         enableService( false, false );
         ClusterManager.removeListener(this);
         MUCEventDispatcher.removeListener(occupantManager);
+        if (fmucServerSessionListener != null) {
+            ServerSessionEventDispatcher.removeListener(fmucServerSessionListener);
+            // The close listeners it registered on connections stay until those close, and do nothing from now on.
+            fmucServerSessionListener.stop();
+            fmucServerSessionListener = null;
+        }
         // Sends what FMUC has queued, then stops its sending thread. The thread is shared by every service and started
         // again when another service sends; it was never started when FMUC was not used.
         FMUCSendExecutor.getInstance().shutdown();
@@ -2752,6 +2766,15 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         muclumbusSearchHandler = new IQMuclumbusSearchHandler(this);
         mucVCardHandler = new IQMUCvCardHandler(this);
         MUCEventDispatcher.addListener(occupantManager);
+        // R58: a closed server-to-server session makes a Federated room of this service probe its peer. The listener
+        // registers a close listener on the connection of each server session that is announced as created; that close
+        // listener returns at once while FMUC is switched off for the server. Rooms are acted on by the task engine,
+        // not by the thread that closes the connection, and only rooms in memory are looked at.
+        if (fmucServerSessionListener == null) {
+            fmucServerSessionListener = new FederationServerSessionListener(getServiceDomain(), FMUCTicker.getInstance()::getRooms,
+                this::getChatRoomLock, localMUCRoomManager::get, this::syncChatRoom, TaskEngine.getInstance()::submit);
+            ServerSessionEventDispatcher.addListener(fmucServerSessionListener);
+        }
 
         // Ensure that cluster events are handled in RoutingTableImpl first (due to higher listener sequence here)
         ClusterManager.addListener(this, 0);

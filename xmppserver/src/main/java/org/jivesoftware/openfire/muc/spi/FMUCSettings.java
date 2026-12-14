@@ -44,7 +44,7 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             Duration.ofSeconds(5),
             Duration.ofMinutes(5),
             Duration.ofSeconds(30),
-            Duration.ofMinutes(2)
+            Duration.ofSeconds(10)
         );
     }
 
@@ -80,7 +80,8 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
 
     /**
      * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, and the
-     * maximum retry interval no shorter than the initial one. A missing duration takes its default.
+     * maximum retry interval no shorter than the initial one. A missing duration takes its
+     * default.
      *
      * @return the settings within bounds.
      */
@@ -95,7 +96,8 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             bound(confirmDelay, d.confirmDelay),
             bound(probeInterval, d.probeInterval),
             bound(probeTimeout, d.probeTimeout),
-            bound(linkTimeout, d.linkTimeout));
+            bound(linkTimeout, d.linkTimeout)
+        );
     }
 
     private static Duration bound(final Duration value, final Duration defaultValue) {

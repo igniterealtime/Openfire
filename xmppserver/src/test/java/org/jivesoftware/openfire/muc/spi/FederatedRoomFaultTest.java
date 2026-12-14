@@ -32,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.doThrow;
 
 /**
  * Verifies that a fault inside FMUC does not stop a room: an error thrown while one stanza is sent does not stop later
@@ -89,11 +88,24 @@ public class FederatedRoomFaultTest
     public void testExceptionWhileStartingAFederationDoesNotReachTheCaller() {
         // Arrange
         final MUCOccupant ada = h.addLocalOccupant("Ada", "");
-        doThrow(new IllegalStateException("cannot read the presence")).when(ada).getPresence();
+        h.room.entry(ada).presence = unreadablePresence();
 
         // Act, Assert
         assertAll(
             () -> assertDoesNotThrow(() -> h.handler.join(ada), "an FMUC fault must not stop a user's join (R8)"),
             () -> assertDoesNotThrow(() -> h.handler.propagate(new Presence(), ada), "an FMUC fault must not stop the room's broadcast of a presence"));
+    }
+
+    /**
+     * A presence that cannot be read: the fake room's occupant answers getPresence with a copy of its presence, so an
+     * occupant that holds this one throws from getPresence.
+     */
+    static Presence unreadablePresence() {
+        return new Presence() {
+            @Override
+            public Presence createCopy() {
+                throw new IllegalStateException("cannot read the presence");
+            }
+        };
     }
 }

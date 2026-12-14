@@ -1254,15 +1254,21 @@ public class FMUCHandlerTest
             h.forget();
 
             // Act: The node answers the room's probes, so the federation is never interrupted: the wait is for the link
-            // timeout that counts from the request, and for nothing else.
-            elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().minusSeconds(3));
+            // timeout that counts from the request, which never ends sooner than the join timeout after it, and for
+            // nothing else.
+            final Duration wait = longerOf(h.settings.get().linkTimeout(), h.settings.get().joinTimeout());
+            elapseAnsweringProbes(WEST, wait.minusSeconds(3));
             final List<String> early = h.room.nicknamesThrough(WEST);
             elapseAnsweringProbes(WEST, Duration.ofSeconds(6));
 
             // Assert
             assertAll(
-                () -> assertEquals(List.of("Cy", "Dee"), early, "if no message, subject change or probe arrives, nothing is removed before the link timeout has passed since the request"),
-                () -> assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "once the link timeout has passed since the request, the occupant that was not announced again is removed"));
+                () -> assertEquals(List.of("Cy", "Dee"), early, "if no message, subject change or probe arrives, nothing is removed before the link timeout has passed since the request, nor before the join timeout has"),
+                () -> assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "once the link timeout and the join timeout have passed since the request, the occupant that was not announced again is removed"));
+        }
+
+        private Duration longerOf(Duration one, Duration other) {
+            return one.compareTo(other) >= 0 ? one : other;
         }
 
         @Test
@@ -1270,13 +1276,15 @@ public class FMUCHandlerTest
         public void testFurtherRequestDoesNotRestartTheCount() {
             westIsFederatedWithCyAndDee();
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
-            // The node answers the room's probes throughout, so the federation is never interrupted.
-            elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().dividedBy(2));
+            // The node answers the room's probes throughout, so the federation is never interrupted. Without a failure the
+            // count runs from the first request for the link timeout, but no less than the join timeout.
+            final Duration wait = longerOf(h.settings.get().linkTimeout(), h.settings.get().joinTimeout());
+            elapseAnsweringProbes(WEST, wait.dividedBy(2));
             h.receive(h.joinRequest(WEST, "Cy", "cy@west.example/phone"));
 
-            elapseAnsweringProbes(WEST, h.settings.get().linkTimeout().dividedBy(2).plusSeconds(3));
+            elapseAnsweringProbes(WEST, wait.dividedBy(2).plusSeconds(3));
 
-            assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "the link timeout counts from the first request: a further request must not keep an occupant that is never announced again listed for longer");
+            assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "the count runs from the first request: a further request must not keep an occupant that is never announced again listed for longer");
         }
 
         // --- Requests without the marker (R16) ----------------------------------------------------------------------
@@ -3860,7 +3868,7 @@ public class FMUCHandlerTest
                 () -> assertEquals(0, removedEarly, "the peer's occupants stay listed until the link timeout has passed since the failure"),
                 () -> assertEquals(List.of("Ben", "Cy"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).sorted().collect(Collectors.toList()), "when the link timeout has passed without a join completing, the occupants known through the peer are removed"),
                 () -> assertTrue(h.room.removed.stream().allMatch(removal -> Integer.valueOf(333).equals(removal.statusCode())), "they are removed with status code 333: " + h.room.removed),
-                () -> assertTrue(requestsByTheTimeout >= 2, "the joining node tried to join again while the occupants stayed listed"),
+                () -> assertTrue(requestsByTheTimeout >= 1, "the joining node tried to join again while the occupants stayed listed: " + describe(h.sentTo(NORTH))),
                 () -> assertTrue(h.joinRequestsTo(NORTH).size() > requestsByTheTimeout, "a joining node goes on retrying after the loss"));
         }
 
@@ -3911,6 +3919,147 @@ public class FMUCHandlerTest
                 () -> assertEquals(Integer.valueOf(333), h.room.removed.get(0).statusCode(), "they are removed with status code 333"));
         }
 
+        // --- Both sides of the grace, to the tick ---------------------------------------------------------------------
+
+        @Test
+        @Tag("fmuc-R57")
+        public void testLinkTimeoutPropertyDefaultsToTenSeconds() {
+            assertAll(
+                () -> assertEquals(Duration.ofSeconds(10), FMUCHandler.LINK_TIMEOUT.getDefaultValue(), "the system property of the link timeout defaults to ten seconds"),
+                () -> assertEquals(FMUCSettings.defaults().linkTimeout(), FMUCHandler.LINK_TIMEOUT.getDefaultValue(), "the default of the system property and that of the settings agree"));
+        }
+
+        @Test
+        @Tag("fmuc-R57")
+        @Tag("fmuc-R59")
+        @Tag("fmuc-R61")
+        public void testJoiningNodeShowsNoChangeOneTickBeforeTheLinkTimeoutAndRemovesThePeersOccupantsWithStatus333AtIt() {
+            // Arrange
+            northFailedWithBenAndCyListed();
+
+            // Act
+            h.elapse(h.settings.get().linkTimeout().minusSeconds(1));
+            final List<String> removedBeforeTheTimeout = h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList());
+            final List<String> listedBeforeTheTimeout = h.room.nicknamesThrough(NORTH);
+            final boolean anyErrorBeforeTheTimeout = !h.room.entry(h.room.occupant("Ada")).sentDirectly.isEmpty();
+            h.elapse(Duration.ofSeconds(1));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(removedBeforeTheTimeout.isEmpty(), "one tick before the link timeout has passed since the failure, nobody is removed: " + removedBeforeTheTimeout),
+                () -> assertEquals(List.of("Ben", "Cy"), listedBeforeTheTimeout, "until then the peer's occupants stay listed, unchanged"),
+                () -> assertFalse(anyErrorBeforeTheTimeout, "occupants receive no error within the grace"),
+                () -> assertEquals(List.of("Ben", "Cy"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).sorted().collect(Collectors.toList()), "at the tick at which the link timeout has passed since the failure, the peer's occupants are removed"),
+                () -> assertTrue(h.room.removed.stream().allMatch(removal -> Integer.valueOf(333).equals(removal.statusCode())), "they are shown leaving with status code 333: " + h.room.removed),
+                () -> assertTrue(h.room.nicknamesThrough(NORTH).isEmpty(), "no occupant of the peer is listed any more"));
+        }
+
+        @Test
+        @Tag("fmuc-R57")
+        @Tag("fmuc-R59")
+        @Tag("fmuc-R61")
+        public void testJoinedNodeShowsNoChangeOneTickBeforeTheLinkTimeoutAndRemovesThePeersOccupantsWithStatus333AtIt() {
+            // Arrange
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
+            h.localSays(ada, "m1", "Hello");
+            h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
+            h.forget();
+
+            // Act
+            h.elapse(h.settings.get().linkTimeout().minusSeconds(1));
+            final List<String> eventsBeforeTheTimeout = h.room.events.stream().map(Object::toString).collect(Collectors.toList());
+            final List<String> listedBeforeTheTimeout = h.room.nicknamesThrough(WEST);
+            h.elapse(Duration.ofSeconds(1));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(eventsBeforeTheTimeout.isEmpty(), "one tick before the link timeout has passed since the failure, occupants see no change: " + eventsBeforeTheTimeout),
+                () -> assertEquals(List.of("Cy", "Dee"), listedBeforeTheTimeout, "until then the node's occupants stay listed"),
+                () -> assertEquals(List.of("Cy", "Dee"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).sorted().collect(Collectors.toList()), "at the tick at which the link timeout has passed since the failure, the node's occupants are removed"),
+                () -> assertTrue(h.room.removed.stream().allMatch(removal -> Integer.valueOf(333).equals(removal.statusCode())), "they are shown leaving with status code 333: " + h.room.removed),
+                () -> assertEquals(Phase.NOT_FEDERATED, inboundPhase(WEST), "the joined node then forgets the federation"));
+        }
+
+        @Test
+        @Tag("fmuc-R57")
+        @Tag("fmuc-R61")
+        @Tag("fmuc-needs-R10")
+        public void testJoinThatCompletesOneTickBeforeTheLinkTimeoutIsAppliedByDifferenceAndNoLeaveIsShown() {
+            // Arrange
+            northFailedWithBenAndCyListed();
+            h.elapse(h.settings.get().linkTimeout().minusSeconds(1));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must have joined again within the link timeout: " + describe(h.sentTo(NORTH)));
+
+            // Act
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
+            h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            h.elapse(h.settings.get().linkTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the join completes"),
+                () -> assertTrue(h.room.removed.isEmpty(), "a join that completes within the grace leaves nobody to remove, even after the link timeout has passed since the failure: " + h.room.events),
+                () -> assertTrue(h.room.admitted.isEmpty() && h.room.updated.isEmpty(), "the answer is applied by difference: occupants see no change: " + h.room.events),
+                () -> assertEquals(List.of("Ben", "Cy"), h.room.nicknamesThrough(NORTH), "the peer's occupants are listed as before"));
+        }
+
+        @Test
+        @Tag("fmuc-R61")
+        @Tag("fmuc-R59")
+        @Tag("fmuc-needs-R10")
+        public void testJoinThatCompletesAfterTheLinkTimeoutAdmitsThePeersOccupantsAgain() {
+            // Arrange
+            northFailedWithBenAndCyListed();
+            h.elapse(h.settings.get().linkTimeout());
+            assertEquals(2, h.room.removed.size(), "scenario: the peer's occupants must have been removed at the link timeout: " + h.room.events);
+            assertEquals(Phase.JOINING, outboundPhase(), "scenario: the join that the retry started must still be in progress");
+            h.forget();
+
+            // Act
+            h.elapse(Duration.ofSeconds(2));
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, "<status>Here</status>"));
+            h.receive(h.peerPresence(NORTH, "Cy", CY, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the join completes"),
+                () -> assertEquals(List.of("Ben", "Cy"), nicknames(h.room.admitted).stream().sorted().collect(Collectors.toList()), "occupants who were shown leaving at the link timeout are shown returning when the join completes"),
+                () -> assertTrue(h.room.removed.isEmpty(), "nobody else is removed: " + h.room.events),
+                () -> assertEquals(List.of("Ben", "Cy"), h.room.nicknamesThrough(NORTH), "the peer's occupants are listed again"));
+        }
+
+        @Test
+        @Tag("fmuc-R61")
+        @Tag("fmuc-R59")
+        @Tag("fmuc-needs-R15")
+        public void testNodeThatJoinsAgainAfterTheLinkTimeoutHasItsOccupantsAdmittedAgain() {
+            // Arrange
+            final MUCOccupant ada = h.localJoins("Ada");
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
+            h.localSays(ada, "m1", "Hello");
+            h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
+            h.elapse(h.settings.get().linkTimeout());
+            assertEquals(2, h.room.removed.size(), "scenario: the node's occupants must have been removed at the link timeout: " + h.room.events);
+            h.forget();
+
+            // Act
+            h.elapse(Duration.ofSeconds(2));
+            h.receive(h.joinRequest(WEST, "Cy", cy));
+            h.receive(h.peerPresence(WEST, "Dee", DEE, ""));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, inboundPhase(WEST), "the node's join after the loss establishes the federation again"),
+                () -> assertEquals(1, subjectsTo(WEST).size(), "the request is answered as a new join: " + describe(h.sentTo(WEST))),
+                () -> assertEquals(List.of("Cy", "Dee"), nicknames(h.room.admitted).stream().sorted().collect(Collectors.toList()), "occupants who were shown leaving at the link timeout are shown returning"),
+                () -> assertEquals(List.of("Cy", "Dee"), h.room.nicknamesThrough(WEST), "the node's occupants are listed again"));
+        }
+
         @Test
         @Tag("fmuc-R58")
         public void testIdleLinkIsProbed() {
@@ -3924,6 +4073,206 @@ public class FMUCHandlerTest
             assertAll(
                 () -> assertEquals(0, early, "an idle link is not probed before nothing has been received for the probe interval: " + describe(h.sentTo(NORTH))),
                 () -> assertEquals(1, h.probesTo(NORTH).size(), "when nothing has been received from the peer for the probe interval, the node sends a probe: " + describe(h.sentTo(NORTH))));
+        }
+
+        // --- R58: a server-to-server session with the peer's server closes ----------------------------------------------
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionWithTheJoinedNodesServerSendsAProbeAtOnce() {
+            // Arrange
+            h.federateWithNorth();
+            settle(NORTH);
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            final List<IQ> probes = h.probesTo(NORTH);
+            assertEquals(1, probes.size(), "when a server-to-server session with the peer's server closes while the federation is Federated, one probe is sent at once, without waiting for the probe interval: " + describe(h.sent()));
+            assertAll(
+                () -> assertEquals(ROOM, probes.get(0).getFrom(), "the probe comes from the room's bare address"),
+                () -> assertEquals(NORTH, probes.get(0).getTo(), "the probe goes to the peer room's bare address"),
+                () -> assertEquals(1, h.sent().size(), "nothing but the probe is sent: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionWithTheJoiningNodesServerSendsAProbeAtOnce() {
+            // Arrange
+            h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            settle(WEST);
+
+            // Act
+            h.handler.serverSessionClosed(WEST.getDomain());
+
+            // Assert
+            assertEquals(1, h.probesTo(WEST).size(), "a joined node whose federation with a joining node is Federated also probes at once when a session with that node's server closes: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNoSecondProbeWhileOneIsPending() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            final IQ pending = h.elapseUntilProbe(NORTH, h.settings.get().confirmDelay().plusSeconds(3));
+            assertNotNull(pending, "scenario: a probe must follow the message and await its answer");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertTrue(h.probesTo(NORTH).isEmpty(), "no probe is sent when a session closes while a probe is already pending: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        @Tag("fmuc-needs-R54")
+        public void testClosedSessionSendsAProbeWhileAStanzaAwaitsItsConfirmationDelay() {
+            // Arrange: a message was sent, and the probe that confirms it is not yet due, so no probe is pending.
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            assertTrue(h.probesTo(NORTH).isEmpty(), "scenario: no probe may have been sent yet");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertEquals(1, h.probesTo(NORTH).size(), "a stanza that awaits its probe is not a pending probe: the closed session is probed at once: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingWhileAJoinIsInProgress() {
+            // Arrange
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            assertEquals(Phase.JOINING, outboundPhase(), "scenario: a join must be in progress");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a federation that is Joining is not Federated: a closed session sends nothing: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingWhileTheJoiningNodeIsWaiting() {
+            // Arrange
+            northFailedWithBenAndCyListed();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "the federation is still Waiting"),
+                () -> assertTrue(h.sent().isEmpty(), "a federation that is Waiting is not Federated: a closed session sends nothing: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingWhileTheJoinedNodeIsInterrupted() {
+            // Arrange
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            h.localSays(ada, "m1", "Hello");
+            h.returnUndelivered(chatTo(WEST).get(0), PacketError.Condition.remote_server_not_found);
+            assertEquals(Phase.INTERRUPTED, inboundPhase(WEST), "scenario: the failure must interrupt the federation");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(WEST.getDomain());
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a federation that is Interrupted is not Federated: a closed session sends nothing: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionSendsNothingForARoomThatIsNotFederated() {
+            // Arrange: a room with an outbound peer and a permitted node, but no contributed occupant and no join.
+            h.room.outboundPeer = NORTH;
+            h.room.permittedNodes.add(WEST);
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain());
+            h.handler.serverSessionClosed(WEST.getDomain());
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a room that is not federated sends nothing when a session closes: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testClosedSessionWithAnotherServerSendsNothing() {
+            // Arrange
+            h.federateWithNorth();
+            h.acceptJoinFrom(WEST, "Cy");
+            h.elapse(h.settings.get().confirmDelay().plusSeconds(2));
+            for (final IQ probe : h.probesTo(NORTH)) {
+                h.answerProbe(probe);
+            }
+            for (final IQ probe : h.probesTo(WEST)) {
+                h.answerProbe(probe);
+            }
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(EAST.getDomain());
+            h.handler.serverSessionClosed("elsewhere.example");
+
+            // Assert
+            assertTrue(h.sent().isEmpty(), "a session that closes with a server that is not a peer's sends nothing to any peer: " + describe(h.sent()));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        @Tag("fmuc-needs-R55")
+        public void testProbeAfterAClosedSessionThatIsNotAnsweredInterruptsTheFederation() {
+            // Arrange
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.handler.serverSessionClosed(NORTH.getDomain());
+            assertEquals(1, h.probesTo(NORTH).size(), "scenario: the closed session must be probed");
+
+            // Act
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "a probe sent because a session closed is a probe like any other: unanswered within the probe timeout, it is a failure"),
+                () -> assertEquals(List.of("Ben"), h.room.nicknamesThrough(NORTH), "the peer's occupants stay listed for the grace of the link timeout"));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        @Tag("fmuc-R67")
+        public void testProbeAfterAClosedSessionThatIsAnsweredKeepsTheFederation() {
+            // Arrange
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.handler.serverSessionClosed(NORTH.getDomain());
+            final List<IQ> probes = h.probesTo(NORTH);
+            assertEquals(1, probes.size(), "scenario: the closed session must be probed");
+
+            // Act: as when Openfire closed the session for being idle, the probe opens a new one and is answered.
+            h.answerProbe(probes.get(0));
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an answered probe confirms the link: the federation stands"),
+                () -> assertTrue(h.room.events.isEmpty(), "occupants see no change: " + h.room.events));
         }
 
         @Test
@@ -4659,6 +5008,26 @@ public class FMUCHandlerTest
                 () -> assertNotNull(h.handler.getOutboundFederation().getLastCause(), "the reason for the last change of state is shown"),
                 () -> assertFalse(h.handler.getOutboundFederation().getLastCause().isBlank(), "the reason says something"),
                 () -> assertNotNull(h.handler.getOutboundFederation().getNextAttempt(), "the time of the next attempt is shown"));
+        }
+    }
+
+    // ================================================================================================================
+    // A failure of the link (R56)
+    // ================================================================================================================
+
+    @Nested
+    public class FailureOfTheLink
+    {
+        @Test
+        @Tag("fmuc-R56")
+        public void testAFailureInterruptsTheFederationAtOnce() {
+            h.settings.set(FMUCSettings.defaults());
+            final MUCOccupant ada = h.federateWithNorth();
+
+            h.localSays(ada, "m1", "one");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
+
+            assertEquals(Phase.WAITING, outboundPhase(), "a failure interrupts the federation at once");
         }
     }
 }

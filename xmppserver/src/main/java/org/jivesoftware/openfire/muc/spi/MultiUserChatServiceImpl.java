@@ -821,7 +821,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             if (room == null) {
                 preExistingOccupantData = null;
             } else {
-                preExistingOccupantData = room.getOccupantByFullJID(packet.getFrom());
+                preExistingOccupantData = occupantForDirectStanza(room, packet.getFrom());
             }
             Log.debug("Preexisting occupant data for user {} in room {} (that currently {} exist): {}", packet.getFrom(), roomName, room == null ? "does not" : "does", preExistingOccupantData == null ? "(none)" : preExistingOccupantData);
 
@@ -859,6 +859,35 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Returns the occupant of a room that a stanza sent straight to the room by an address speaks for: the occupant with
+     * that full address that joined the room directly.
+     *
+     * An occupant known through another node of a federated room (XEP-0289) is never returned. Its role and affiliation
+     * are what its node announced, and they give it no power in this room (R39): a stanza that reaches the room directly
+     * from its address is handled as coming from a user who is not in the room, with the affiliation that the room's
+     * own lists give that address. Where no such occupant exists this returns what
+     * {@link MUCRoom#getOccupantByFullJID(JID)} returns.
+     *
+     * @param room the room.
+     * @param address the full address that sent the stanza.
+     * @return the occupant, or null when the address has no occupant that joined the room directly.
+     */
+    @Nullable
+    static MUCOccupant occupantForDirectStanza(@Nonnull final MUCRoom room, @Nonnull final JID address)
+    {
+        final MUCOccupant occupant = room.getOccupantByFullJID(address);
+        if (occupant == null || !occupant.isRemoteFmuc()) {
+            return occupant;
+        }
+        for (final MUCOccupant candidate : room.getOccupants()) {
+            if (!candidate.isRemoteFmuc() && address.equals(candidate.getUserAddress())) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1347,7 +1376,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             // but the local node still needs to process the 'unavailable' presence of the leaving occupant.
             final MUCRoom localRoom = localMUCRoomManager.getLocalRooms().get(roomName);
             if (localRoom != null) {
-                preExistingOccupantData = localRoom.getOccupantByFullJID(packet.getFrom());
+                preExistingOccupantData = occupantForDirectStanza(localRoom, packet.getFrom());
             }
 
             if (preExistingOccupantData == null) {
@@ -2384,7 +2413,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                     Log.warn("User '{}' appears to have been an occupant of room '{}' of service '{}' but that room does not seem to exist.", userAddress, roomName, chatServiceName);
                     continue;
                 }
-                final MUCOccupant occupant = room.getOccupantByFullJID(userAddress);
+                final MUCOccupant occupant = occupantForDirectStanza(room, userAddress);
                 if (occupant == null) {
                     // Mismatch between MUCUser#getRooms() and MUCRoom#occupants ?
                     Log.warn("User '{}' appears to have been an occupant of room '{}' of service '{}' but the associated occupant data does not seem to exist.", userAddress, roomName, chatServiceName);

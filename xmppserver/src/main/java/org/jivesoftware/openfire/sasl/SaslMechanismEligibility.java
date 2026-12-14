@@ -261,8 +261,10 @@ public class SaslMechanismEligibility
     /**
      * Returns the channel-binding types to advertise to the given session.
      *
-     * Channel-binding types are announced only when at least one channel-binding-capable mechanism is being
-     * offered. The types themselves are those the session's connection can supply in its current state, which is
+     * Channel-binding types are announced only when at least one of the given mechanisms is channel-binding-capable.
+     * Pass the standard (non-FAST) mechanisms only: FAST mechanisms name the binding type they use, and XEP-0440
+     * clients may abort authentication when types are announced without a standard mechanism that uses them.
+     * The types themselves are those the session's connection can supply in its current state, which is
      * not necessarily every type for which a provider is registered: a connection that is not encrypted, or whose
      * transport cannot supply channel-binding data, supports none.
      *

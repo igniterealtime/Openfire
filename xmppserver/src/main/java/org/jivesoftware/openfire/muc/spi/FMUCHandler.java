@@ -18,6 +18,7 @@ package org.jivesoftware.openfire.muc.spi;
 import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter;
@@ -704,6 +705,8 @@ class FMUCHandler
             send( FMUCStanzas.probe( room.getJID(), federation.getPeer(), ((FMUCFederation.SendProbe) action).id() ) );
         } else if ( action instanceof FMUCFederation.Interrupted ) {
             logInterrupted( federation, ((FMUCFederation.Interrupted) action).cause() );
+            // What is not yet sent of a repair is stale: the peer would drop it, and the next probe and join request would wait behind it.
+            discardRepairs( federation.getPeer() );
         } else if ( action instanceof FMUCFederation.CloseStalledSession close ) {
             // R91: the connection that the unanswered probe went over may be stalled; what the room sends next opens a
             // new one. The source logs the close, once for all the rooms whose probes went over that connection.
@@ -774,6 +777,12 @@ class FMUCHandler
                 return false;
             }
             final PacketError.Condition condition = conditionOf( stanza );
+            if ( isGeneratedByThisServer( stanza ) ) {
+                // This server gave up on the stanza without knowing whether the peer received it (R55, R66).
+                linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition == null ? "undefined-condition" : condition.toXMPP() ) );
+                afterChange();
+                return true;
+            }
             if ( condition == null || !( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
                 if ( relayedKickRefused( stanza ) ) {
                     afterChange();
@@ -827,9 +836,12 @@ class FMUCHandler
      * Processes the answer to a probe that the local room sent to a room with which it is federated (R54).
      *
      * A result, or an error that shows that the peer's server received the probe, confirms the link as of the time the
-     * probe was sent. An answer whose identifier matches no pending probe, or that arrives after the probe timed out,
-     * confirms nothing; to a room that is Waiting it shows that the peer can be reached (R14), unless it is an error
-     * that this server returns in the peer's name (NOT_FROM_THE_PEER).
+     * probe was sent. An error that this server generated (one with which it could not deliver the probe, or one that
+     * names this server as the entity that generated it, with which Stream Management returns a probe that it gave
+     * up on) is a failure of the link (R55): the peer did not answer, and what the probe covers may be lost. An answer
+     * whose identifier matches no pending probe, or that arrives after the probe timed out, confirms nothing; to a
+     * room that is Waiting it shows that the peer can be reached (R14), unless it is an error that this server returns
+     * in the peer's name (NOT_FROM_THE_PEER, or one that names this server).
      *
      * @param answer the answer (a result or an error).
      * @return true when the answer came from a room with which the local room has a federation, so that it is not to be
@@ -845,9 +857,10 @@ class FMUCHandler
                 return false;
             }
             final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
+            final boolean generatedHere = answer.getType() == IQ.Type.error && isGeneratedByThisServer( answer );
             if ( !federation.isProbePending( answer.getID() ) ) {
                 Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
-                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && ( condition == null || !NOT_FROM_THE_PEER.contains( condition ) ) ) {
+                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && !generatedHere && ( condition == null || !NOT_FROM_THE_PEER.contains( condition ) ) ) {
                     // It confirms nothing, but it came from the peer's server: a room that waits to join again into a
                     // link that it had not heard from need not wait any longer (R14). After a silent outage the
                     // answers to the probes sent during it arrive together, the pending one not always among them.
@@ -856,8 +869,10 @@ class FMUCHandler
                 }
                 return true;
             }
-            if ( condition != null && LINK_FAILURES.contains( condition ) ) {
-                linkFailed( federation, FMUCCause.returnedWithError( "probe", condition.toXMPP() ) );
+            if ( generatedHere || ( condition != null && LINK_FAILURES.contains( condition ) ) ) {
+                // The peer did not answer: this server returned the probe, because it could not reach the peer's
+                // server, or because Stream Management gave up on it. What the probe covers may be lost (R55, R66).
+                linkFailed( federation, FMUCCause.returnedWithError( "probe", condition == null ? "undefined-condition" : condition.toXMPP() ) );
                 afterChange();
                 return true;
             }
@@ -922,6 +937,26 @@ class FMUCHandler
      * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
      */
     boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing, @Nullable final Instant closedForStallAt) {
+        return serverSessionClosed( domain, outgoing, closedForStallAt, closedForStallAt != null );
+    }
+
+    /**
+     * Acts on a server-to-server session that closed, as {@link #serverSessionClosed(String, boolean, Instant)} does,
+     * and on one that ended. When the outgoing session ended, rather than only lost a connection that Stream Management
+     * may replace, whatever the room sent over it and that the peer has not confirmed may be lost with it: a Federated
+     * federation with anything unconfirmed is interrupted (R55), so that a join repairs it, and one with nothing
+     * unconfirmed probes at once, also in place of a probe that awaits its answer, which went over the session that
+     * ended.
+     *
+     * @param domain a domain that the session that closed served.
+     * @param outgoing whether the session was an outgoing session of this server.
+     * @param closedForStallAt when this server closed the session because a probe went unanswered, or null when it
+     *                         closed for any other reason.
+     * @param ended whether the session ended; false when only its connection closed.
+     * @return true when a probe was sent or a federation was interrupted, so that the room needs to be synchronised
+     * with the cluster.
+     */
+    boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing, @Nullable final Instant closedForStallAt, final boolean ended) {
         synchronized ( state ) {
             if ( !isEnabled() ) {
                 return false;
@@ -938,9 +973,9 @@ class FMUCHandler
                     continue;
                 }
                 final boolean wasHeld = federation.isHeldForResumption();
-                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing, closedForStallAt );
+                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing, closedForStallAt, ended, settingsFor( federation ) );
                 if ( !actions.isEmpty() ) {
-                    Log.debug( "(room: '{}'): A server-to-server session for '{}' closed. Probing the link to '{}'.", room.getJID(), domain, federation.getPeer() );
+                    Log.debug( "(room: '{}'): A server-to-server session for '{}' {}. Acting on the link to '{}': {}", room.getJID(), domain, ended ? "ended" : "closed", federation.getPeer(), actions );
                     changed = true;
                 }
                 // The hold that a detached session began has ended (R90): the deadlines run again.
@@ -1106,6 +1141,52 @@ class FMUCHandler
             return error.getCondition();
         } catch ( final IllegalArgumentException e ) {
             return null;
+        }
+    }
+
+    /**
+     * Returns whether an error stanza was generated by this server for a stanza that Stream Management gave up on,
+     * rather than returned by the peer: its error names this server as the entity that generated it (RFC 6120 section
+     * 8.3.2). Such an error comes from the address that the stanza was sent to, as an error of the peer does.
+     *
+     * @param stanza an error stanza.
+     * @return true when this server generated the error.
+     */
+    private static boolean isGeneratedByThisServer( @Nonnull final Packet stanza )
+    {
+        final XMPPServer server = XMPPServer.getInstance();
+        return server != null && server.getServerInfo() != null
+            && RequestingStreamManager.isErrorGeneratedBy( stanza, server.getServerInfo().getXMPPDomain() );
+    }
+
+    /**
+     * Acts on a stanza that the room sent to a room with which it has a federation, and that this server dropped
+     * without knowing whether the peer's server received it and without returning an error for it, as Stream Management
+     * does with a presence that the peer's server did not acknowledge. The peer room may have missed it, which nothing
+     * but a join repairs: this is a failure of the link (R55, R66). A Federated federation is interrupted; a join
+     * request that was dropped has failed, and the room tries again later. In any other phase nothing is done.
+     *
+     * @param stanza the stanza that was dropped, as the room sent it.
+     * @return true when the stanza was addressed to a room with which the local room has a federation.
+     */
+    boolean stanzaDropped( @Nonnull final Packet stanza )
+    {
+        synchronized ( state ) {
+            if ( !isEnabled() || stanza.getTo() == null ) {
+                return false;
+            }
+            final FMUCFederation federation = federationWith( stanza.getTo().asBareJID() );
+            if ( federation == null ) {
+                return false;
+            }
+            final FMUCFederation.Phase phase = federation.getPhase();
+            if ( phase != FMUCFederation.Phase.FEDERATED && phase != FMUCFederation.Phase.JOINING ) {
+                Log.debug( "(room: '{}'): A stanza to '{}' was dropped unacknowledged while the federation is {}. Nothing changes.", room.getJID(), stanza.getTo(), phase );
+                return true;
+            }
+            linkFailed( federation, FMUCCause.DROPPED_UNACKNOWLEDGED );
+            afterChange();
+            return true;
         }
     }
 
@@ -1647,6 +1728,7 @@ class FMUCHandler
         }
         state.pending = null;
         outbound.ended( FMUCCause.LAST_CONTRIBUTED_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
+        discardRepairs( outbound.getPeer() );
         Log.info( "(room: '{}'): The federation with '{}' is over: the last occupant that this room contributes left.", room.getJID(), peer );
         removeOccupantsThrough( peer, null );
     }
@@ -1673,6 +1755,7 @@ class FMUCHandler
         send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         state.pending = null;
         outbound.ended( cause, retry && !contributed.isEmpty(), false, now, settingsFor( outbound ) );
+        discardRepairs( outbound.getPeer() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -2148,6 +2231,7 @@ class FMUCHandler
                 synchroniser.sendJoinRequest( outbound, remaining.get( 0 ) );
             } else {
                 outbound.ended( FMUCCause.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, false, false, clock.instant(), settingsFor( outbound ) );
+                discardRepairs( outbound.getPeer() );
                 Log.info( "(room: '{}'): The room no longer federates with '{}': no occupant is left to federate.", room.getJID(), peer );
                 removeOccupantsThrough( peer, null );
             }
@@ -2273,6 +2357,7 @@ class FMUCHandler
         Log.info( "(room: '{}'): The last occupant of '{}' left. The federation with it is over.", room.getJID(), node );
         state.removeInbound( node );
         federation.ended( FMUCCause.LAST_JOINING_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( federation ) );
+        discardRepairs( federation.getPeer() );
         send( FMUCStanzas.endNotice( room.getJID(), node, true ) );
     }
 
@@ -2890,6 +2975,18 @@ class FMUCHandler
         transmitter.supersedeAnswer( room.getJID(), peer );
     }
 
+    /**
+     * Discards what is not yet sent of the repairs for a peer (the answer to its join request, the catch-up after a
+     * join): the federation with it was interrupted or ended, or the room is about to ask it to join. Live stanzas
+     * that wait behind them, such as an end notice, are kept in their order, and are sent without waiting any longer.
+     *
+     * @param peer the bare address of the peer room.
+     */
+    void discardRepairs( @Nonnull final JID peer )
+    {
+        transmitter.discardRepairs( room.getJID(), peer );
+    }
+
     // ================================================================================================================
     // Ending
     // ================================================================================================================
@@ -2907,6 +3004,7 @@ class FMUCHandler
         send( FMUCStanzas.endNotice( room.getJID(), peer, true ) );
         state.removeInbound( peer );
         inbound.ended( cause, false, false, clock.instant(), settingsFor( inbound ) );
+        discardRepairs( inbound.getPeer() );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -2929,12 +3027,14 @@ class FMUCHandler
         if ( federation.getRole() == FMUCFederation.Role.JOINED ) {
             state.removeInbound( peer );
             federation.ended( FMUCCause.ENDED_BY_JOINING_ROOM, false, false, now, settingsFor( federation ) );
+            discardRepairs( federation.getPeer() );
             Log.info( "(room: '{}'): The room '{}' ended its federation with this room.", room.getJID(), peer );
             removeOccupantsThrough( peer, null );
             return;
         }
         final boolean retry = !contributedTo( peer ).isEmpty();
         federation.ended( FMUCCause.ENDED_BY_JOINED_ROOM, retry, retry, now, settingsFor( federation ) );
+        discardRepairs( federation.getPeer() );
         if ( retry ) {
             Log.info( "(room: '{}'): The room '{}' ended the federation with this room. Its occupants stay listed, and the room joins it again later.", room.getJID(), peer );
         } else {
@@ -2960,6 +3060,7 @@ class FMUCHandler
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), inbound.getPeer(), cause );
             }
             inbound.ended( cause, false, false, now, settingsFor( inbound ) );
+            discardRepairs( inbound.getPeer() );
             state.removeInbound( inbound.getPeer() );
             peers.add( inbound.getPeer() );
         }
@@ -2977,6 +3078,7 @@ class FMUCHandler
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
             }
             outbound.ended( cause, false, false, now, settingsFor( outbound ) );
+            discardRepairs( outbound.getPeer() );
             state.setOutbound( null );
             peers.add( peer );
         }

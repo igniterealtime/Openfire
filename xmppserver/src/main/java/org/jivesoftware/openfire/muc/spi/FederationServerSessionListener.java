@@ -63,6 +63,11 @@ import java.util.function.Supplier;
  * announced session as destroyed once, when it ends, whichever way it ends, including a session that Stream
  * Management detached and that ends without being resumed. Detaching a session and resuming it are not announced.
  *
+ * The rooms are told whether a session ended or only lost its connection. What a room sent over an outgoing session
+ * that ended, and that the peer has not confirmed, may be lost with it, so the room's federation is interrupted and
+ * repaired by a join; a connection that closed may be replaced by Stream Management, which then delivers what it
+ * holds. A session that this class closed because a probe went unanswered has ended as soon as it is closed.
+ *
  * A close is therefore seen in two ways. Every announced session is reported as destroyed when it ends. And this class
  * registers a close listener on the connection of every announced session, whether or not FMUC is switched on at that
  * moment, so that the close of a connection is seen also when the session is detached rather than ended: this is how
@@ -147,7 +152,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         @Override
         public CompletableFuture<Void> onConnectionClosing(@Nullable final Object handback) {
             if (handback instanceof Session session) {
-                closed(session);
+                closed(session, false);
             }
             return CompletableFuture.completedFuture(null);
         }
@@ -232,7 +237,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         if (session instanceof LocalOutgoingServerSession outgoing) {
             outgoingSessions.remove(outgoing);
         }
-        closed(session);
+        closed(session, true);
         if (session instanceof LocalOutgoingServerSession outgoing) {
             closedForStall.remove(outgoing);
         }
@@ -349,8 +354,10 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * that the session served and hands the work on the rooms to the executor.
      *
      * @param session the session.
+     * @param ended whether the session ended; false when its connection closed, after which Stream Management may
+     *              still resume the session on another connection.
      */
-    private void closed(final Session session) {
+    private void closed(final Session session, final boolean ended) {
         if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue() || stopped) {
             return;
         }
@@ -360,8 +367,18 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         }
         final boolean outgoing = session instanceof LocalOutgoingServerSession;
         final Instant closedForStallAt = session instanceof LocalOutgoingServerSession outgoingSession ? closedForStall.get(outgoingSession) : null;
+        // What the rooms of this service sent went over the session only for the domain pairs of the service: the end
+        // of a session that carried other pairs to the same domain loses nothing of theirs.
+        final Set<String> endedFor = new HashSet<>();
+        if (ended && session instanceof LocalOutgoingServerSession outgoingSession) {
+            for (final DomainPair pair : outgoingSession.getOutgoingDomainPairs()) {
+                if (serviceDomain.equals(pair.getLocal())) {
+                    endedFor.add(pair.getRemote());
+                }
+            }
+        }
         try {
-            executor.execute(() -> serverSessionClosed(domains, outgoing, closedForStallAt));
+            executor.execute(() -> serverSessionClosed(domains, outgoing, closedForStallAt, endedFor));
         } catch (final RuntimeException e) {
             Log.warn("Could not tell the rooms of service '{}' that a server-to-server session for {} closed.", serviceDomain, domains, e);
         }
@@ -373,8 +390,10 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * @param domains the remote domains that the session served.
      * @param outgoing whether the session was an outgoing one, which carries what the rooms send.
      * @param closedForStallAt when this listener closed the session because a probe went unanswered (R91), or null.
+     * @param endedFor the remote domains for which an outgoing session that carried what this service sends ended,
+     *                 rather than only lost its connection; empty for an incoming session.
      */
-    private void serverSessionClosed(@Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt) {
+    private void serverSessionClosed(@Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt, @Nonnull final Set<String> endedFor) {
         final Collection<String> roomNames = new ArrayList<>();
         for (final JID room : roomsWithDeadlines.get()) {
             if (room.getNode() != null && serviceDomain.equals(room.getDomain())) {
@@ -383,14 +402,14 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         }
         for (final String roomName : roomNames) {
             try {
-                serverSessionClosed(roomName, domains, outgoing, closedForStallAt);
+                serverSessionClosed(roomName, domains, outgoing, closedForStallAt, endedFor);
             } catch (final RuntimeException e) {
                 Log.warn("An exception occurred while telling room '{}' of service '{}' that a server-to-server session for {} closed.", roomName, serviceDomain, domains, e);
             }
         }
     }
 
-    private void serverSessionClosed(@Nonnull final String roomName, @Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt) {
+    private void serverSessionClosed(@Nonnull final String roomName, @Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt, @Nonnull final Set<String> endedFor) {
         final Lock lock = lockOfRoom.apply(roomName);
         lock.lock();
         try {
@@ -401,7 +420,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             final FMUCHandler handler = handlerOfRoom.apply(room);
             boolean changed = false;
             for (final String domain : domains) {
-                changed |= handler.serverSessionClosed(domain, outgoing, closedForStallAt);
+                changed |= handler.serverSessionClosed(domain, outgoing, closedForStallAt, endedFor.contains(domain) || closedForStallAt != null);
             }
             if (changed) {
                 // Ensure that other cluster nodes see the changes applied by the method above.

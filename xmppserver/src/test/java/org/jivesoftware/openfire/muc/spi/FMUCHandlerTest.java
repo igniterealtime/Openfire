@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.dom4j.Element;
+import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.Role;
@@ -40,7 +41,9 @@ import org.xmpp.packet.Presence;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.stream.Collectors;
@@ -65,7 +68,11 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.hasFmucChild;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.isEndNotice;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.isJoinRequest;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.isRefusal;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.iq;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.item;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.message;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.parse;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.presence;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.localUser;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.refusal;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.stamp;
@@ -152,6 +159,39 @@ public class FMUCHandlerTest
      */
     private List<Message> chatTo(JID node) {
         return h.messagesTo(node).stream().filter(message -> message.getBody() != null).collect(Collectors.toList());
+    }
+
+    /**
+     * Answers, for the service of a peer server, every probe that the sender of a paced harness wrote after a window
+     * of repair stanzas, until no further window is released.
+     */
+    /**
+     * The probes that followed a window of repair stanzas, of those that were sent to a peer server so far.
+     */
+    private static List<IQ> windowProbesTo(FMUCTestHarness harness, String peerDomain) {
+        final List<IQ> result = new ArrayList<>();
+        for (final Packet stanza : harness.sent()) {
+            if (stanza instanceof IQ && stanza.getID() != null && stanza.getID().startsWith(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX)
+                && stanza.getTo() != null && peerDomain.equals(stanza.getTo().getDomain())) {
+                result.add((IQ) stanza);
+            }
+        }
+        return result;
+    }
+
+    private static void releaseWindows(FMUCTestHarness harness, String peerDomain) {
+        final Set<String> answered = new HashSet<>();
+        boolean released = true;
+        while (released) {
+            released = false;
+            for (final Packet stanza : harness.sent()) {
+                if (stanza instanceof IQ && stanza.getID() != null && stanza.getID().startsWith(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX)
+                    && stanza.getTo() != null && peerDomain.equals(stanza.getTo().getDomain()) && answered.add(stanza.getID())) {
+                    harness.transmitter.confirm(IQ.createResultIQ((IQ) stanza));
+                    released = true;
+                }
+            }
+        }
     }
 
     /**
@@ -3590,6 +3630,7 @@ public class FMUCHandlerTest
             h.localSays(ada, "m1", "Hello");
             final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
             assertNotNull(probe, "scenario: a probe must follow the message");
+            final Instant probeSentAt = h.clock.instant();
             final IQ answer = IQ.createResultIQ(probe);
             answer.setType(IQ.Type.error);
             answer.setError(condition);
@@ -3601,7 +3642,8 @@ public class FMUCHandlerTest
             // Assert
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an error answer such as " + condition + " shows that the peer's server received the probe: the federation stays Federated"),
-                () -> assertTrue(h.handler.getOutboundFederation().getLastConfirmed().isAfter(confirmedBefore), "an error answer such as " + condition + " confirms the link"));
+                () -> assertNull(confirmedBefore, "scenario: the join itself confirms nothing of what the room sends after it"),
+                () -> assertEquals(probeSentAt, h.handler.getOutboundFederation().getLastConfirmed(), "an error answer such as " + condition + " confirms the link as of the time at which the probe was sent"));
         }
 
         @Test
@@ -4695,6 +4737,247 @@ public class FMUCHandlerTest
                 () -> assertEquals(Phase.NOT_FEDERATED, inboundPhase(WEST), "and forgets the federation"),
                 () -> assertTrue(h.sentTo(WEST).isEmpty(), "nothing is sent in reply: " + describe(h.sentTo(WEST))));
         }
+
+        @Test
+        @Tag("fmuc-R55")
+        @Tag("fmuc-R66")
+        public void testProbeReturnedByThisServerIsAFailure() {
+            // Arrange: a presence is sent, and the probe that covers it follows.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localUpdates(ada, "<show>away</show>");
+            assertFalse(h.presencesTo(NORTH).isEmpty(), "scenario: the presence is sent");
+            final Instant before = h.handler.getOutboundFederation().getLastConfirmed();
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe follows the presence");
+
+            // Act: Stream Management gives up on the probe, and returns it as 'service-unavailable' from the peer room's address.
+            h.returnByThisServer(probe);
+
+            // Assert
+            final FMUCFederation federation = h.handler.getOutboundFederation();
+            assertAll(
+                () -> assertEquals(Phase.WAITING, federation.getPhase(), "an error that this server generated for a probe says nothing of the peer: the stanzas that the probe covers may be lost, which is a failure of the link"),
+                () -> assertEquals(before, federation.getLastConfirmed(), "it must not move the time last confirmed past the presence that the probe covered"));
+        }
+
+        @Test
+        @Tag("fmuc-R54")
+        public void testProbeAnsweredWithAnErrorThatAnotherServerGeneratedConfirmsTheLink() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            final Instant confirmedBefore = h.handler.getOutboundFederation().getLastConfirmed();
+            h.localSays(ada, "m1", "Hello");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            final Instant probeSentAt = h.clock.instant();
+
+            // Act: the peer's server answers with an error that names itself as the entity that generated it.
+            h.handler.processProbeAnswer(iq("<iq type='error' from='" + probe.getTo() + "' to='" + probe.getFrom() + "' id='" + probe.getID() + "'>"
+                + "<error type='cancel' by='" + NORTH.getDomain() + "'><service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></iq>"));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an error that the peer's server generated shows that it received the probe: the federation stays Federated"),
+                () -> assertNull(confirmedBefore, "scenario: the join itself confirms nothing of what the room sends after it"),
+                () -> assertEquals(probeSentAt, h.handler.getOutboundFederation().getLastConfirmed(), "it confirms the link as of the time at which the probe was sent"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"message", "presence"})
+        @Tag("fmuc-R55")
+        @Tag("fmuc-R66")
+        public void testStanzaReturnedByThisServerIsAFailureWhateverItsCondition(String kind) {
+            // Arrange
+            h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+
+            // Act: an error that changes nothing when the peer returns it, generated by this server.
+            h.handler.processPeerError(parse("<" + kind + " type='error' from='" + NORTH + "/Ada' to='" + ROOM + "/Ada' id='x1'>"
+                + "<error type='cancel' by='" + Fixtures.XMPP_DOMAIN + "'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></" + kind + ">"));
+
+            // Assert
+            assertEquals(Phase.WAITING, outboundPhase(), "an error that this server generated for a " + kind + " that it gave up on is a failure of the link, whatever its condition");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        @Tag("fmuc-R66")
+        public void testPresenceDroppedUnacknowledgedIsAFailure() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.localUpdates(ada, "<show>away</show>");
+            final List<Presence> sent = h.presencesTo(NORTH);
+            assertEquals(1, sent.size(), "scenario: the presence is sent");
+
+            // Act: Stream Management gives up on the presence, for which it returns no error.
+            final boolean claimed = h.handler.stanzaDropped(sent.get(0));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(claimed, "a dropped stanza that the room sent to a peer is taken by its handler"),
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "a presence that was dropped without reaching the peer is a failure of the link, which the next join repairs"));
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testJoinRequestDroppedUnacknowledgedFailsTheJoin() {
+            // Arrange
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: a join request must be sent");
+            assertEquals(Phase.JOINING, outboundPhase(), "scenario: the room is joining");
+
+            // Act
+            h.handler.stanzaDropped(h.joinRequestsTo(NORTH).get(0));
+
+            // Assert
+            assertEquals(Phase.WAITING, outboundPhase(), "a join request that was dropped without reaching the peer has failed: the room tries again later rather than waiting out the join timeout");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testDroppedStanzaToARoomWithoutAFederationIsNotClaimed() {
+            // Arrange
+            h.federateWithNorth();
+            final Presence stray = presence("<presence from='" + ROOM + "/Ada' to='" + STRANGER + "/Ada'/>");
+
+            // Act
+            final boolean claimed = h.handler.stanzaDropped(stray);
+
+            // Assert
+            assertAll(
+                () -> assertFalse(claimed, "a dropped stanza to a room with which the room has no federation is not for FMUC"),
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "and changes nothing"));
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        @Tag("fmuc-R63")
+        public void testOutgoingSessionThatEndsWithStanzasUnconfirmedInterruptsTheFederation() {
+            // Arrange: a message goes over the outgoing session, and nothing has confirmed it yet.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m", "written to the connection that then closed");
+            h.forget();
+
+            // Act: the session ends, without Stream Management to say what became of the message.
+            h.clock.advance(Duration.ofSeconds(1));
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "what went over a session that ended and was not confirmed may be lost: the federation is interrupted, so that a join repairs it"),
+                () -> assertEquals(List.of(), h.probesTo(NORTH), "no probe is sent in place of the interruption: its answer would come over a new connection and confirm what went over the old one"));
+
+            // The join that follows sends the message back.
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sent()));
+            h.forget();
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            assertEquals(List.of("written to the connection that then closed"), bodies(chatTo(NORTH)), "the message that went over the session that ended is sent back by the next join");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testOutgoingSessionThatEndsWhileAProbeForUnconfirmedStanzasIsPendingInterruptsTheFederation() {
+            // Arrange: the probe that covers a message was sent over the same session, and is not answered.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.localSays(ada, "m", "written to the connection that then closed");
+            assertNotNull(h.elapseUntilProbe(NORTH, Duration.ofSeconds(30)), "scenario: a probe follows the message");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "the probe and the message it covers went over the session that ended: the federation is interrupted"),
+                () -> assertEquals(List.of(), h.probesTo(NORTH), "the probe is not sent again in its place"));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testOutgoingSessionThatEndsWithNothingUnconfirmedProbesAtOnce() {
+            // Arrange
+            h.federateWithNorth();
+            settle(NORTH);
+
+            // Act
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "nothing that the room sent is unconfirmed, so nothing can be lost with the session: the federation stands"),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes at once, to find out whether the peer's server is still there: " + describe(h.sent())));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testOutgoingSessionThatEndsReplacesAPendingProbeThatCoversNothing() {
+            // Arrange: an idle link is probed, and the probe is not answered.
+            h.federateWithNorth();
+            settle(NORTH);
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final IQ idleProbe = h.elapseUntilProbe(NORTH, h.settings.get().probeInterval().plusSeconds(5));
+            assertNotNull(idleProbe, "scenario: an idle link is probed");
+            h.forget();
+
+            // Act: the session that carried the probe ends.
+            h.clock.advance(Duration.ofSeconds(2));
+            h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
+
+            // Assert
+            final List<IQ> probes = h.probesTo(NORTH);
+            assertEquals(1, probes.size(), "the probe went over the session that ended, so a new one is sent at once in its place: " + describe(h.sent()));
+            assertNotEquals(idleProbe.getID(), probes.get(0).getID(), "the new probe has an id of its own");
+            h.answerProbe(probes.get(0));
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(5));
+            assertEquals(Phase.FEDERATED, outboundPhase(), "the federation stands once the new probe is answered: the timeout of the lost probe no longer counts");
+        }
+
+        @Test
+        @Tag("fmuc-R55")
+        public void testJoinedSideIsInterruptedWhenItsOutgoingSessionEndsWithStanzasUnconfirmed() {
+            // Arrange: the answer to the join request is not confirmed yet.
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            settle(WEST);
+            h.localSays(ada, "m", "written to the connection that then closed");
+            h.forget();
+
+            // Act
+            h.handler.serverSessionClosed(WEST.getDomain(), true, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.INTERRUPTED, h.inbound(WEST).getPhase(), "a joined room whose unconfirmed stanzas went over a session that ended is interrupted, and waits to be joined again"),
+                () -> assertEquals(List.of(), h.probesTo(WEST), "no probe is sent in place of the interruption"));
+        }
+
+        @Test
+        @Tag("fmuc-R58")
+        public void testIncomingSessionThatClosesWithStanzasUnconfirmedDoesNotInterrupt() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m", "sent over the outgoing session, which stays");
+            h.forget();
+
+            // Act: the session that the peer's server opened ends.
+            h.handler.serverSessionClosed(NORTH.getDomain(), false, null, true);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "what the room sent went over its own outgoing session: the end of the peer's session loses none of it"),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes at once (R58): " + describe(h.sent())));
+        }
     }
 
     // ================================================================================================================
@@ -4706,6 +4989,19 @@ public class FMUCHandlerTest
     {
         private Element historyOf(Presence joinRequest) {
             return joinRequest.getChildElement("x", MUC_NS).element("history");
+        }
+
+        /**
+         * Lets the room under test, which is Waiting after its link went silent, join North again: the probe that
+         * precedes the join request is answered, and North answers the request with one occupant and its subject.
+         * What was sent before the answer is forgotten, so that what is left is the catch-up.
+         */
+        private void rejoinNorth() {
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sent()));
+            h.forget();
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
         }
 
         private String sinceOf(Presence joinRequest) {
@@ -4850,6 +5146,109 @@ public class FMUCHandlerTest
                 () -> assertEquals(thirdAcceptedAt, Instant.parse(sentBack.get(1).getChildElement("delay", DELAY_NS).attributeValue("stamp")), "each carries its original time as a delayed-delivery element"),
                 () -> assertEquals(secondIdentity, fmucAttribute(sentBack.get(0), "origin_id"), "each carries its identity, so that the peer does not show twice what it had received"),
                 () -> assertEquals("m2", sentBack.get(0).getID(), "each keeps its 'id' attribute"));
+        }
+
+        @Test
+        @Tag("fmuc-R63")
+        public void testMessageSentBackThatFailsAgainIsSentBackByTheNextJoin() {
+            // Arrange: a message is said into an outage, and sent back by the join that follows.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m1", "said into the first outage");
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            h.forget();
+            rejoinNorth();
+            final List<Message> firstSendBack = chatTo(NORTH);
+            assertEquals(List.of("said into the first outage"), bodies(firstSendBack), "scenario: the message is sent back after the first join");
+            h.forget();
+
+            // Act: the link fails again before anything confirmed what was sent back, and the room joins once more.
+            h.clock.advance(Duration.ofSeconds(1));
+            h.returnUndelivered(firstSendBack.get(0), PacketError.Condition.remote_server_timeout);
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the failure interrupts the federation");
+            h.forget();
+            rejoinNorth();
+
+            // Assert
+            assertEquals(List.of("said into the first outage"), bodies(chatTo(NORTH)),
+                "the message never reached the peer, so the next join must send it back again: a join that completes confirms nothing of what is sent after it: " + describe(h.sentTo(NORTH)));
+        }
+
+        @Test
+        @Tag("fmuc-R63")
+        public void testTimeLastConfirmedMovesOnlyWhenAProbeSentAfterTheCatchUpIsAnswered() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            final IQ first = h.elapseUntilProbe(NORTH, h.settings.get().probeInterval().plusSeconds(5));
+            assertNotNull(first, "scenario: the link is probed");
+            h.answerProbe(first);
+            final Instant confirmedBeforeTheOutage = h.handler.getOutboundFederation().getLastConfirmed();
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m1", "said into the outage");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            h.forget();
+
+            // Act
+            rejoinNorth();
+            final Instant afterTheJoin = h.handler.getOutboundFederation().getLastConfirmed();
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe follows the catch-up");
+            final Instant probeSentAt = h.now();
+            h.clock.advance(Duration.ofSeconds(1));
+            h.answerProbe(probe);
+
+            // Assert
+            assertAll(
+                () -> assertNotNull(confirmedBeforeTheOutage, "scenario: the first probe was answered"),
+                () -> assertEquals(confirmedBeforeTheOutage, afterTheJoin, "the join completing does not move the time last confirmed: the catch-up is sent after it"),
+                () -> assertTrue(Duration.between(h.handler.getOutboundFederation().getLastConfirmed(), probeSentAt).abs().compareTo(Duration.ofSeconds(1)) <= 0,
+                    "the answer to the probe that followed the catch-up moves it to the time that probe was sent (" + probeSentAt + "), but it was " + h.handler.getOutboundFederation().getLastConfirmed()));
+        }
+
+        @Test
+        @Tag("fmuc-R63")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatTheQueueBoundRefusesIsSentBackByTheNextJoin() {
+            // Arrange: a sender that holds five stanzas for a peer server, two of which are taken by the repair of another room.
+            final FMUCTestHarness paced = new FMUCTestHarness(2, 5);
+            final JID otherRoom = new JID("anchor@" + ROOM.getDomain());
+            final JID otherPeer = new JID("anchor@" + NORTH.getDomain());
+            final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.clock.advance(Duration.ofSeconds(10));
+            paced.localSays(ada, "m1", "while down 1");
+            paced.returnUndelivered(paced.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            for (int i = 2; i <= 5; i++) {
+                paced.localSays(ada, "m" + i, "while down " + i);
+            }
+            for (int i = 1; i <= 4; i++) {
+                paced.transmitter.submit(message("<message type='groupchat' from='" + otherRoom + "/Zoe' to='" + otherPeer + "' id='other-" + i + "'><body>other " + i + "</body></message>"), FMUCPeerTransmit.Traffic.CATCH_UP);
+            }
+            assertEquals(2, paced.transmitter.backlog(NORTH.getDomain()).queued(), "scenario: two stanzas of the other room wait for their window to be confirmed");
+            final List<IQ> windowOfTheOtherRoom = windowProbesTo(paced, NORTH.getDomain());
+            paced.forget();
+
+            // Act: the join completes, and the fourth message of the catch-up finds the queue full.
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryInitial().plusSeconds(2));
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            final FMUCFederation.Phase afterTheRefusal = paced.handler.getOutboundFederation().getPhase();
+            final long refused = paced.transmitter.backlog(NORTH.getDomain()).refused();
+            windowOfTheOtherRoom.forEach(probe -> paced.transmitter.confirm(IQ.createResultIQ(probe)));
+            releaseWindows(paced, NORTH.getDomain());
+            paced.forget();
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryMax().plusSeconds(2));
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            releaseWindows(paced, NORTH.getDomain());
+
+            // Assert
+            final List<String> sentBack = paced.messagesTo(NORTH).stream().map(Message::getBody).filter(java.util.Objects::nonNull).collect(Collectors.toList());
+            assertAll(
+                () -> assertTrue(refused > 0, "scenario: a stanza of the catch-up must be refused"),
+                () -> assertEquals(Phase.WAITING, afterTheRefusal, "a catch-up stanza that is refused is a failure of the link (R55)"),
+                () -> assertEquals(List.of("while down 1", "while down 2", "while down 3", "while down 4", "while down 5"), sentBack,
+                    "the next join sends back every message that the peer missed, in order, also those that the first catch-up had queued or been refused"));
         }
 
         @Test
@@ -5247,6 +5646,149 @@ public class FMUCHandlerTest
             h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
 
             assertEquals(Phase.WAITING, outboundPhase(), "a failure interrupts the federation at once");
+        }
+
+        /**
+         * A harness whose sender paces repairs eight at a time, with a federation with North that failed while Ada said
+         * thirty messages, and was joined again: the first window of the catch-up is written, and the rest waits for
+         * the window to be confirmed.
+         *
+         * @return the harness, of which what was sent before the catch-up is forgotten.
+         */
+        private FMUCTestHarness pacedWithACatchUpUnderWay() {
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            paced.room.historyLimit = 50;
+            final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.clock.advance(Duration.ofSeconds(10));
+            paced.localSays(ada, "m0", "into the outage");
+            paced.returnUndelivered(paced.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            for (int i = 1; i <= 30; i++) {
+                paced.localSays(ada, "m" + i, "while down " + i);
+            }
+            paced.forget();
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryInitial().plusSeconds(2));
+            paced.forget();
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            assertEquals(23, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "scenario: the catch-up must be paced, with 23 of its 31 messages left queued");
+            return paced;
+        }
+
+        @Test
+        @Tag("fmuc-R56")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatIsNotYetSentIsDiscardedWhenTheFederationIsInterrupted() {
+            // Arrange
+            final FMUCTestHarness paced = pacedWithACatchUpUnderWay();
+            final Message written = paced.messagesTo(NORTH).get(0);
+            final List<IQ> windowOfTheFirstCatchUp = windowProbesTo(paced, NORTH.getDomain());
+            paced.forget();
+
+            // Act: the link fails again: a message of the catch-up that was written comes back.
+            paced.clock.advance(Duration.ofSeconds(1));
+            paced.returnUndelivered(written, PacketError.Condition.remote_server_timeout);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.WAITING, paced.handler.getOutboundFederation().getPhase(), "scenario: the failure interrupts the federation"),
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "the catch-up of a federation that was interrupted is stale: nothing of it stays queued ahead of the probe and the join request that re-establish the federation"));
+
+            // The probe and the join request that follow are written at once, and the join sends everything back.
+            paced.elapseUntilProbeIsAnswered(NORTH, paced.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, paced.joinRequestsTo(NORTH).size(), "the join request is written without waiting for a window of the stale catch-up to be confirmed: " + describe(paced.sentTo(NORTH)));
+            paced.forget();
+            paced.receive(paced.peerPresence(NORTH, "Ben", BEN, ""));
+            paced.receive(paced.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            windowOfTheFirstCatchUp.forEach(probe -> paced.transmitter.confirm(IQ.createResultIQ(probe)));
+            releaseWindows(paced, NORTH.getDomain());
+            final List<String> expected = new ArrayList<>(List.of("into the outage"));
+            for (int i = 1; i <= 30; i++) {
+                expected.add("while down " + i);
+            }
+            assertEquals(expected, paced.messagesTo(NORTH).stream().map(Message::getBody).filter(java.util.Objects::nonNull).collect(Collectors.toList()),
+                "the next join sends back every message of the outage, in order, the discarded ones included");
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatIsNotYetSentIsDiscardedWhenTheFederationIsEndedAndTheEndNoticeIsSentAtOnce() {
+            // Arrange
+            final FMUCTestHarness paced = pacedWithACatchUpUnderWay();
+            paced.forget();
+
+            // Act: the outbound peer is cleared.
+            paced.room.outboundPeer = null;
+            paced.handler.applyConfigurationChanges();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).queued(), "nothing stays queued for the peer of a federation that ended"),
+                () -> assertEquals(1, paced.endNoticesTo(NORTH).size(), "the end notice is written at once, not behind the catch-up: " + describe(paced.sentTo(NORTH))),
+                () -> assertEquals(List.of(), paced.messagesTo(NORTH).stream().map(Message::getBody).filter(java.util.Objects::nonNull).collect(Collectors.toList()), "no message of the catch-up is written after the federation ended"));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testCatchUpThatIsNotYetSentIsDiscardedWhenTheRoomIsDestroyed() {
+            // Arrange
+            final FMUCTestHarness paced = pacedWithACatchUpUnderWay();
+            paced.forget();
+
+            // Act
+            paced.handler.stop();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).queued(), "nothing stays queued for the peer of a room that was destroyed"),
+                () -> assertEquals(1, paced.endNoticesTo(NORTH).size(), "the end notice is written at once: " + describe(paced.sentTo(NORTH))));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testJoinAnswerThatIsNotYetSentIsDiscardedWhenTheJoinedSideEndsTheFederation() {
+            // Arrange: a joined room whose answer of twenty occupants is paced.
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            for (int i = 1; i <= 20; i++) {
+                paced.localJoins("Local" + i);
+            }
+            paced.acceptJoinFrom(WEST, "Cy");
+            final int repairsBefore = paced.transmitter.backlog(WEST.getDomain()).repairs();
+            paced.forget();
+
+            // Act: the room is taken off the list of permitted rooms.
+            paced.room.permittedNodes.remove(WEST);
+            paced.handler.applyConfigurationChanges();
+
+            // Assert
+            assertAll(
+                () -> assertTrue(repairsBefore > 0, "scenario: the answer must be paced, with stanzas left queued"),
+                () -> assertEquals(0, paced.transmitter.backlog(WEST.getDomain()).queued(), "nothing of the answer stays queued for a joining room whose federation ended"),
+                () -> assertEquals(1, paced.endNoticesTo(WEST).size(), "the end notice is written at once: " + describe(paced.sentTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R7")
+        @Tag("fmuc-R82")
+        public void testRepairsLeftForThePeerAreDiscardedBeforeANewJoinRequest() {
+            // Arrange: repair stanzas of the room to the room that it is about to join are left queued behind a window.
+            final FMUCTestHarness paced = new FMUCTestHarness(2, FMUCPeerTransmit.QUEUE_BOUND);
+            for (int i = 1; i <= 5; i++) {
+                paced.transmitter.submit(message("<message type='groupchat' from='" + ROOM + "/Zoe' to='" + NORTH + "' id='stale-" + i + "'><body>stale " + i + "</body></message>"), FMUCPeerTransmit.Traffic.CATCH_UP);
+            }
+            assertEquals(3, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "scenario: three stale repair stanzas wait for their window to be confirmed");
+            paced.forget();
+
+            // Act
+            paced.room.outboundPeer = NORTH;
+            paced.localJoins("Ada");
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, paced.joinRequestsTo(NORTH).size(), "the join request is written at once, not behind what was left queued: " + describe(paced.sentTo(NORTH))),
+                () -> assertEquals(0, paced.transmitter.backlog(NORTH.getDomain()).repairs(), "what was left queued for the peer is discarded: the answer to the request replaces whatever it would have told the peer"));
         }
     }
 }

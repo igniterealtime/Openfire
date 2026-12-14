@@ -604,6 +604,25 @@ final class FMUCTestHarness
     }
 
     /**
+     * A stanza that the room under test sent comes back as Stream Management of this server returns one that the
+     * peer's server did not acknowledge and that it gives up on (RequestingStreamManager): of type 'error', with the
+     * 'id' of the stanza, from the address that the stanza was sent to, with the condition 'service-unavailable', and
+     * with an error element that names this server as the entity that generated it. No error is returned for a
+     * presence, which is dropped: see FMUCHandler#stanzaDropped(Packet).
+     */
+    void returnByThisServer(Packet sent) {
+        final String addressing = " type='error' from='" + sent.getTo() + "' to='" + sent.getFrom() + "'" + (sent.getID() == null ? "" : " id='" + sent.getID() + "'");
+        final String error = "<error type='cancel' by='" + Fixtures.XMPP_DOMAIN + "'><service-unavailable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>";
+        if (sent instanceof IQ) {
+            handler.processProbeAnswer(iq("<iq" + addressing + ">" + error + "</iq>"));
+        } else if (sent instanceof Message) {
+            handler.processPeerError(parse("<message" + addressing + ">" + error + "</message>"));
+        } else {
+            throw new IllegalArgumentException("Stream Management returns no error for a presence");
+        }
+    }
+
+    /**
      * The peer answers a probe with a result.
      */
     void answerProbe(IQ probe) {

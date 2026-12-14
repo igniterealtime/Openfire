@@ -240,6 +240,27 @@ final class FMUCTransmitter
     }
 
     /**
+     * Discards every repair stanza that a room has not yet written to a peer room, because the federation that they
+     * belong to was interrupted or ended, or the room is about to ask the peer room to join. The live stanzas that the
+     * room sent to the peer room behind them are kept, in order, and are written on the next run.
+     *
+     * @param room the bare address of the local room.
+     * @param peerRoom the bare address of the peer room.
+     */
+    void discardRepairs( @Nonnull final JID room, @Nonnull final JID peerRoom )
+    {
+        final boolean[] discarded = new boolean[1];
+        transmits.computeIfPresent( peerRoom.getDomain(), ( domain, transmit ) -> {
+            discarded[0] = transmit.discardRepairs( room, peerRoom ) > 0;
+            return transmit;
+        } );
+        if ( discarded[0] ) {
+            // The live stanzas that waited behind the repairs can be written now.
+            requestRun();
+        }
+    }
+
+    /**
      * Takes the answer to a probe that followed a window of repair stanzas, which is recognised by its id. An answer
      * from the peer, a result or an error, shows that the window arrived, and the next window is written. A probe that
      * this server returned because the peer could not be reached confirms nothing.

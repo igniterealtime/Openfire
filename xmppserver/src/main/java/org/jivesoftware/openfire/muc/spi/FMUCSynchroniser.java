@@ -265,6 +265,7 @@ class FMUCSynchroniser
         if ( contributed.isEmpty() ) {
             state.pending = null;
             outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
+            handler.discardRepairs( outbound.getPeer() );
             return;
         }
         if ( state.pending != null ) {
@@ -348,6 +349,8 @@ class FMUCSynchroniser
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname(), request.getID() );
         outbound.joinRequested( now, settingsFor( outbound ) );
         Log.info( "(room: '{}'): Asking to join '{}' for occupant '{}'.", room.getJID(), peer, occupant.getNickname() );
+        // Whatever repair is left unsent for the peer is replaced by what follows this request, which must not wait behind it.
+        handler.discardRepairs( peer );
         handler.send( request );
     }
 
@@ -576,7 +579,8 @@ class FMUCSynchroniser
         final FMUCState.PendingAnswer pending = state.pending;
         state.pending = null;
         final JID peer = outbound.getPeer();
-        // R63 selects what to send back by the time last confirmed as it stood before this join completed.
+        // R63 selects what to send back by the time last confirmed, which the join completing does not move: the
+        // catch-up is sent after it, and may be lost with the next failure. The probe that follows the catch-up moves it.
         final Instant confirmedBefore = outbound.joinCompleted( clock.instant() );
         final Instant sendBackAfter = confirmedBefore != null ? confirmedBefore : outbound.getFirstAttempt();
         Log.info( "(room: '{}'): Joined '{}'.", room.getJID(), peer );
@@ -740,8 +744,9 @@ class FMUCSynchroniser
      * full history (R37).
      *
      * @param peer the bare address of the peer.
-     * @param after the time after which the messages were accepted: the time last confirmed before this join, or the
-     * first attempt to join; null to send none.
+     * @param after the time after which the messages were accepted: the time last confirmed, which is the time at
+     * which the last probe that the peer answered was sent, or the first attempt to join when none was; null to send
+     * none.
      * @return the messages to send back, oldest first; empty when there are none.
      */
     @Nonnull

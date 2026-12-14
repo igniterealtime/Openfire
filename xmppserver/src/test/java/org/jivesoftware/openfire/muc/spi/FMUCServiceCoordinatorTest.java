@@ -15,7 +15,10 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.DocumentHelper;
+import org.dom4j.QName;
 import org.jivesoftware.Fixtures;
+import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.RoutingTable;
 import org.jivesoftware.openfire.XMPPServer;
@@ -24,6 +27,9 @@ import org.jivesoftware.openfire.disco.IQDiscoItemsHandler;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatManager;
+import org.jivesoftware.openfire.session.LocalOutgoingServerSession;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
+import org.jivesoftware.openfire.streammanagement.StreamManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -34,6 +40,7 @@ import org.mockito.MockedStatic;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
+import org.xmpp.packet.Presence;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -253,6 +260,80 @@ public class FMUCServiceCoordinatorTest
             () -> assertEquals(Set.of(roomB.getJID()), Set.copyOf(serviceB.getFmucCoordinator().getTicker().getRooms()), "the ticker of service B must hold only the room of service B"),
             () -> assertEquals(1, ticksOfA.stream().filter(self::equals).count(), "a run of the ticker of service A must tell the room of service A the time, once"),
             () -> assertEquals(0, ticksOfB.stream().filter(self::equals).count(), "a run of the ticker of service A must not tell the room of service B the time"));
+    }
+
+    private static FMUCFederation.Phase outboundPhaseOf(final MUCRoom room) {
+        return new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).getOutboundFederation().getPhase();
+    }
+
+    private static Presence presenceFrom(final MUCRoom room, final JID peer) {
+        final Presence presence = new Presence();
+        presence.setID("p-" + UUID.randomUUID());
+        presence.setFrom(new JID(room.getJID().getNode(), room.getJID().getDomain(), "Ada"));
+        presence.setTo(new JID(peer.getNode(), peer.getDomain(), "Ada"));
+        return presence;
+    }
+
+    @Test
+    public void presenceThatStreamManagementDropsInterruptsTheFederationOfTheRoomThatSentIt() throws Exception {
+        // Arrange: a room of each service is Federated with North; Stream Management tracks a presence of the room of service A.
+        final MUCRoom roomA = federatedRoom(serviceA);
+        final MUCRoom roomB = federatedRoom(serviceB);
+        federateWithOutboundPeer(roomA);
+        federateWithOutboundPeer(roomB);
+        final LocalOutgoingServerSession session = mock(LocalOutgoingServerSession.class, withSettings().lenient());
+        doReturn(mock(Connection.class, withSettings().lenient())).when(session).getConnection();
+        doReturn(true).when(session).isAuthenticated();
+        final java.lang.reflect.Constructor<RequestingStreamManager> constructor = RequestingStreamManager.class.getDeclaredConstructor(org.jivesoftware.openfire.session.LocalSession.class);
+        constructor.setAccessible(true);
+        final RequestingStreamManager streamManager = constructor.newInstance(session);
+        streamManager.requestEnable(StreamManager.NAMESPACE_V3);
+        streamManager.process(DocumentHelper.createElement(QName.get("enabled", StreamManager.NAMESPACE_V3)));
+        assertTrue(streamManager.isEnabled(), "scenario: Stream Management must be enabled on the session");
+        streamManager.sentStanza(presenceFrom(roomA, NORTH));
+
+        // Act: the session is closed with the presence unacknowledged, and nothing is sent again: the presence is dropped.
+        streamManager.abandon();
+        streamManager.onClose(XMPPServer.getInstance().getPacketRouter(), new JID(Fixtures.XMPP_DOMAIN));
+
+        // Assert: the room is told away from the thread that closed the session.
+        final long until = System.currentTimeMillis() + 5_000;
+        while (outboundPhaseOf(roomA) == FMUCFederation.Phase.FEDERATED && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.WAITING, outboundPhaseOf(roomA), "a presence of a room that Stream Management dropped unacknowledged must interrupt that room's federation with the room it was sent to, so that a join repairs it"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, outboundPhaseOf(roomB), "the federation of a room of another service, which sent nothing that was dropped, must stand"));
+    }
+
+    @Test
+    public void droppedStanzaThatIsNotAPresenceOfARoomOfTheServiceIsNotTaken() throws Exception {
+        // Arrange
+        final MUCRoom roomA = federatedRoom(serviceA);
+        final MUCRoom roomB = federatedRoom(serviceB);
+        federateWithOutboundPeer(roomA);
+        federateWithOutboundPeer(roomB);
+        final Message message = groupchatMessageOf(roomA, "a message, for which Stream Management returns an error");
+        message.setTo(NORTH);
+        final Presence toAnotherRoom = presenceFrom(roomA, WEST);
+        final Presence error = presenceFrom(roomA, NORTH);
+        error.setType(Presence.Type.error);
+
+        // Act
+        final FMUCServiceCoordinator coordinator = serviceA.getFmucCoordinator();
+        final boolean ofAnotherService = coordinator.stanzaDropped(presenceFrom(roomB, NORTH));
+        final boolean notAPresence = coordinator.stanzaDropped(message);
+        final boolean anErrorPresence = coordinator.stanzaDropped(error);
+        final boolean toARoomWithoutAFederation = coordinator.stanzaDropped(toAnotherRoom);
+
+        // Assert
+        assertAll(
+            () -> assertFalse(ofAnotherService, "a presence of a room of another service is not for this service"),
+            () -> assertFalse(notAPresence, "a message is not taken: an error is returned for it"),
+            () -> assertFalse(anErrorPresence, "an error presence is not taken"),
+            () -> assertFalse(toARoomWithoutAFederation, "a presence to a room with which the room has no federation is not taken"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, outboundPhaseOf(roomA), "none of them changes the federation of the room"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, outboundPhaseOf(roomB), "nor that of the room of the other service"));
     }
 
     @Test

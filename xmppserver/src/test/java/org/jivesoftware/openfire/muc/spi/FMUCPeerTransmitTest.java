@@ -279,6 +279,96 @@ public class FMUCPeerTransmitTest
 
     @Test
     @Tag("fmuc-R82")
+    public void discardedRepairsOfARoomPairAreNotWrittenAndItsLiveTrafficKeepsItsOrder() {
+        // Arrange: the first window of a catch-up is written, and live traffic of the same room waits behind and within it.
+        transmit.submit(message(ROOM_A, PEER_A, "live-before"), Traffic.LIVE);
+        submitRepair(ROOM_A, PEER_A, "catch-up", WINDOW + 3, Traffic.CATCH_UP);
+        transmit.submit(message(ROOM_A, PEER_A, "live-1"), Traffic.LIVE);
+        submitRepair(ROOM_A, PEER_A, "answer", 2, Traffic.JOIN_ANSWER);
+        transmit.submit(message(ROOM_A, PEER_A, "live-2"), Traffic.LIVE);
+        transmit.drain();
+        final int repairsBefore = transmit.backlog().repairs();
+
+        // Act
+        transmit.discardRepairs(ROOM_A, PEER_A);
+        transmit.submit(message(ROOM_A, PEER_A, "live-3"), Traffic.LIVE);
+        transmit.drain();
+
+        // Assert
+        final List<String> expected = new ArrayList<>(List.of("live-before"));
+        expected.addAll(ids("catch-up", 1, WINDOW));
+        expected.addAll(List.of("live-1", "live-2", "live-3"));
+        assertAll(
+            () -> assertEquals(5, repairsBefore, "scenario: the rest of the catch-up and the answer must wait for the window to be confirmed"),
+            () -> assertEquals(expected, writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX), "the repair stanzas that were not yet written are dropped, and the live stanzas that waited behind them are written in the order in which the room sent them, without waiting for the window to be confirmed"),
+            () -> assertEquals(0, transmit.backlog().queued(), "nothing stays queued"),
+            () -> assertEquals(0, transmit.backlog().repairs(), "no repair stanza is counted as queued"));
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void discardingTheRepairsOfOneRoomPairLeavesThoseOfOthersQueued() {
+        // Arrange: the repairs of two room pairs wait, the first with its first window written.
+        submitRepair(ROOM_A, PEER_A, "a", WINDOW + 2, Traffic.CATCH_UP);
+        submitRepair(ROOM_B, PEER_B, "b", 3, Traffic.JOIN_ANSWER);
+        transmit.submit(message(ROOM_B, PEER_B, "b-live"), Traffic.LIVE);
+        transmit.drain();
+
+        // Act
+        transmit.discardRepairs(ROOM_A, PEER_A);
+        final FMUCPeerTransmit.Backlog afterDiscarding = transmit.backlog();
+        answerLastWindowProbe();
+        transmit.drain();
+
+        // Assert
+        final List<String> expected = new ArrayList<>(ids("a", 1, WINDOW));
+        expected.addAll(ids("b", 1, 3));
+        expected.add("b-live");
+        assertAll(
+            () -> assertEquals(4, afterDiscarding.queued(), "the repair of the other room pair, and the live stanza behind it, stay queued"),
+            () -> assertEquals(3, afterDiscarding.repairs(), "the repair stanzas of the other room pair are still counted"),
+            () -> assertEquals(expected, writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX), "the repair of the other room pair is written once the window is confirmed, with its live stanza after it"));
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void discardingRepairsOfARoomPairThatHasNoneChangesNothing() {
+        // Arrange
+        submitRepair(ROOM_B, PEER_B, "b", WINDOW + 2, Traffic.CATCH_UP);
+        transmit.drain();
+        final FMUCPeerTransmit.Backlog before = transmit.backlog();
+
+        // Act
+        transmit.discardRepairs(ROOM_A, PEER_A);
+
+        // Assert
+        assertEquals(before, transmit.backlog(), "discarding the repairs of a room pair that has none must leave the backlog as it was");
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void senderDiscardsTheRepairsOfARoomPairAtItsPeerServerOnly() {
+        // Arrange: a sender with a window of four, with a catch-up to a room of the peer server that waits for its window.
+        final FMUCTransmitter sender = new FMUCTransmitter(outbox, clock, FMUCSettings::defaults, Runnable::run, WINDOW, 1000);
+        for (int i = 1; i <= WINDOW + 3; i++) {
+            sender.submit(message(ROOM_A, PEER_A, "a-" + i), Traffic.CATCH_UP);
+        }
+        final int repairsBefore = sender.backlog(PEER_DOMAIN).repairs();
+
+        // Act
+        sender.discardRepairs(ROOM_A, new JID("anchor@chat.west.example"));
+        final int repairsAfterDiscardingForAnotherServer = sender.backlog(PEER_DOMAIN).repairs();
+        sender.discardRepairs(ROOM_A, PEER_A);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(3, repairsBefore, "scenario: the rest of the catch-up must wait for the window to be confirmed"),
+            () -> assertEquals(3, repairsAfterDiscardingForAnotherServer, "discarding for a peer room on another server must leave these repairs queued"),
+            () -> assertEquals(0, sender.backlog(PEER_DOMAIN).repairs(), "the repairs of the room pair are discarded"));
+    }
+
+    @Test
+    @Tag("fmuc-R82")
     public void fullQueueIsReportedToTheSupervisor() {
         // Arrange: a scheduler that holds ten stanzas, with a repair that waits for its window to be confirmed.
         final FMUCPeerTransmit small = new FMUCPeerTransmit(PEER_DOMAIN, outbox, clock, FMUCSettings::defaults, WINDOW, 10);

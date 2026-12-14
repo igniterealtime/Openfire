@@ -24,6 +24,7 @@ import org.jivesoftware.openfire.RoutingTable;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
+import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.session.DomainPair;
 import org.jivesoftware.openfire.session.LocalIncomingServerSession;
@@ -499,6 +500,65 @@ public class FederationServerSessionListenerTest
             () -> assertEquals(2, probes.size(), "the end of the session must make the room probe at once: " + describe(probes)),
             () -> assertNotEquals(held.getID(), probes.get(probes.size() - 1).getID(), "the new probe replaces the one that was held"),
             () -> assertEquals(FMUCLinkCloseSource.SessionState.NONE, listener.outgoingSessionTo(NORTH.getDomain()), "a destroyed session is no longer reported"));
+    }
+
+    @Test
+    @Tag("fmuc-R55")
+    public void testOutgoingSessionThatEndsWithAStanzaUnconfirmedInterruptsTheFederation() {
+        // Arrange: the room sent a message that the peer has not confirmed.
+        final MUCOccupant ada = h.federateWithNorth();
+        settle(NORTH);
+        h.localSays(ada, "m1", "Hello");
+        h.forget();
+
+        // Act: the outgoing session that carried it ends.
+        listener.sessionDestroyed(outgoingTo(NORTH.getDomain()));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "what went over a session that ended may be lost with it: the federation is interrupted, so that a join repairs it"),
+            () -> assertEquals(List.of(), h.probesTo(NORTH), "no probe is sent in its place, whose answer over a new connection would confirm what was lost: " + describe(h.sent())),
+            () -> assertEquals(List.of(room), synced, "the room is synchronised with the cluster after its handler changed"));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    @Tag("fmuc-R90")
+    public void testOutgoingConnectionThatClosesWithAStanzaUnconfirmedDoesNotInterruptTheFederation() {
+        // Arrange: the room sent a message that the peer has not confirmed, over an announced session.
+        final MUCOccupant ada = h.federateWithNorth();
+        settle(NORTH);
+        final FakeConnection connection = new FakeConnection();
+        listener.sessionCreated(outgoingOn(connection, NORTH.getDomain()));
+        h.localSays(ada, "m1", "Hello");
+        h.forget();
+
+        // Act: the connection closes, and the session has not ended: it may be resumed, and then delivers what it holds.
+        connection.close();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "a connection that closes does not end the session: the federation stands"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes the peer at once: " + describe(h.sent())));
+    }
+
+    @Test
+    @Tag("fmuc-R55")
+    public void testOutgoingSessionOfAnotherLocalDomainThatEndsDoesNotInterruptTheFederation() {
+        // Arrange: the room sent a message that the peer has not confirmed. Another session to the same domain carries
+        // what another domain of this server sends.
+        final MUCOccupant ada = h.federateWithNorth();
+        settle(NORTH);
+        h.localSays(ada, "m1", "Hello");
+        h.forget();
+        final LocalOutgoingServerSession other = mock(LocalOutgoingServerSession.class);
+        doReturn(List.of(new DomainPair("elsewhere." + ROOM.getDomain(), NORTH.getDomain()))).when(other).getOutgoingDomainPairs();
+
+        // Act
+        listener.sessionDestroyed(other);
+
+        // Assert
+        assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "a session that did not carry what the rooms of this service send loses nothing of theirs when it ends");
     }
 
     /**

@@ -58,6 +58,10 @@ import java.util.function.Supplier;
  * One join answer for each peer room. When a peer room asks to join again while an earlier answer to it is not yet
  * written in full, the unwritten remainder of that answer is dropped before the new answer is queued.
  *
+ * No stale repair. When the federation that a repair belongs to is interrupted or ends, what is not yet written of the
+ * repair is discarded ({@link #discardRepairs(JID, JID)}): the peer room would drop it, and the probe and the join
+ * request that re-establish the federation would wait behind it. The join that follows repairs what it would have.
+ *
  * Bounded. The scheduler holds a bounded number of stanzas. A stanza beyond the bound is refused, and the backlog view
  * ({@link #backlog()}) says that the bound was reached.
  *
@@ -362,6 +366,42 @@ final class FMUCPeerTransmit
         if ( dropped > 0 ) {
             Log.debug( "(room: '{}'): '{}' asks to join again: {} stanzas of the earlier answer that were not yet sent are dropped.", room, peerRoom, dropped );
         }
+    }
+
+    /**
+     * Discards every repair stanza that a room has not yet written to a peer room: what is left of a join answer and of
+     * a catch-up. The federation that they belong to was interrupted or ended, or the room is about to ask the peer
+     * room to join, whose answer replaces them. The live stanzas that the room sent to the peer room behind them are
+     * kept, in the order in which the room sent them, and no longer wait for a window to be confirmed. The repairs of
+     * other rooms, and what was written of the window, are left as they are.
+     *
+     * @param room the bare address of the local room.
+     * @param peerRoom the bare address of the peer room.
+     * @return the number of stanzas that were discarded.
+     */
+    synchronized int discardRepairs( @Nonnull final JID room, @Nonnull final JID peerRoom )
+    {
+        final Deque<Entry> lane = repairs.get( new Pair( room.asBareJID(), peerRoom.asBareJID() ) );
+        if ( lane == null ) {
+            return 0;
+        }
+        int dropped = 0;
+        for ( final Iterator<Entry> it = lane.iterator(); it.hasNext(); ) {
+            if ( it.next().traffic().isRepair() ) {
+                it.remove();
+                dropped++;
+            }
+        }
+        queued -= dropped;
+        queuedRepairs -= dropped;
+        releaseLiveAtHead( lane );
+        if ( queued < queueBound ) {
+            fullLogged = false;
+        }
+        if ( dropped > 0 ) {
+            Log.debug( "(room: '{}'): {} repair stanzas that were not yet sent to '{}' are discarded: the federation that they belong to was interrupted or ended, or the room asks to join again.", room, dropped, peerRoom );
+        }
+        return dropped;
     }
 
     /**

@@ -24,7 +24,7 @@ import java.util.Map;
 /**
  * What the coordinator of a group chat service keeps for one room on this server only, beside the room's federation
  * state: when an end notice was last sent to each room that is not
- * federated with it, and whether two warnings were logged. None of it is federation state: it is not shared, and
+ * federated with it, whether two warnings were logged, and what was last written of its high-water mark. None of it is federation state: it is not shared, and
  * losing it costs at most a repeated notice or log line.
  *
  * The FMUC handlers that the coordinator builds for the room, one for each call, all use the same instance.
@@ -58,4 +58,17 @@ final class FMUCRoomLocalState
      * time the room starts in that state.
      */
     volatile boolean noPermittedRoomsWarned;
+
+    /**
+     * The phase of the federation with the outbound peer when the room's high-water mark was last considered for
+     * writing, or null when there was no such federation. The mark is written only when this phase changes (R64).
+     * Used while holding the lock of the room.
+     */
+    FMUCFederation.Phase highWaterMarkPhase;
+
+    /**
+     * The high-water mark that was last written for the room, or read back after a restart, or null when none is
+     * known. Used while holding the lock of the room.
+     */
+    Instant storedHighWaterMark;
 }

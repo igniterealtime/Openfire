@@ -274,4 +274,15 @@ public interface FMUCRoom
      * @return the largest number of messages that the history of the room holds.
      */
     int getHistoryLimit();
+
+    /**
+     * Returns whether the room has its history back after a restart of the server: it is persistent and logs its
+     * conversation, from which its history is reloaded. Only such a room can ask, after a restart, for the history
+     * since the latest timestamp it received before (R64); another asks for all of it.
+     *
+     * @return true when the room's history is reloaded after a restart.
+     */
+    default boolean keepsHistoryAcrossRestart() {
+        return false;
+    }
 }

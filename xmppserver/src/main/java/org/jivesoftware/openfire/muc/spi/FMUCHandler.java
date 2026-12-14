@@ -58,7 +58,8 @@ import java.util.stream.Collectors;
 
 /**
  * Federates a chat room with rooms on other servers, as XEP-0289 (Federated MUC for Constrained Environments)
- * describes and the FMUC profile of Openfire (doc/plans/2026-11-28-fmuc-federated-muc-rework.md) specifies.
+ * describes it, with the additions and decisions of Openfire's FMUC protocol profile: the numbered rules (R1, R2 and
+ * so on) that the comments of the FMUC classes cite.
  *
  * A handler is built for a room for each call, over the room and the state that the coordinator of the room's service
  * ({@link FMUCServiceCoordinator}) keeps for it by room address. The room, the MUC service and the admin console reach
@@ -243,9 +244,9 @@ class FMUCHandler
     private final Clock clock;
 
     /**
-     * The source of the durations and limits that govern federations.
+     * The source of the durations and limits that govern the federations with each peer server (R86).
      */
-    private final Supplier<FMUCSettings> settings;
+    private final FMUCSettings.Source settings;
 
     /**
      * The source of the setting that lists the presence extensions removed from what is sent to a peer (R85); it
@@ -285,6 +286,11 @@ class FMUCHandler
     private final Runnable forget;
 
     /**
+     * Where the room's high-water mark is kept across a restart (R64).
+     */
+    private final FMUCHighWaterMarkStore marks;
+
+    /**
      * The part that synchronises the room with a peer whenever a federation is set up: the join request, the answer and
      * the catch-up on the joining side, and the answer and the reset on the joined side.
      */
@@ -317,7 +323,7 @@ class FMUCHandler
         this.room = new MUCRoomFMUCAdapter(chatroom);
         this.outbox = ROUTER_OUTBOX;
         this.clock = Clock.systemUTC();
-        this.settings = FMUCSettings::fromProperties;
+        this.settings = coordinator == null ? peerDomain -> FMUCSettings.fromProperties() : coordinator.getSettings();
         if ( coordinator == null ) {
             this.state = new FMUCState();
             this.local = new FMUCRoomLocalState();
@@ -328,6 +334,7 @@ class FMUCHandler
             }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
             this.ticker = () -> null;
             this.strippedPresenceExtensions = () -> null;
+            this.marks = FMUCHighWaterMarkStore.NONE;
         } else {
             final JID address = chatroom.getJID();
             this.state = coordinator.stateFor( chatroom );
@@ -336,6 +343,7 @@ class FMUCHandler
             this.transmitter = coordinator.getTransmitter();
             this.ticker = coordinator::getTicker;
             this.strippedPresenceExtensions = coordinator::getStrippedPresenceExtensions;
+            this.marks = coordinator.getHighWaterMarks();
         }
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
@@ -371,6 +379,23 @@ class FMUCHandler
      * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull FMUCTransmitter transmitter) {
+        this( room, outbox, clock, FMUCSettings.Source.same( settings ), transmitter, FMUCHighWaterMarkStore.NONE );
+    }
+
+    /**
+     * Creates a handler that operates on an abstraction of a room, sends through the given sender and keeps the room's
+     * high-water mark in the given store, which allows it to be used without a running server. It has state of its
+     * own. Its deadlines are acted on only when its caller invokes {@link #tick(Instant)}.
+     *
+     * @param room what the handler needs from the room for which it operates.
+     * @param outbox answers an IQ request while FMUC is off, which is not queued.
+     * @param clock the source of the current time.
+     * @param settings the source of the durations and limits that govern the federations with each peer server.
+     * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
+     * @param marks where the room's high-water mark is kept across a restart.
+     */
+    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks) {
+        this.marks = marks;
         this.room = room;
         this.outbox = outbox;
         this.clock = clock;
@@ -385,6 +410,19 @@ class FMUCHandler
         this.peerPolicy = new FMUCPeerPolicy( room );
         this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
         this.privateMessages = new FMUCPrivateMessages( this, room, clock );
+    }
+
+    /**
+     * Returns the settings that govern a federation: those for the server of its peer, as the room's service resolves
+     * them (R86).
+     *
+     * @param federation the federation.
+     * @return the settings.
+     */
+    @Nonnull
+    private FMUCSettings settingsFor( @Nonnull final FMUCFederation federation )
+    {
+        return settings.forPeer( federation.getPeer().getDomain() );
     }
 
     /**
@@ -454,15 +492,15 @@ class FMUCHandler
                 if ( changed ) {
                     endAll( switchedOffCause() );
                 }
-                updateTicker();
+                afterChange();
                 forgetWhenSwitchedOff();
                 return changed;
             }
-            final FMUCSettings s = settings.get();
             boolean changed = false;
 
             final FMUCFederation outbound = state.getOutbound();
             if ( outbound != null ) {
+                final FMUCSettings s = settingsFor( outbound );
                 final List<FMUCFederation.Action> actions = outbound.tick( now, s, linkProgressOf( outbound ) );
                 changed |= !actions.isEmpty();
                 for ( final FMUCFederation.Action action : actions ) {
@@ -493,7 +531,7 @@ class FMUCHandler
                     synchroniser.removeUnconfirmed( inbound );
                     changed = true;
                 }
-                final List<FMUCFederation.Action> actions = inbound.tick( now, s, linkProgressOf( inbound ) );
+                final List<FMUCFederation.Action> actions = inbound.tick( now, settingsFor( inbound ), linkProgressOf( inbound ) );
                 changed |= !actions.isEmpty();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.Lost ) {
@@ -505,7 +543,7 @@ class FMUCHandler
                     }
                 }
             }
-            updateTicker();
+            afterChange();
             return changed;
         }
     }
@@ -625,7 +663,7 @@ class FMUCHandler
                 return true;
             }
             linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
-            updateTicker();
+            afterChange();
             return true;
         }
     }
@@ -646,16 +684,16 @@ class FMUCHandler
         federation.linkWentSilent();
         if ( federation.getRole() == FMUCFederation.Role.JOINING && federation.getPhase() == FMUCFederation.Phase.JOINING ) {
             state.pending = null;
-            federation.joinFailed( cause, now, settings.get() );
+            federation.joinFailed( cause, now, settingsFor( federation ) );
             Log.info( "(room: '{}'): The join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
             return;
         }
         if ( federation.getPhase() == FMUCFederation.Phase.WAITING && federation.hasPendingProbe() ) {
-            federation.probeBeforeJoinFailed( now, settings.get() );
+            federation.probeBeforeJoinFailed( now, settingsFor( federation ) );
             Log.debug( "(room: '{}'): The probe that precedes a join request to '{}' failed: {}. The room tries again later.", room.getJID(), federation.getPeer(), cause );
             return;
         }
-        final List<FMUCFederation.Action> actions = federation.failure( cause, now, settings.get() );
+        final List<FMUCFederation.Action> actions = federation.failure( cause, now, settingsFor( federation ) );
         if ( actions.isEmpty() ) {
             Log.debug( "(room: '{}'): The link to '{}' failed again ({}), while it is {}.", room.getJID(), federation.getPeer(), cause, federation.getPhase() );
         }
@@ -692,7 +730,7 @@ class FMUCHandler
                     // link that it had not heard from need not wait any longer (R14). After a silent outage the
                     // answers to the probes sent during it arrive together, the pending one not always among them.
                     federation.received( clock.instant(), null );
-                    updateTicker();
+                    afterChange();
                 }
                 return true;
             }
@@ -700,24 +738,24 @@ class FMUCHandler
                 // An error that another server generated, such as the one that Stream Management returns here for a probe
                 // that it gave up on, does not show that the peer received the probe.
                 linkFailed( federation, FMUCCause.returnedWithError( "probe", condition.toXMPP() ) );
-                updateTicker();
+                afterChange();
                 return true;
             }
             if ( condition == PacketError.Condition.item_not_found && federation.getPhase() != FMUCFederation.Phase.WAITING ) {
                 // The peer room no longer exists (R78): this is read as an end notice from it (R52).
                 Log.info( "(room: '{}'): '{}' answered a probe with 'item-not-found': the room no longer exists. This is taken as an end notice.", room.getJID(), answer.getFrom() );
                 endNoticeReceived( federation );
-                updateTicker();
+                afterChange();
                 return true;
             }
             final Instant now = clock.instant();
             if ( federation.probeAnswered( answer.getID(), now ) ) {
                 Log.debug( "(room: '{}'): '{}' answered the probe that precedes a join request: the link works. Asking to join again.", room.getJID(), answer.getFrom() );
-                retryJoin( federation, now, settings.get() );
+                retryJoin( federation, now, settingsFor( federation ) );
             } else {
                 Log.trace( "(room: '{}'): '{}' answered a probe.", room.getJID(), answer.getFrom() );
             }
-            updateTicker();
+            afterChange();
             return true;
         }
     }
@@ -759,7 +797,7 @@ class FMUCHandler
                 }
             }
             if ( changed ) {
-                updateTicker();
+                afterChange();
             }
             return changed;
         }
@@ -807,7 +845,7 @@ class FMUCHandler
                     // While Waiting it shows that the link works, so that the room need not probe it before it asks
                     // to join again (R14).
                     outbound.received( now, null );
-                    updateTicker();
+                    afterChange();
                 }
                 return;
             }
@@ -871,7 +909,7 @@ class FMUCHandler
     private void sendStrayEndNotice( @Nonnull final JID peer, final boolean fromJoinedNode )
     {
         final Instant now = clock.instant();
-        final Duration interval = settings.get().retryInitial();
+        final Duration interval = settings.forPeer( peer.getDomain() ).retryInitial();
         local.lastStrayEndNotice.values().removeIf( sent -> !now.isBefore( sent.plus( interval ) ) );
         if ( local.lastStrayEndNotice.containsKey( peer ) ) {
             Log.trace( "(room: '{}'): Not sending '{}' another end notice so soon after the last.", room.getJID(), peer );
@@ -947,6 +985,19 @@ class FMUCHandler
     }
 
     /**
+     * Writes the room's high-water mark, as at shutdown, when it differs from the one last written (R64).
+     */
+    void storeHighWaterMark()
+    {
+        synchronized ( state ) {
+            final FMUCFederation outbound = state.getOutbound();
+            if ( outbound != null ) {
+                storeHighWaterMark( outbound );
+            }
+        }
+    }
+
+    /**
      * Returns the federations in which the local room is the joined node.
      *
      * @return an unmodifiable view of the inbound federations.
@@ -1011,7 +1062,7 @@ class FMUCHandler
                 return;
             }
             synchroniser.attemptOutbound();
-            updateTicker();
+            afterChange();
         }
     }
 
@@ -1023,7 +1074,8 @@ class FMUCHandler
     {
         synchronized ( state ) {
             endAll( FMUCCause.ROOM_DESTROYED );
-            updateTicker();
+            forgetHighWaterMark();
+            afterChange();
         }
     }
 
@@ -1039,7 +1091,7 @@ class FMUCHandler
             for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
                 endInbound( inbound, FMUCCause.STOPPED_BY_ADMINISTRATOR );
             }
-            updateTicker();
+            afterChange();
         }
     }
 
@@ -1062,7 +1114,7 @@ class FMUCHandler
             if ( inbound != null ) {
                 endInbound( inbound, FMUCCause.STOPPED_BY_ADMINISTRATOR );
             }
-            updateTicker();
+            afterChange();
         }
     }
 
@@ -1081,7 +1133,7 @@ class FMUCHandler
             if ( outbound != null && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
                 endOutbound( outbound, FMUCCause.STOPPED_BY_ADMINISTRATOR, true );
             }
-            updateTicker();
+            afterChange();
         }
     }
 
@@ -1094,7 +1146,12 @@ class FMUCHandler
         synchronized ( state ) {
             if ( !isEnabled() ) {
                 endAll( switchedOffCause() );
-                updateTicker();
+                if ( !isStoppedByClustering() ) {
+                    // Federation is switched off: the room keeps no federation state (R1). A room that clustering
+                    // keeps from federating (R81) keeps its mark, to ask from when it federates again.
+                    forgetHighWaterMark();
+                }
+                afterChange();
                 forgetWhenSwitchedOff();
                 local.noPermittedRoomsWarned = false;
                 return;
@@ -1108,6 +1165,7 @@ class FMUCHandler
                     endOutbound( outbound, desired == null ? FMUCCause.OUTBOUND_PEER_CLEARED : FMUCCause.outboundPeerChanged( desired ), false );
                 }
                 state.setOutbound( null );
+                forgetHighWaterMark();
             }
 
             // A joining room that is taken off the permitted list is no longer federated (R51).
@@ -1119,7 +1177,35 @@ class FMUCHandler
 
             // A change to the room's federation settings causes an immediate attempt (R14).
             synchroniser.attemptOutbound();
-            updateTicker();
+            afterChange();
+        }
+    }
+
+    /**
+     * Sends the current presence of each local occupant to every federated node again, after the room changed whether
+     * its occupants' real addresses are shown (the 'whois' setting). A node holds each occupant as it was announced,
+     * with or without the real address: without this, a room that became semi-anonymous would leave the addresses on
+     * every node until each occupant next changed presence, and a room that stopped being semi-anonymous would not
+     * give them (R38). The presences are sent under the new rule, and a node applies the change of disclosure as an
+     * update (R18). A node that is still joining is sent the occupants under the new rule when its join completes.
+     */
+    public void disclosureChanged()
+    {
+        synchronized ( state ) {
+            if ( !isEnabled() ) {
+                return;
+            }
+            try {
+                for ( final MUCOccupant occupant : new ArrayList<>( room.getOccupants() ) ) {
+                    if ( occupant.isRemoteFmuc() || occupant.getUserAddress() == null ) {
+                        continue;
+                    }
+                    sendToFederatedNodes( occupant.getPresence(), occupant, null );
+                }
+            } catch ( final RuntimeException e ) {
+                Log.warn( "(room: '{}'): An exception occurred while sending the occupants' presences to federated rooms after a change of address disclosure.", room.getJID(), e );
+            }
+            afterChange();
         }
     }
 
@@ -1181,7 +1267,7 @@ class FMUCHandler
             } catch ( final RuntimeException e ) {
                 Log.warn( "(room: '{}'): An exception occurred while passing a stanza on to federated rooms. The room goes on as an ordinary room.", room.getJID(), e );
             }
-            updateTicker();
+            afterChange();
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -1208,7 +1294,7 @@ class FMUCHandler
             } catch ( final RuntimeException e ) {
                 Log.warn( "(room: '{}'): An exception occurred while starting a federation for a joining user. The room goes on as an ordinary room.", room.getJID(), e );
             }
-            updateTicker();
+            afterChange();
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -1254,7 +1340,7 @@ class FMUCHandler
                 final PacketError.Condition condition = parsed.error();
                 if ( federation != null && condition != null && ( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
                     linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
-                    updateTicker();
+                    afterChange();
                     return;
                 }
             }
@@ -1281,7 +1367,7 @@ class FMUCHandler
                 dropped( stanza.getFrom(), stanza, "Dropping a stanza from '{}' that could not be handled: {}.", peer, e.toString() );
                 Log.debug( "(room: '{}'): The fault that stopped a stanza from being handled.", room.getJID(), e );
             }
-            updateTicker();
+            afterChange();
         }
     }
 
@@ -1448,7 +1534,7 @@ class FMUCHandler
             send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         }
         state.pending = null;
-        outbound.ended( FMUCCause.LAST_CONTRIBUTED_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
+        outbound.ended( FMUCCause.LAST_CONTRIBUTED_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
         Log.info( "(room: '{}'): The federation with '{}' is over: the last occupant that this room contributes left.", room.getJID(), peer );
         removeOccupantsThrough( peer, null );
     }
@@ -1474,7 +1560,7 @@ class FMUCHandler
         }
         send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
         state.pending = null;
-        outbound.ended( cause, retry && !contributed.isEmpty(), false, now, settings.get() );
+        outbound.ended( cause, retry && !contributed.isEmpty(), false, now, settingsFor( outbound ) );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -1751,6 +1837,14 @@ class FMUCHandler
         x.addElement( "status" ).addAttribute( "code", STATUS_NICKNAME_CHANGE );
 
         room.renameRemoteOccupant( occupant, newNickname, presence );
+        if ( occupant.isFmucAddressWithheld() ) {
+            // The leave was copied from the presence before the rename; the node withholds the address from now on,
+            // and a node that is passed the leave must not be given it (R38).
+            final Element item = x.element( "item" );
+            if ( item.attribute( "jid" ) != null ) {
+                item.remove( item.attribute( "jid" ) );
+            }
+        }
 
         sendToFederatedNodes( leaving, occupant, null );
         sendToFederatedNodes( occupant.getPresence(), occupant, null );
@@ -1959,7 +2053,7 @@ class FMUCHandler
             if ( !remaining.isEmpty() ) {
                 synchroniser.sendJoinRequest( outbound, remaining.get( 0 ) );
             } else {
-                outbound.ended( FMUCCause.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, false, false, clock.instant(), settings.get() );
+                outbound.ended( FMUCCause.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, false, false, clock.instant(), settingsFor( outbound ) );
                 Log.info( "(room: '{}'): The room no longer federates with '{}': no occupant is left to federate.", room.getJID(), peer );
                 removeOccupantsThrough( peer, null );
             }
@@ -2066,7 +2160,7 @@ class FMUCHandler
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             Log.info( "(room: '{}'): The last occupant of '{}' left. The federation with it is over.", room.getJID(), node );
             state.removeInbound( node );
-            federation.ended( FMUCCause.LAST_JOINING_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
+            federation.ended( FMUCCause.LAST_JOINING_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( federation ) );
             send( FMUCStanzas.endNotice( room.getJID(), node, true ) );
         }
     }
@@ -2448,7 +2542,7 @@ class FMUCHandler
      */
     void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
-        for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settings.get() ) ) {
+        for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settingsFor( federation ) ) ) {
             if ( action instanceof FMUCFederation.Send ) {
                 send( stanza, traffic );
             }
@@ -2518,7 +2612,7 @@ class FMUCHandler
         final JID peer = inbound.getPeer();
         send( FMUCStanzas.endNotice( room.getJID(), peer, true ) );
         state.removeInbound( peer );
-        inbound.ended( cause, false, false, clock.instant(), settings.get() );
+        inbound.ended( cause, false, false, clock.instant(), settingsFor( inbound ) );
         Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
         removeOccupantsThrough( peer, null );
     }
@@ -2540,13 +2634,13 @@ class FMUCHandler
         final Instant now = clock.instant();
         if ( federation.getRole() == FMUCFederation.Role.JOINED ) {
             state.removeInbound( peer );
-            federation.ended( FMUCCause.ENDED_BY_JOINING_ROOM, false, false, now, settings.get() );
+            federation.ended( FMUCCause.ENDED_BY_JOINING_ROOM, false, false, now, settingsFor( federation ) );
             Log.info( "(room: '{}'): The room '{}' ended its federation with this room.", room.getJID(), peer );
             removeOccupantsThrough( peer, null );
             return;
         }
         final boolean retry = !contributedTo( peer ).isEmpty();
-        federation.ended( FMUCCause.ENDED_BY_JOINED_ROOM, retry, retry, now, settings.get() );
+        federation.ended( FMUCCause.ENDED_BY_JOINED_ROOM, retry, retry, now, settingsFor( federation ) );
         if ( retry ) {
             Log.info( "(room: '{}'): The room '{}' ended the federation with this room. Its occupants stay listed, and the room joins it again later.", room.getJID(), peer );
         } else {
@@ -2571,7 +2665,7 @@ class FMUCHandler
                 send( FMUCStanzas.endNotice( room.getJID(), inbound.getPeer(), true ) );
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), inbound.getPeer(), cause );
             }
-            inbound.ended( cause, false, false, now, settings.get() );
+            inbound.ended( cause, false, false, now, settingsFor( inbound ) );
             state.removeInbound( inbound.getPeer() );
             peers.add( inbound.getPeer() );
         }
@@ -2588,7 +2682,7 @@ class FMUCHandler
                 send( FMUCStanzas.endNotice( room.getJID(), peer, false ) );
                 Log.info( "(room: '{}'): Ended the federation with '{}': {}.", room.getJID(), peer, cause );
             }
-            outbound.ended( cause, false, false, now, settings.get() );
+            outbound.ended( cause, false, false, now, settingsFor( outbound ) );
             state.setOutbound( null );
             peers.add( peer );
         }
@@ -2728,6 +2822,80 @@ class FMUCHandler
     }
 
     /**
+     * Brings up to date what depends on the state of the room's federations, after an event has changed it: the
+     * room's registration with the ticker, and the stored high-water mark.
+     */
+    private void afterChange()
+    {
+        updateTicker();
+        storeHighWaterMarkOnChangeOfPhase();
+    }
+
+    /**
+     * Writes the room's high-water mark when the federation with the outbound peer has changed phase since the mark was
+     * last considered (R64), so that it is written no more often than the phase changes, and never for each stanza.
+     */
+    private void storeHighWaterMarkOnChangeOfPhase()
+    {
+        final FMUCFederation outbound = state.getOutbound();
+        final FMUCFederation.Phase phase = outbound == null ? null : outbound.getPhase();
+        if ( phase == local.highWaterMarkPhase ) {
+            return;
+        }
+        local.highWaterMarkPhase = phase;
+        if ( outbound != null ) {
+            storeHighWaterMark( outbound );
+        }
+    }
+
+    /**
+     * Writes the high-water mark of a federation with the outbound peer, when the room has its history back after a
+     * restart and the mark differs from the one last written.
+     *
+     * @param outbound the federation with the outbound peer.
+     */
+    private void storeHighWaterMark( @Nonnull final FMUCFederation outbound )
+    {
+        final Instant mark = outbound.getLatestStamp();
+        if ( mark == null || mark.equals( local.storedHighWaterMark ) || !room.keepsHistoryAcrossRestart() ) {
+            return;
+        }
+        marks.save( room.getJID(), new FMUCHighWaterMarkStore.Stored( outbound.getPeer(), mark ) );
+        local.storedHighWaterMark = mark;
+    }
+
+    /**
+     * Removes the room's stored high-water mark: the room no longer joins the peer it was received from, or no longer
+     * federates (R1).
+     */
+    void forgetHighWaterMark()
+    {
+        marks.delete( room.getJID() );
+        local.storedHighWaterMark = null;
+        local.highWaterMarkPhase = null;
+    }
+
+    /**
+     * Takes up the high-water mark stored for the room before a restart (R64), in a federation with the outbound peer
+     * that was just created, when the room has its history back and the mark was received from that peer. The room
+     * then asks for the history since that mark, as it would have without the restart (R62).
+     *
+     * @param outbound the federation with the outbound peer, just created.
+     */
+    void restoreHighWaterMark( @Nonnull final FMUCFederation outbound )
+    {
+        if ( !room.keepsHistoryAcrossRestart() ) {
+            return;
+        }
+        final FMUCHighWaterMarkStore.Stored stored = marks.load( room.getJID() );
+        if ( stored == null || !stored.peer().equals( outbound.getPeer() ) ) {
+            return;
+        }
+        outbound.restoreLatestStamp( stored.mark() );
+        local.storedHighWaterMark = stored.mark();
+    }
+
+    /**
      * Registers the room with the ticker of its service while any of its federations has a deadline, and deregisters it
      * when none has.
      */
@@ -2767,7 +2935,7 @@ class FMUCHandler
             if ( outbound != null && outbound.getPhase() == FMUCFederation.Phase.JOINING ) {
                 endOutbound( outbound, FMUCCause.STOPPED_BY_ADMINISTRATOR, true );
             }
-            updateTicker();
+            afterChange();
         }
     }
 }

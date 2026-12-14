@@ -431,6 +431,10 @@ public class IQOwnerHandler {
         final FMUCServiceCoordinator fmuc = FMUCServiceCoordinator.of(room.getMUCService());
         if (fmuc != null) {
             fmuc.applyConfigurationChanges(room);
+            if (statusCodes.contains(172) || statusCodes.contains(173)) {
+                // The federated rooms hold the occupants as they were announced, with or without their real addresses.
+                fmuc.disclosureChanged(room);
+            }
         }
 
         // Set the new owners and admins of the room

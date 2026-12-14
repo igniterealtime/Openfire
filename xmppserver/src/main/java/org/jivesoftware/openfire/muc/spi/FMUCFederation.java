@@ -281,6 +281,18 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Takes up the latest timestamp that the room received from the peer before a restart (R64), as the one to hand back
+     * as 'since' until a later one is received. A timestamp is kept only while none was received.
+     *
+     * @param stamp the timestamp that was stored.
+     */
+    void restoreLatestStamp(Instant stamp) {
+        if (latestStamp == null) {
+            latestStamp = stamp;
+        }
+    }
+
+    /**
      * Returns the time at which the local room first asked to join the peer (R63).
      *
      * @return the time, or null when it never did.

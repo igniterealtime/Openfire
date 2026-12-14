@@ -22,12 +22,14 @@ import org.jivesoftware.openfire.muc.MUCRoomHistory;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -42,31 +44,35 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Verifies that the public and protected members through which plugins and other callers can reach federated group
- * chat (XEP-0289) are those that the FMUC profile lists in its section "Plugins and other callers", so that every
- * change to them is listed as an API change (ADR-010) rather than found by a plugin at run time.
+ * chat (XEP-0289) are those of an expected list kept with this test, so that every change to them is listed as an API
+ * change (ADR-010) rather than found by a plugin at run time.
  *
  * The members compared are those of every public class in the packages {@code org.jivesoftware.openfire.muc} and
  * {@code org.jivesoftware.openfire.muc.spi} whose name contains "FMUC" or "Federation", including their public nested
  * classes, and the members of the shared group chat classes ({@link MUCRoom}, {@link MUCOccupant},
  * {@link MUCRoomHistory}, {@link HistoryStrategy}) whose name contains "fmuc" or "federat", in any case.
  *
+ * The expected lists are the test resources {@value #SURFACE} (what is public) and {@value #REMOVED} (what was public
+ * and has been removed or narrowed). Changing either is an API change, to be listed in the pull request as ADR-010
+ * requires.
+ *
  * @author Matthew Vivian
  */
 public class FMUCPublicSurfaceTest
 {
     /**
-     * The profile, relative to the module that runs the test.
+     * The expected public and protected members, one on each line; lines that start with # are comments.
      */
-    private static final Path PROFILE = Paths.get("..", "doc", "plans", "2026-11-28-fmuc-federated-muc-rework.md");
+    private static final String SURFACE = "/org/jivesoftware/openfire/muc/spi/fmuc-public-surface.txt";
 
-    private static final String SURFACE_START = "<!-- fmuc-public-surface:start -->";
-    private static final String SURFACE_END = "<!-- fmuc-public-surface:end -->";
-    private static final String REMOVED_START = "<!-- fmuc-removed-or-narrowed:start -->";
-    private static final String REMOVED_END = "<!-- fmuc-removed-or-narrowed:end -->";
+    /**
+     * The members that were public and have been removed or narrowed, written as in {@link #SURFACE}.
+     */
+    private static final String REMOVED = "/org/jivesoftware/openfire/muc/spi/fmuc-removed-or-narrowed.txt";
 
     private static final List<String> PACKAGES = List.of("org.jivesoftware.openfire.muc", "org.jivesoftware.openfire.muc.spi");
 
@@ -79,7 +85,7 @@ public class FMUCPublicSurfaceTest
     @Test
     public void publicMembersAreThoseListed() throws Exception {
         // Arrange
-        final Set<String> listed = new TreeSet<>(listIn(SURFACE_START, SURFACE_END));
+        final Set<String> listed = new TreeSet<>(listIn(SURFACE));
 
         // Act
         final Set<String> actual = new TreeSet<>();
@@ -95,15 +101,15 @@ public class FMUCPublicSurfaceTest
         unlisted.removeAll(listed);
         final Set<String> absent = new TreeSet<>(listed);
         absent.removeAll(actual);
-        assertEquals(Set.of(), unlisted, "every public or protected FMUC member must be listed in the profile, so that a change to it is listed as an API change");
-        assertEquals(Set.of(), absent, "every FMUC member that the profile lists as public must exist and be public or protected");
+        assertEquals(Set.of(), unlisted, "every public or protected FMUC member must be in " + SURFACE + ", so that a change to it is listed as an API change");
+        assertEquals(Set.of(), absent, "every FMUC member that " + SURFACE + " lists must exist and be public or protected");
     }
 
     @Test
     public void removedAndNarrowedMembersAreNotReachable() throws Exception {
         // Arrange
-        final List<String> listed = listIn(REMOVED_START, REMOVED_END);
-        assertFalse(listed.isEmpty(), "the profile must list the members that were removed or narrowed");
+        final List<String> listed = listIn(REMOVED);
+        assertFalse(listed.isEmpty(), REMOVED + " must list the members that were removed or narrowed");
 
         // Act
         final List<String> reachable = new ArrayList<>();
@@ -122,7 +128,7 @@ public class FMUCPublicSurfaceTest
         }
 
         // Assert
-        assertEquals(List.of(), reachable, "a member that the profile lists as removed or narrowed must not be public or protected");
+        assertEquals(List.of(), reachable, "a member that " + REMOVED + " lists as removed or narrowed must not be public or protected");
     }
 
     @Test
@@ -137,18 +143,17 @@ public class FMUCPublicSurfaceTest
     }
 
     /**
-     * Reads the entries of a fenced block between two markers in the profile: one entry on each line.
+     * Reads the entries of an expected list: one entry on each line, without blank lines and comments.
      */
-    private static List<String> listIn(final String start, final String end) throws IOException {
-        assertTrue(Files.isRegularFile(PROFILE), "the profile must be at " + PROFILE.toAbsolutePath());
-        final List<String> lines = Files.readAllLines(PROFILE);
-        final int from = lines.indexOf(start);
-        final int to = lines.indexOf(end);
-        assertTrue(from >= 0 && to > from, "the profile must mark its list with " + start + " and " + end);
-        return lines.subList(from + 1, to).stream()
-            .map(String::trim)
-            .filter(line -> !line.isEmpty() && !line.startsWith("```"))
-            .collect(Collectors.toList());
+    private static List<String> listIn(final String resource) throws IOException {
+        try (final InputStream stream = FMUCPublicSurfaceTest.class.getResourceAsStream(resource)) {
+            assertNotNull(stream, "the expected list must be on the test class path at " + resource);
+            final String text = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            return text.lines()
+                .map(String::trim)
+                .filter(line -> !line.isEmpty() && !line.startsWith("#"))
+                .collect(Collectors.toList());
+        }
     }
 
     /**

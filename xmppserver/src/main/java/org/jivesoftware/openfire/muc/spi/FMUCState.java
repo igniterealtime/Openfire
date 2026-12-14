@@ -109,6 +109,12 @@ final class FMUCState implements Serializable
          */
         final String requestId;
 
+        /**
+         * The presence of the occupant that the join request carried, as XML text, or null when it is not known. The
+         * catch-up sends the occupant's presence when it changed during the join (R12).
+         */
+        String requestPresence;
+
         PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname) {
             this(requestAuthor, requestNickname, null);
         }
@@ -131,7 +137,7 @@ final class FMUCState implements Serializable
             return new SerialForm(requestAuthor, requestNickname, presenceXml,
                 history.stream().map(Packet::toXML).collect(Collectors.toCollection(ArrayList::new)),
                 held.stream().map(Packet::toXML).collect(Collectors.toCollection(ArrayList::new)),
-                sawTimestamp, requestId);
+                sawTimestamp, requestId, requestPresence);
         }
 
         /**
@@ -157,9 +163,11 @@ final class FMUCState implements Serializable
      * @param held the live traffic that arrived during the join.
      * @param sawTimestamp whether any stanza from the peer since the request carried a timestamp.
      * @param requestId the id of the join request that the answer is for, or null when it is not known.
+     * @param requestPresence the presence that the join request carried, as XML text, or null when it is not known.
      */
     record SerialForm(JID requestAuthor, String requestNickname, LinkedHashMap<JID, String> presences,
-                      ArrayList<String> history, ArrayList<String> held, boolean sawTimestamp, String requestId) implements Serializable
+                      ArrayList<String> history, ArrayList<String> held, boolean sawTimestamp, String requestId,
+                      String requestPresence) implements Serializable
     {
         @Serial
         private static final long serialVersionUID = 1L;
@@ -189,6 +197,7 @@ final class FMUCState implements Serializable
                 }
             });
             answer.sawTimestamp = sawTimestamp;
+            answer.requestPresence = requestPresence;
             return answer;
         }
     }

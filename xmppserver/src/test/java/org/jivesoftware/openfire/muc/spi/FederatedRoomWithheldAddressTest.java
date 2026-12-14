@@ -135,4 +135,38 @@ public class FederatedRoomWithheldAddressTest
         assertEquals(1, presences.size(), "scenario: one presence of Bea must be sent: " + describe(presences));
         assertEquals(localUser("Bea").toString(), item(presences.get(0)).attributeValue("jid"), "a room that is not semi-anonymous puts the real address in the 'muc#user' item");
     }
+
+    @Test
+    public void testRoomThatBecomesSemiAnonymousWithdrawsTheAddressFromFederatedNodes() {
+        // Arrange
+        h.room.semiAnonymous = false;
+        h.federateWithNorth();
+        h.localJoins("Bea");
+        h.forget();
+
+        // Act
+        h.room.semiAnonymous = true;
+        h.handler.disclosureChanged();
+
+        // Assert
+        assertAddressWithheld(presencesOf("Bea", NORTH), "Bea");
+    }
+
+    @Test
+    public void testRoomThatStopsBeingSemiAnonymousGivesTheAddressToFederatedNodes() {
+        // Arrange
+        h.room.semiAnonymous = true;
+        h.federateWithNorth();
+        h.localJoins("Bea");
+        h.forget();
+
+        // Act
+        h.room.semiAnonymous = false;
+        h.handler.disclosureChanged();
+
+        // Assert
+        final List<Presence> presences = presencesOf("Bea", NORTH);
+        assertEquals(1, presences.size(), "the presence of Bea must be sent again: " + describe(presences));
+        assertEquals(localUser("Bea").toString(), item(presences.get(0)).attributeValue("jid"), "a room that is no longer semi-anonymous gives the real address to the nodes that hold its occupants");
+    }
 }

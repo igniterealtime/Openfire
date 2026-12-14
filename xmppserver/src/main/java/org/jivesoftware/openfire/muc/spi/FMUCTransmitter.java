@@ -76,7 +76,7 @@ final class FMUCTransmitter
 
     private final FMUCOutbox outbox;
     private final Clock clock;
-    private final Supplier<FMUCSettings> settings;
+    private final FMUCSettings.Source settings;
     private final int windowSize;
     private final int queueBound;
 
@@ -132,9 +132,23 @@ final class FMUCTransmitter
      * @param serviceName the name of the service whose rooms send through it, used in the name of its thread.
      * @param outbox writes a stanza.
      * @param clock the source of the current time.
-     * @param settings the source of the probe timeout.
+     * @param settings the source of the probe timeout, the same for every peer server.
      */
     FMUCTransmitter( @Nonnull final String serviceName, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final Supplier<FMUCSettings> settings )
+    {
+        this( serviceName, outbox, clock, FMUCSettings.Source.same( settings ) );
+    }
+
+    /**
+     * Creates the sender of a service, as {@link #FMUCTransmitter(String, FMUCOutbox, Clock, Supplier)} does, with
+     * settings resolved for each peer server (R86).
+     *
+     * @param serviceName the name of the service whose rooms send through it, used in the name of its thread.
+     * @param outbox writes a stanza.
+     * @param clock the source of the current time.
+     * @param settings the source of the settings for each peer server, of which the probe timeout is used.
+     */
+    FMUCTransmitter( @Nonnull final String serviceName, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings )
     {
         this.outbox = outbox;
         this.clock = clock;
@@ -157,6 +171,23 @@ final class FMUCTransmitter
      * @param queueBound how many stanzas may wait for a peer server at most.
      */
     FMUCTransmitter( @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final Supplier<FMUCSettings> settings, @Nonnull final Executor executor, final int windowSize, final int queueBound )
+    {
+        this( outbox, clock, FMUCSettings.Source.same( settings ), executor, windowSize, queueBound );
+    }
+
+    /**
+     * Creates a sender whose writing is run by the given executor, as
+     * {@link #FMUCTransmitter(FMUCOutbox, Clock, Supplier, Executor, int, int)} does, with settings resolved for each
+     * peer server (R86).
+     *
+     * @param outbox writes a stanza.
+     * @param clock the source of the current time.
+     * @param settings the source of the settings for each peer server, of which the probe timeout is used.
+     * @param executor runs the task that writes what may be written.
+     * @param windowSize how many repair stanzas are written to a peer server before a probe must be answered.
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTransmitter( @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, @Nonnull final Executor executor, final int windowSize, final int queueBound )
     {
         this.outbox = outbox;
         this.clock = clock;

@@ -33,7 +33,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * Synchronises a room with a peer whenever a federation between them is set up (R6 to R16, R62, R63, R76, R79, R80):
@@ -73,9 +72,9 @@ class FMUCSynchroniser
     private final Clock clock;
 
     /**
-     * The source of the durations and limits that govern federations.
+     * The source of the durations and limits that govern the federations with each peer server (R86).
      */
-    private final Supplier<FMUCSettings> settings;
+    private final FMUCSettings.Source settings;
 
     /**
      * Everything that FMUC remembers for the room, shared with the handler.
@@ -93,11 +92,11 @@ class FMUCSynchroniser
      * @param handler the handler of which this is a part.
      * @param room the room for which the handler operates.
      * @param clock the source of the current time.
-     * @param settings the source of the durations and limits that govern federations.
+     * @param settings the source of the durations and limits that govern the federations with each peer.
      * @param state the state that FMUC keeps for the room.
      * @param local what is kept for the room on this server only.
      */
-    FMUCSynchroniser( @Nonnull final FMUCHandler handler, @Nonnull final FMUCRoom room, @Nonnull final Clock clock, @Nonnull final Supplier<FMUCSettings> settings, @Nonnull final FMUCState state, @Nonnull final FMUCRoomLocalState local )
+    FMUCSynchroniser( @Nonnull final FMUCHandler handler, @Nonnull final FMUCRoom room, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, @Nonnull final FMUCState state, @Nonnull final FMUCRoomLocalState local )
     {
         this.handler = handler;
         this.room = room;
@@ -105,6 +104,18 @@ class FMUCSynchroniser
         this.settings = settings;
         this.state = state;
         this.local = local;
+    }
+
+    /**
+     * Returns the settings that govern a federation: those for the server of its peer (R86).
+     *
+     * @param federation the federation.
+     * @return the settings.
+     */
+    @Nonnull
+    private FMUCSettings settingsFor( @Nonnull final FMUCFederation federation )
+    {
+        return settings.forPeer( federation.getPeer().getDomain() );
     }
 
     // ================================================================================================================
@@ -204,10 +215,13 @@ class FMUCSynchroniser
             if ( outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
                 handler.endOutbound( outbound, FMUCCause.outboundPeerChanged( peer ), false );
             }
+            handler.forgetHighWaterMark();
             outbound = null;
         }
         if ( outbound == null ) {
             outbound = new FMUCFederation( peer, FMUCFederation.Role.JOINING );
+            // R64: after a restart, the room asks for the history since the mark it kept, when it kept its history.
+            handler.restoreHighWaterMark( outbound );
             state.setOutbound( outbound );
         }
         return outbound;
@@ -241,6 +255,7 @@ class FMUCSynchroniser
             if ( desired == null ) {
                 handler.endOutbound( outbound, FMUCCause.OUTBOUND_PEER_CLEARED, false );
                 state.setOutbound( null );
+                handler.forgetHighWaterMark();
             } else {
                 attemptOutbound();
             }
@@ -249,7 +264,7 @@ class FMUCSynchroniser
         final List<MUCOccupant> contributed = handler.contributedTo( outbound.getPeer() );
         if ( contributed.isEmpty() ) {
             state.pending = null;
-            outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settings.get() );
+            outbound.ended( FMUCCause.NO_OCCUPANT_LEFT, false, false, clock.instant(), settingsFor( outbound ) );
             return;
         }
         if ( state.pending != null ) {
@@ -282,7 +297,7 @@ class FMUCSynchroniser
             return false;
         }
         Log.info( "(room: '{}'): The answer of '{}', of which nothing had arrived for the join timeout, arrives again. The room awaits the rest of it rather than asking again.", room.getJID(), outbound.getPeer() );
-        outbound.joinResumed( clock.instant(), settings.get() );
+        outbound.joinResumed( clock.instant(), settingsFor( outbound ) );
         processDuringJoin( outbound, stanza, parsed );
         return true;
     }
@@ -322,7 +337,8 @@ class FMUCSynchroniser
         final JID peer = outbound.getPeer();
         final Presence own = withRoleAndAffiliation( occupant.getPresence(), occupant );
         // R62: a room that has received timestamps from the peer asks for the history since the latest of them, less a
-        // minute; one that has none (a first join, a peer without timestamps, or after a restart) asks for all of it.
+        // minute; one that has none (a first join, a peer without timestamps, or a restart of a room whose history is not reloaded,
+        // R64) asks for all of it.
         final Instant latest = outbound.getLatestStamp();
         final Instant since = latest == null ? null : latest.minus( FMUCHandler.SINCE_MARGIN );
         // R7: every request asks for no more history than the room keeps, in the way XEP-0045 limits a user's history.
@@ -330,7 +346,8 @@ class FMUCSynchroniser
             own, occupant.getUserAddress(), now, since, historyInAnswer(), !room.isSemiAnonymous() );
 
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname(), request.getID() );
-        outbound.joinRequested( now, settings.get() );
+        state.pending.requestPresence = own.toXML();
+        outbound.joinRequested( now, settingsFor( outbound ) );
         Log.info( "(room: '{}'): Asking to join '{}' for occupant '{}'.", room.getJID(), peer, occupant.getNickname() );
         handler.send( request );
     }
@@ -524,7 +541,7 @@ class FMUCSynchroniser
     private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final String cause )
     {
         state.pending = null;
-        outbound.joinFailed( cause, clock.instant(), settings.get() );
+        outbound.joinFailed( cause, clock.instant(), settingsFor( outbound ) );
         Log.info( "(room: '{}'): The join of '{}' failed: {}. The room tries again later.", room.getJID(), outbound.getPeer(), cause );
     }
 
@@ -540,7 +557,7 @@ class FMUCSynchroniser
         // The text is the peer's: keep it short and free of line breaks before it is logged or kept.
         final String text = FMUCStanzas.printable( peerText, FMUCHandler.MAX_PEER_TEXT_LENGTH );
         state.pending = null;
-        outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settings.get() );
+        outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settingsFor( outbound ) );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
         // Occupants kept listed after a failure or an end notice (R57) are removed now, so the link timeout has
         // nothing left to remove.
@@ -570,7 +587,7 @@ class FMUCSynchroniser
             // A join applied in part would stand with nothing to repair it: fail it, so that the retry applies the
             // next answer by difference (R10).
             Log.warn( "(room: '{}'): An exception occurred while applying the answer of '{}'. The join has failed; the room tries again later.", room.getJID(), peer, e );
-            outbound.joinFailed( FMUCCause.ANSWER_NOT_APPLIED, clock.instant(), settings.get() );
+            outbound.joinFailed( FMUCCause.ANSWER_NOT_APPLIED, clock.instant(), settingsFor( outbound ) );
         }
     }
 
@@ -705,7 +722,7 @@ class FMUCSynchroniser
                 new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ), pending.requestAuthor, now ), FMUCPeerTransmit.Traffic.CATCH_UP );
         }
         for ( final MUCOccupant occupant : contributed ) {
-            if ( isRequestOccupant( occupant, pending ) ) {
+            if ( isRequestOccupant( occupant, pending ) && !presenceChangedSinceTheRequest( occupant, pending ) ) {
                 continue;
             }
             final Presence presence = handler.withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
@@ -751,6 +768,19 @@ class FMUCSynchroniser
             result.add( held );
         }
         return result;
+    }
+
+    /**
+     * Returns whether the occupant of a join request changed its presence while the join was in progress: the peer
+     * knows it as the request announced it, and live presences are not sent while Joining.
+     *
+     * @param occupant the occupant of the join request.
+     * @param pending what was kept for the join.
+     * @return true when its presence differs from the one that the request carried, or that one is not known.
+     */
+    private boolean presenceChangedSinceTheRequest( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )
+    {
+        return pending.requestPresence == null || !pending.requestPresence.equals( withRoleAndAffiliation( occupant.getPresence(), occupant ).toXML() );
     }
 
     static boolean isRequestOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )
@@ -879,8 +909,8 @@ class FMUCSynchroniser
         final JID node = inbound.getPeer();
         final JID author = parsed.author();
         final Instant now = clock.instant();
-        inbound.resetRequested( handler.addressesThrough( node ), now, settings.get() );
-        inbound.rejoined( now, settings.get() );
+        inbound.resetRequested( handler.addressesThrough( node ), now, settingsFor( inbound ) );
+        inbound.rejoined( now, settingsFor( inbound ) );
         Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
 
         sendAnswer( inbound, parsed.history(), request.getID() );

@@ -380,7 +380,7 @@ class FMUCMessageIdentity
         }
         for ( final FMUCFederation other : others ) {
             for ( final AcceptedHistory history : accepted ) {
-                handler.sendVia( other, FMUCStanzas.storedMessage( history.message(), room.getJID(), other.getPeer(), history.author(), acceptedAt, history.identity() ) );
+                handler.sendVia( other, FMUCStanzas.storedMessage( history.message(), room.getJID(), other.getPeer(), history.author(), acceptedAt, history.identity() ), FMUCPeerTransmit.Traffic.CATCH_UP );
             }
         }
     }

@@ -66,7 +66,7 @@ import java.util.function.Supplier;
  * registered with the ticker of the service (FMUCTicker). No room is loaded from the database. Each room is handled as
  * the other FMUC entry points of the service handle it: its lock is taken, the room is looked up in memory, its
  * handler is called, and a change is made visible to the cluster before the lock is released. The probe itself is only
- * queued while the lock is held; it is sent by the send executor of the service.
+ * queued while the lock is held; it is sent by the sender of the service.
  *
  * The FMUC coordinator of the service (FMUCServiceCoordinator) creates this listener, starts it when the service is
  * initialised and stops it when the service shuts down.

@@ -609,7 +609,7 @@ class FMUCSynchroniser
         final boolean requestOccupantPresent = contributed.stream().anyMatch( occupant -> isRequestOccupant( occupant, pending ) );
         if ( !requestOccupantPresent ) {
             handler.sendVia( outbound, FMUCStanzas.leave( new JID( room.getJID().getNode(), room.getJID().getDomain(), pending.requestNickname ),
-                new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ), pending.requestAuthor, now ) );
+                new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ), pending.requestAuthor, now ), FMUCPeerTransmit.Traffic.CATCH_UP );
         }
         for ( final MUCOccupant occupant : contributed ) {
             if ( isRequestOccupant( occupant, pending ) ) {
@@ -618,12 +618,12 @@ class FMUCSynchroniser
             final Presence presence = handler.withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
             presence.setFrom( occupant.getOccupantJID() );
             presence.setTo( new JID( peer.getNode(), peer.getDomain(), occupant.getNickname() ) );
-            handler.sendVia( outbound, presence );
+            handler.sendVia( outbound, presence, FMUCPeerTransmit.Traffic.CATCH_UP );
         }
         // R63: each as a groupchat message with its original time as a delay and its identity. The peer's memory of
         // messages (R28) drops what it had received after all.
         for ( final FMUCMessageIdentity.HeldMessage held : missed ) {
-            handler.sendVia( outbound, handler.messageIdentity().toSend( held, peer ) );
+            handler.sendVia( outbound, handler.messageIdentity().toSend( held, peer ), FMUCPeerTransmit.Traffic.CATCH_UP );
         }
     }
 
@@ -691,7 +691,9 @@ class FMUCSynchroniser
 
     /**
      * Sends the answer to a join request (R9): one presence for each occupant that is not known through the joining
-     * node, the history, then the subject from the room's bare address.
+     * node, the history, then the subject from the room's bare address. The answer is repair traffic, which is paced.
+     * What is not yet sent of an answer to an earlier request of the same node is dropped first: this answer replaces
+     * it, and the node would otherwise be sent every answer in full, one behind the other.
      *
      * @param inbound the federation with the joining node.
      * @param historyRequest the amount of history that the request asked for, or null.
@@ -700,15 +702,16 @@ class FMUCSynchroniser
     {
         final JID peer = inbound.getPeer();
         final Instant now = clock.instant();
+        handler.supersedeAnswer( peer );
         for ( final MUCOccupant occupant : handler.contributedTo( peer ) ) {
             final Presence presence = handler.withoutWithheldAddress( FMUCStanzas.enrich( occupant.getPresence(), occupant.getUserAddress(), now, null ) );
             presence.setType( null );
             presence.setFrom( occupant.getOccupantJID() );
             presence.setTo( peer );
-            handler.sendVia( inbound, presence );
+            handler.sendVia( inbound, presence, FMUCPeerTransmit.Traffic.JOIN_ANSWER );
         }
         for ( final FMUCMessageIdentity.HeldMessage held : handler.messageIdentity().historyFor( historyRequest ) ) {
-            handler.sendVia( inbound, handler.messageIdentity().toSend( held, peer ) );
+            handler.sendVia( inbound, handler.messageIdentity().toSend( held, peer ), FMUCPeerTransmit.Traffic.JOIN_ANSWER );
         }
         final Message current = room.getSubjectStanza();
         final Message subject = current == null ? FMUCStanzas.generateEmptySubject( room.getJID() ) : current;
@@ -720,7 +723,7 @@ class FMUCSynchroniser
         enriched.setFrom( room.getJID() );
         enriched.setTo( peer );
         FMUCStanzas.withDelay( enriched, subjectTime, room.getJID() );
-        handler.sendVia( inbound, enriched );
+        handler.sendVia( inbound, enriched, FMUCPeerTransmit.Traffic.JOIN_ANSWER );
     }
 
     /**

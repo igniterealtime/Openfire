@@ -270,9 +270,10 @@ public class FMUCHandler
     private final Supplier<FMUCSettings> settings;
 
     /**
-     * Runs the task that sends queued stanzas.
+     * Takes the stanzas that the room sends to other nodes, and has them written when their turn comes: the sender of
+     * the room's service, which schedules what all its rooms send to each peer server.
      */
-    private final Executor executor;
+    private final FMUCTransmitter transmitter;
 
     /**
      * Returns the ticker with which the room registers its deadlines (that of the room's service), or null for a
@@ -288,8 +289,8 @@ public class FMUCHandler
     private final FMUCState state;
 
     /**
-     * What the coordinator of the room's service keeps for the room on this server only: the send queue, the times of
-     * stray end notices, and two warnings.
+     * What the coordinator of the room's service keeps for the room on this server only: the times of stray end
+     * notices, and two warnings.
      */
     private final FMUCRoomLocalState local;
 
@@ -337,18 +338,17 @@ public class FMUCHandler
             this.state = new FMUCState();
             this.local = new FMUCRoomLocalState();
             this.forget = () -> {};
-            this.executor = task -> {
-                throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC send executor." );
-            };
+            // Nothing sends for a room whose service has no coordinator: what the room queues is never written.
+            this.transmitter = new FMUCTransmitter( ROUTER_OUTBOX, clock, settings, task -> {
+                throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC sender." );
+            }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
             this.ticker = () -> null;
         } else {
             final JID address = chatroom.getJID();
             this.state = coordinator.stateFor( chatroom );
             this.local = coordinator.localStateFor( address );
             this.forget = () -> coordinator.forget( address );
-            // Never the task engine: it runs a task that its pool refuses on the caller's thread, which holds the
-            // room's lock.
-            this.executor = coordinator.getSendExecutor();
+            this.transmitter = coordinator.getTransmitter();
             this.ticker = coordinator::getTicker;
         }
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
@@ -366,14 +366,30 @@ public class FMUCHandler
      * @param outbox sends stanzas to other FMUC nodes.
      * @param clock the source of the current time.
      * @param settings the source of the durations and limits that govern federations.
-     * @param executor runs the task that sends queued stanzas.
+     * @param executor runs the task that writes the stanzas that the handler queued. Repairs are not paced: everything
+     * is written, in order, when the task runs.
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull Executor executor) {
+        this( room, outbox, clock, settings, new FMUCTransmitter( outbox, clock, settings, executor, Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND ) );
+    }
+
+    /**
+     * Creates a handler that operates on an abstraction of a room and sends through the given sender, which allows it
+     * to be used without a running server. It has state of its own. Its deadlines are acted on only when its caller
+     * invokes {@link #tick(Instant)}.
+     *
+     * @param room what the handler needs from the room for which it operates.
+     * @param outbox answers an IQ request while FMUC is off, which is not queued.
+     * @param clock the source of the current time.
+     * @param settings the source of the durations and limits that govern federations.
+     * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
+     */
+    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull FMUCTransmitter transmitter) {
         this.room = room;
         this.outbox = outbox;
         this.clock = clock;
         this.settings = settings;
-        this.executor = executor;
+        this.transmitter = transmitter;
         this.ticker = () -> null;
         this.state = new FMUCState();
         this.local = new FMUCRoomLocalState();
@@ -2381,77 +2397,71 @@ public class FMUCHandler
     }
 
     /**
-     * Sends a stanza to the peer of a federation, when the federation lets it be sent.
+     * Sends a live stanza to the peer of a federation, when the federation lets it be sent.
      *
      * @param federation the federation.
      * @param stanza the stanza.
      */
     void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza )
     {
+        sendVia( federation, stanza, FMUCPeerTransmit.Traffic.LIVE );
+    }
+
+    /**
+     * Sends a stanza to the peer of a federation, when the federation lets it be sent.
+     *
+     * @param federation the federation.
+     * @param stanza the stanza.
+     * @param traffic whether the stanza is live traffic or part of a repair, which is paced.
+     */
+    void sendVia( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
+    {
         for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settings.get() ) ) {
             if ( action instanceof FMUCFederation.Send ) {
-                send( stanza );
+                send( stanza, traffic );
             }
         }
     }
 
     /**
-     * Sends a stanza to another node: puts it in the queue of the room, in order, and has the executor send what the
-     * queue holds. Nothing is sent by the thread that holds the room's lock, so that two federated rooms cannot wait
-     * for each other's locks, and no caller has to remember to send what was queued.
+     * Sends a live stanza to another node.
      *
      * @param stanza the stanza.
+     * @see #send(Packet, FMUCPeerTransmit.Traffic)
      */
     void send( @Nonnull final Packet stanza )
     {
-        local.queue.add( stanza );
-        if ( local.flushScheduled.compareAndSet( false, true ) ) {
-            try {
-                executor.execute( this::flush );
-            } catch ( final RejectedExecutionException e ) {
-                // The executor is shutting down. The stanza stays queued and is sent by the next flush, if any.
-                local.flushScheduled.set( false );
-                Log.warn( "(room: '{}'): Could not schedule the sending of FMUC stanzas: the executor is shutting down.", room.getJID() );
-            }
+        send( stanza, FMUCPeerTransmit.Traffic.LIVE );
+    }
+
+    /**
+     * Sends a stanza to another node: hands it to the sender of the room's service, which writes what the rooms send
+     * to each peer server in the order of each room, live traffic ahead of unsent repairs. Nothing is sent by the
+     * thread that holds the room's lock, so that two federated rooms cannot wait for each other's locks, and no caller
+     * has to remember to send what was queued.
+     *
+     * A stanza that the sender refuses, because too many stanzas wait for the peer server, is dropped. The sender logs
+     * that, and its backlog view shows it.
+     *
+     * @param stanza the stanza.
+     * @param traffic whether the stanza is live traffic or part of a repair, which is paced.
+     */
+    void send( @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
+    {
+        if ( !transmitter.submit( stanza, traffic ) ) {
+            Log.debug( "(room: '{}'): A stanza to '{}' was dropped: too many stanzas wait to be sent to that server.", room.getJID(), stanza.getTo() );
         }
     }
 
     /**
-     * Sends every stanza in the queue of the room, in order. Holds the send lock of the room, never its lock.
+     * Drops what is not yet sent of the answer to an earlier join request of a peer, because the room is about to
+     * answer a new request of that peer.
      *
-     * At most one flush is scheduled for a room at a time: the flag is cleared only once the queue was found empty,
-     * and a stanza added after that schedules the next flush. A stanza whose sending fails (an exception, or a linkage
-     * error from code that a plugin reload left behind) is logged and the next is sent. Should anything else end the
-     * flush abnormally, the flag is cleared all the same, so that the next stanza schedules a flush again.
+     * @param peer the bare address of the peer room.
      */
-    private void flush()
+    void supersedeAnswer( @Nonnull final JID peer )
     {
-        synchronized ( local.sendLock ) {
-            boolean ended = false;
-            try {
-                while ( true ) {
-                    Packet stanza;
-                    while ( ( stanza = local.queue.poll() ) != null ) {
-                        try {
-                            Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
-                            outbox.send( stanza );
-                        } catch ( final RuntimeException | LinkageError e ) {
-                            Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
-                        }
-                    }
-                    local.flushScheduled.set( false );
-                    // A stanza that was added between the last poll and clearing the flag did not schedule a flush.
-                    if ( local.queue.isEmpty() || !local.flushScheduled.compareAndSet( false, true ) ) {
-                        ended = true;
-                        return;
-                    }
-                }
-            } finally {
-                if ( !ended ) {
-                    local.flushScheduled.set( false );
-                }
-            }
-        }
+        transmitter.supersedeAnswer( room.getJID(), peer );
     }
 
     // ================================================================================================================

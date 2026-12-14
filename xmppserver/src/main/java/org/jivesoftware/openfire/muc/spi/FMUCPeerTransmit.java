@@ -167,7 +167,7 @@ final class FMUCPeerTransmit
     private final String peerDomain;
     private final FMUCOutbox outbox;
     private final Clock clock;
-    private final Supplier<FMUCSettings> settings;
+    private final FMUCSettings.Source settings;
     private final int windowSize;
     private final int queueBound;
 
@@ -237,6 +237,22 @@ final class FMUCPeerTransmit
      * @param queueBound how many stanzas may wait at most.
      */
     FMUCPeerTransmit( @Nonnull final String peerDomain, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final Supplier<FMUCSettings> settings, final int windowSize, final int queueBound )
+    {
+        this( peerDomain, outbox, clock, FMUCSettings.Source.same( settings ), windowSize, queueBound );
+    }
+
+    /**
+     * Creates the scheduler for one peer server, whose probe timeout is the one resolved for that server (R86).
+     *
+     * @param peerDomain the domain of the peer's group chat service, to which every stanza handed to this scheduler is
+     * addressed.
+     * @param outbox writes a stanza.
+     * @param clock the source of the current time.
+     * @param settings the source of the settings for each peer, of which the probe timeout is used.
+     * @param windowSize how many repair stanzas are written before a probe must be answered.
+     * @param queueBound how many stanzas may wait at most.
+     */
+    FMUCPeerTransmit( @Nonnull final String peerDomain, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, final int windowSize, final int queueBound )
     {
         this.peerDomain = peerDomain;
         this.outbox = outbox;
@@ -402,7 +418,7 @@ final class FMUCPeerTransmit
         if ( outstandingProbe != null && now.isBefore( probeDeadline ) ) {
             return false;
         }
-        return writtenInWindow == 0 || lastRepairWrittenAt == null || !now.isBefore( lastRepairWrittenAt.plus( settings.get().probeTimeout() ) );
+        return writtenInWindow == 0 || lastRepairWrittenAt == null || !now.isBefore( lastRepairWrittenAt.plus( settings.forPeer( peerDomain ).probeTimeout() ) );
     }
 
     /**
@@ -492,14 +508,14 @@ final class FMUCPeerTransmit
             probeDeadline = null;
             writtenInWindow = 0;
         }
-        if ( writtenInWindow > 0 && lastRepairWrittenAt != null && !now.isBefore( lastRepairWrittenAt.plus( settings.get().probeTimeout() ) ) ) {
+        if ( writtenInWindow > 0 && lastRepairWrittenAt != null && !now.isBefore( lastRepairWrittenAt.plus( settings.forPeer( peerDomain ).probeTimeout() ) ) ) {
             // What was written of a window that long ago is no longer ahead of anything, as when the scheduler was
             // forgotten meanwhile (isIdle).
             writtenInWindow = 0;
         }
         if ( writtenInWindow >= windowSize && localService != null ) {
             outstandingProbe = WINDOW_PROBE_ID_PREFIX + UUID.randomUUID();
-            probeDeadline = now.plus( settings.get().probeTimeout() );
+            probeDeadline = now.plus( settings.forPeer( peerDomain ).probeTimeout() );
             // From the service to the peer's service: neither end has a room that the ping could change.
             return FMUCStanzas.probe( localService, new JID( peerDomain ), outstandingProbe );
         }

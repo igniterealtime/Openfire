@@ -117,6 +117,11 @@ final class FMUCFakeRoom implements FMUCRoom
     boolean semiAnonymous;
 
     /**
+     * Whether the room has its history back after a restart, as a persistent room that logs its conversation does.
+     */
+    boolean keepsHistoryAcrossRestart;
+
+    /**
      * Who may send private messages in the room: "anyone", "participants", "moderators" or "none".
      */
     String privateMessagePolicy = "anyone";
@@ -517,6 +522,11 @@ final class FMUCFakeRoom implements FMUCRoom
      */
     public int getHistoryLimit() {
         return historyLimit;
+    }
+
+    @Override
+    public boolean keepsHistoryAcrossRestart() {
+        return keepsHistoryAcrossRestart;
     }
 
     @Override

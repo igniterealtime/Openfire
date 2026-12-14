@@ -15,7 +15,9 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import javax.annotation.Nonnull;
 import java.time.Duration;
+import java.util.function.Supplier;
 
 /**
  * The durations and limits that govern the federations of a room.
@@ -58,6 +60,16 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
      * @return the settings in effect.
      */
     static FMUCSettings fromProperties() {
+        return serverWide().withinBounds();
+    }
+
+    /**
+     * Returns the settings as the system properties of the server set them, not yet kept within bounds, so that a
+     * group chat service's defaults and its overrides for a peer can replace any of them before the bounds apply (R86).
+     *
+     * @return the server-wide settings.
+     */
+    static FMUCSettings serverWide() {
         return new FMUCSettings(
             FMUCHandler.JOIN_TIMEOUT.getValue(),
             FMUCHandler.RETRY_INITIAL.getValue(),
@@ -66,7 +78,35 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             FMUCHandler.PROBE_INTERVAL.getValue(),
             FMUCHandler.PROBE_TIMEOUT.getValue(),
             FMUCHandler.LINK_TIMEOUT.getValue()
-        ).withinBounds();
+        );
+    }
+
+    /**
+     * Where the settings that govern the federations with a peer server come from (R86): a group chat service gives
+     * each peer its own override, else the service's default, else the server-wide value.
+     */
+    @FunctionalInterface
+    interface Source
+    {
+        /**
+         * Returns the settings that govern the federations with the rooms of a peer's group chat service.
+         *
+         * @param peerDomain the domain of the peer room's group chat service.
+         * @return the settings, within bounds.
+         */
+        @Nonnull
+        FMUCSettings forPeer(@Nonnull String peerDomain);
+
+        /**
+         * Returns a source that gives every peer the same settings.
+         *
+         * @param settings the settings for every peer.
+         * @return the source.
+         */
+        @Nonnull
+        static Source same(@Nonnull final Supplier<FMUCSettings> settings) {
+            return peerDomain -> settings.get();
+        }
     }
 
     /**

@@ -838,7 +838,7 @@ final class FMUCStanzas
     /**
      * The namespaces of the elements that a presence relayed to a peer needs, whatever the setting of R85 lists.
      */
-    private static final List<String> NEVER_STRIPPED = List.of(FMUC.getNamespaceURI(), "http://jabber.org/protocol/muc", "http://jabber.org/protocol/muc#user");
+    static final List<String> NEVER_STRIPPED = List.of(FMUC.getNamespaceURI(), "http://jabber.org/protocol/muc", "http://jabber.org/protocol/muc#user");
 
     /**
      * Returns a presence without the extensions that a service's setting lists (R85), so that a narrow link does not

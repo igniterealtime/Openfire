@@ -254,4 +254,10 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
                 return 0;
         }
     }
+
+    @Override
+    public boolean keepsHistoryAcrossRestart() {
+        // MUCPersistenceManager.loadHistory reloads the history of a persistent room from its conversation log.
+        return room.isPersistent() && room.isLogEnabled();
+    }
 }

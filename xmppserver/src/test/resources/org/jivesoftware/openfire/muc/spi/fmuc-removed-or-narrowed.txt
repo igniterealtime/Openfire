@@ -1,0 +1,21 @@
+# The FMUC members that were public on main and have been removed or narrowed, which must not be public or protected.
+# Read by FMUCPublicSurfaceTest.
+#
+# Changing this list is an API change: list it in the pull request, as ADR-010 requires.
+#
+# One entry on each line, written as in fmuc-public-surface.txt. Lines that start with # are comments.
+MUCRoom#getFmucHandler()
+FMUCHandler
+FMUCHandler.OutboundJoin
+FMUCHandler.OutboundJoinProgress
+FMUCHandler.InboundJoin
+FMUCHandler.OutboundJoinConfiguration
+MUCRoomHistory#mergeMessages(List)
+HistoryStrategy#mergeMessages(List)
+RoomFederationForm#OUTBOUND_INVALID
+RoomFederationForm#OUTBOUND_NOT_BARE_ROOM
+RoomFederationForm#OUTBOUND_SELF
+RoomFederationForm#OUTBOUND_PERMITTED
+RoomFederationForm#PERMITTED_INVALID
+RoomFederationForm#PERMITTED_NOT_BARE_ROOM
+RoomFederationForm#PERMITTED_SELF

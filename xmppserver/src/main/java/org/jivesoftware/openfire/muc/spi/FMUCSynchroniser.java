@@ -334,6 +334,10 @@ class FMUCSynchroniser
      */
     void sendJoinRequest( @Nonnull final FMUCFederation outbound, @Nonnull final MUCOccupant occupant )
     {
+        if ( outbound.isPeerWithoutFmuc() ) {
+            Log.trace( "(room: '{}'): Not asking to join '{}', whose server does not implement FMUC, until the federation settings change.", room.getJID(), outbound.getPeer() );
+            return;
+        }
         final Instant now = clock.instant();
         final JID peer = outbound.getPeer();
         final Presence own = withRoleAndAffiliation( occupant.getPresence(), occupant );

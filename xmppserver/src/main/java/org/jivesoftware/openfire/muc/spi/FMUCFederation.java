@@ -189,6 +189,12 @@ final class FMUCFederation implements Serializable
     private Instant nextAttempt;
 
     /**
+     * Whether the peer was found not to implement FMUC (joining side): its server took a join request for an ordinary
+     * join. The room then asks to join it no more until its federation settings change.
+     */
+    private boolean peerWithoutFmuc;
+
+    /**
      * The interval that was used for the last retry, or null when the next failure is the first since the federation
      * was last established.
      */
@@ -592,6 +598,36 @@ final class FMUCFederation implements Serializable
      */
     private static Duration firstRetryInterval(FMUCSettings s) {
         return s.retryInitial().compareTo(s.retryMax()) > 0 ? s.retryMax() : s.retryInitial();
+    }
+
+    /**
+     * Joining side: records that the peer does not implement FMUC, as its server took a join request for an ordinary
+     * join. The federation is Not federated, and no attempt to join is made until {@link #settingsChanged()}.
+     *
+     * @param cause the reason.
+     * @param now the current time.
+     * @param s the settings.
+     */
+    void peerWithoutFmuc(String cause, Instant now, FMUCSettings s) {
+        ended(cause, false, false, now, s);
+        peerWithoutFmuc = true;
+    }
+
+    /**
+     * Returns whether the peer was found not to implement FMUC, so that the room is not to ask to join it.
+     *
+     * @return true when the room is not to ask to join the peer.
+     */
+    boolean isPeerWithoutFmuc() {
+        return peerWithoutFmuc;
+    }
+
+    /**
+     * Records that the room's federation settings changed: a peer that was found not to implement FMUC may be asked to
+     * join again.
+     */
+    void settingsChanged() {
+        peerWithoutFmuc = false;
     }
 
     /**

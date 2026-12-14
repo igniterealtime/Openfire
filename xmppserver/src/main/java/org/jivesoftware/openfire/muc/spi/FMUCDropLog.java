@@ -56,6 +56,12 @@ final class FMUCDropLog
     static final FMUCDropLog SHARED = new FMUCDropLog();
 
     /**
+     * The record of the warnings that a room's outbound peer does not implement FMUC, which the rooms of this server
+     * share, kept apart from {@link #SHARED} so that refused stanzas from a domain do not hide that warning.
+     */
+    static final FMUCDropLog PEERS_WITHOUT_FMUC = new FMUCDropLog();
+
+    /**
      * Returns whether a refused or dropped stanza from a domain is to be logged at WARN now, and if so records that it
      * was.
      *

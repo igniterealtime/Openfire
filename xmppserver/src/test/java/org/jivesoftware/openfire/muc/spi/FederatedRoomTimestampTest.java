@@ -31,6 +31,7 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.START;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies that the latest timestamp a joining room received from its peer, which it later hands back as 'since'
@@ -119,5 +120,21 @@ public class FederatedRoomTimestampTest
         assertAll(
             () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "scenario: the join must complete"),
             () -> assertEquals(answeredAt, h.handler.getOutboundFederation().getLatestStamp(), "the timestamp of a presence of an answer that was applied must be kept"));
+    }
+
+    @Test
+    public void historyWhoseDelayStampCannotBeReadIsDropped() {
+        // Arrange
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+        final String unreadable = h.peerHistory(NORTH, "Ben", BEN, "m-old", "Said at no readable time", UUID.randomUUID().toString(), START.minusSeconds(3600))
+            .replaceFirst("stamp='[^']*'", "stamp='yesterday-ish'");
+
+        // Act
+        h.receive(unreadable);
+
+        // Assert: taken as dated now, it would pass the cut-off of R28 however old it is, and could be shown twice.
+        assertAll(
+            () -> assertTrue(h.room.given.isEmpty(), "history whose original time cannot be read is not given to the room: " + h.room.events),
+            () -> assertTrue(h.room.history.isEmpty(), "nor is it added to the room's history"));
     }
 }

@@ -63,6 +63,7 @@ final class FMUCCause
     static final String OUTGOING_SESSION_ENDED = "the connection to the other server ended with stanzas unconfirmed";
     static final String DROPPED_UNACKNOWLEDGED = "a stanza that the other server did not acknowledge was dropped";
     static final String REFUSED = "refused";
+    static final String PEER_WITHOUT_FMUC = "the server of the room to join does not implement FMUC: it took the join request for an ordinary join";
 
     /**
      * The reasons that have no details, by text, with the last part of their key.
@@ -92,6 +93,7 @@ final class FMUCCause
         FIXED.put(OUTGOING_SESSION_ENDED, "outgoing_session_ended");
         FIXED.put(DROPPED_UNACKNOWLEDGED, "dropped_unacknowledged");
         FIXED.put(REFUSED, "refused");
+        FIXED.put(PEER_WITHOUT_FMUC, "peer_without_fmuc");
     }
 
     private static final Pattern RETURNED_WITH_ERROR = Pattern.compile("a (\\S+) came back with the error '([^']*)'");

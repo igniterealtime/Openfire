@@ -33,11 +33,13 @@ import java.util.UUID;
  *
  * A stanza received from the peer room ({@link #heard(Instant)}).
  *
- * Repair traffic moving on the link to the peer's server ({@link #linkProgress(Instant)}): the peer's server confirmed
- * a window of the repair stanzas that this server sent it, or sent the ping that follows a window of its own. Either
+ * Repair traffic moving on the link to the peer's server: the peer's server confirmed a window of the repair stanzas
+ * that this server sent it ({@link #linkProgress(Instant)}), or sent the ping that follows a window of its own
+ * ({@link #peerServerPinged(Instant, Duration)}). Either
  * shows that the link carries a repair that is paced, behind which the stanzas of this federation wait: the room's
  * probe behind the answer that the room is sending, the answer to the room's join request behind the answers that the
- * peer's server sends to other rooms.
+ * peer's server sends to other rooms. A confirmation crossed the link both ways. A ping of the peer's server shows only
+ * that its server sends, so it moves a probe's timeout no further than one probe timeout beyond the probe.
  *
  * The deadlines are:
  *
@@ -51,6 +53,16 @@ import java.util.UUID;
  * way to that peer.
  *
  * The confirmation deadline: when the occupants that a peer did not announce again after it joined again are removed.
+ *
+ * While the outgoing server-to-server session that carries what the room sends to the peer is detached, and Stream
+ * Management can still resume it, what the room sent is held by that session and is delivered when it is resumed. The
+ * join timeout, the probe timeout and the link deadline can then be held ({@link #outgoingSession}), for at most the
+ * resumption hold, which is zero (no hold) by default: they do not pass, and when the session is resumed, or the hold
+ * has passed, the join and probe timeouts count from then and the link deadline is moved on by the time it was held.
+ * When the session ends without being resumed, the hold ends too ({@link #outgoingSessionEnded(Instant)}). With no
+ * hold, a peer whose server stopped or crashed is found out as quickly as without Stream Management, at the cost of
+ * a failure, and its occupants shown leaving, when a link is down for longer than the probe and link timeouts but
+ * resumed.
  *
  * An instance performs no I/O and reads no clock, and holds serialisable values only, as the federation that owns it
  * does. Instances are not thread safe: they are to be used while holding the lock of the room that they belong to.
@@ -148,6 +160,46 @@ final class FMUCLinkSupervisor implements Serializable
      */
     private boolean confirmationFrozen;
 
+    /**
+     * Whether the deadlines are held, because the outgoing session to the peer's server was last found detached while
+     * it could still be resumed, and the resumption hold has not passed since.
+     */
+    private boolean held;
+
+    /**
+     * While {@link #held}, when the hold began; null otherwise.
+     */
+    private Instant heldSince;
+
+    /**
+     * While {@link #held}, when the hold ends at the latest, as the resumption hold last read gives it; null otherwise.
+     */
+    private Instant heldUntil;
+
+    /**
+     * Whether the resumption hold passed while the outgoing session was detached: the deadlines are not held again
+     * until the session is found attached, or ended, or not found.
+     */
+    private boolean holdSpent;
+
+    /**
+     * While {@link #held}, and the link deadline is set, the time from which the link deadline has not run; null
+     * otherwise.
+     */
+    private Instant linkDeadlineHeldFrom;
+
+    /**
+     * Whether the outgoing session to the peer's server was last found detached, whether or not it could still be
+     * resumed.
+     */
+    private boolean sessionDetached;
+
+    /**
+     * Whether the probe that awaits its answer was handed over while the outgoing session was detached, or waited while
+     * it was: the session holds that probe, which is lost should the session end without being resumed.
+     */
+    private boolean probeInDetachedSession;
+
     // --- Progress ---------------------------------------------------------------------------------------------------
 
     /**
@@ -189,12 +241,165 @@ final class FMUCLinkSupervisor implements Serializable
     }
 
     /**
+     * Records when the peer's server last sent the ping that follows a window of its own repair stanzas. The join
+     * timeout, the grace and the reset count from that time as from any repair traffic ({@link #linkProgress(Instant)}):
+     * what they await may wait behind the repairs that the peer's server is sending. The probe timeout counts from it
+     * too, but from no later than one probe timeout after the probe was handed over. The answer to a probe waits
+     * behind one window at most, and the pings do not show that the probe arrived: when the connection that carries
+     * what this server sends has stalled, the peer's server gets no answer to its pings and sends a window and a ping
+     * at each of its probe timeouts for as long as it has repairs, which must not keep the probe from timing out.
+     *
+     * @param at when the peer's server last sent such a ping, or null when it never did.
+     * @param probeTimeout the probe timeout.
+     */
+    void peerServerPinged( @Nullable final Instant at, @Nonnull final Duration probeTimeout )
+    {
+        if ( at == null ) {
+            return;
+        }
+        final Instant probeMark = probeProgress;
+        linkProgress( at );
+        if ( probeMark != null && probeSentAt != null ) {
+            final Instant latest = probeSentAt.plus( probeTimeout );
+            probeProgress = moved( probeMark, at.isAfter( latest ) ? latest : at );
+        }
+    }
+
+    /**
      * Returns a mark of progress moved to a later time. A mark that is not set stays unset: nothing awaits progress.
      */
     @Nullable
     private static Instant moved( @Nullable final Instant mark, @Nonnull final Instant to )
     {
         return mark != null && to.isAfter( mark ) ? to : mark;
+    }
+
+    // --- The outgoing session (R90) ---------------------------------------------------------------------------------
+
+    /**
+     * Takes note of the state of the outgoing server-to-server session that carries what the room sends to the peer,
+     * as found now.
+     *
+     * Detached, and resumable: the deadlines are held, for at most the resumption hold from when the session was found
+     * detached. While they are held, the join timeout and the probe timeout count from now, as from progress, and the
+     * link deadline stops running. Once the hold has passed, they run from the end of the hold, as when the session is
+     * resumed, and they are not held again while the session stays detached. With a resumption hold of zero, the
+     * default, nothing is held, and the deadlines run as without Stream Management. A probe that awaits its answer is
+     * held by the session either way.
+     *
+     * Attached: a hold ends, as the session was resumed, and what it held is delivered: the join timeout and the probe
+     * timeout count from now, and the link deadline is moved on by the time that it was held.
+     *
+     * Detached but no longer resumable, or not found: a hold ends as when the session is resumed, so that a session
+     * that is about to end, or whose end was not reported, never keeps the deadlines from passing. A probe held by the
+     * session is still taken to be in it, until its end is reported ({@link #outgoingSessionEnded(Instant)}).
+     *
+     * @param state the state of the session, or null when it is not known, which changes nothing but ends a hold that
+     * has passed.
+     * @param now the current time.
+     * @param hold the resumption hold: how long, at most, the deadlines are held; zero holds nothing.
+     * @return true when the session is found detached now and was not when last looked at: a close of its connection,
+     * which a Federated federation answers with a probe (R58).
+     */
+    boolean outgoingSession( @Nullable final FMUCLinkCloseSource.SessionState state, @Nonnull final Instant now, @Nonnull final Duration hold )
+    {
+        if ( held ) {
+            // The hold as now set: a change of the setting applies to a hold in progress.
+            heldUntil = heldSince.plus( hold.isNegative() ? Duration.ZERO : hold );
+            if ( !now.isBefore( heldUntil ) ) {
+                release( heldUntil );
+                holdSpent = true;
+            }
+        }
+        if ( state == null ) {
+            return false;
+        }
+        switch ( state ) {
+            case RESUMABLE: {
+                final boolean found = !sessionDetached;
+                sessionDetached = true;
+                probeInDetachedSession |= probeId != null;
+                if ( !held && !holdSpent && hold.compareTo( Duration.ZERO ) > 0 ) {
+                    held = true;
+                    heldSince = now;
+                    heldUntil = now.plus( hold );
+                    linkDeadlineHeldFrom = linkDeadline != null ? now : null;
+                }
+                if ( held ) {
+                    joinProgress = moved( joinProgress, now );
+                    probeProgress = moved( probeProgress, now );
+                }
+                return found;
+            }
+            case DETACHED: {
+                final boolean found = !sessionDetached;
+                sessionDetached = true;
+                probeInDetachedSession |= probeId != null;
+                release( now );
+                return found;
+            }
+            case ATTACHED:
+                sessionDetached = false;
+                probeInDetachedSession = false;
+                holdSpent = false;
+                release( now );
+                return false;
+            default:
+                sessionDetached = false;
+                holdSpent = false;
+                release( now );
+                return false;
+        }
+    }
+
+    /**
+     * Records that the outgoing session to the peer's server ended, or that its connection closed. A hold ends, as when
+     * the session can no longer be resumed.
+     *
+     * @param now the current time.
+     * @return true when a probe awaits its answer that the session held while it was detached: it is lost with the
+     * session, and is to be sent again.
+     */
+    boolean outgoingSessionEnded( @Nonnull final Instant now )
+    {
+        final boolean lost = probeInDetachedSession && probeId != null;
+        probeInDetachedSession = false;
+        sessionDetached = false;
+        holdSpent = false;
+        release( now );
+        return lost;
+    }
+
+    /**
+     * Returns whether the deadlines are held, because the outgoing session to the peer's server is detached and can
+     * still be resumed.
+     *
+     * @return true while the deadlines are held.
+     */
+    boolean isHeldForResumption()
+    {
+        return held;
+    }
+
+    /**
+     * Ends a hold, if one is in effect, at the given time or at the end of the hold, whichever is earlier: the join and
+     * probe timeouts count from then, and the link deadline is moved on by the time that it was held.
+     */
+    private void release( @Nonnull final Instant now )
+    {
+        if ( !held ) {
+            return;
+        }
+        final Instant at = heldUntil != null && heldUntil.isBefore( now ) ? heldUntil : now;
+        held = false;
+        heldSince = null;
+        heldUntil = null;
+        if ( linkDeadline != null && linkDeadlineHeldFrom != null && at.isAfter( linkDeadlineHeldFrom ) ) {
+            linkDeadline = linkDeadline.plus( Duration.between( linkDeadlineHeldFrom, at ) );
+        }
+        linkDeadlineHeldFrom = null;
+        joinProgress = moved( joinProgress, at );
+        probeProgress = moved( probeProgress, at );
     }
 
     /**
@@ -244,11 +449,12 @@ final class FMUCLinkSupervisor implements Serializable
      *
      * @param now the current time.
      * @param s the settings.
-     * @return true when an answer is awaited and the join timeout has passed since the last progress.
+     * @return true when an answer is awaited, the join timeout has passed since the last progress, and the deadlines
+     * are not held (R90).
      */
     boolean isJoinOverdue( @Nonnull final Instant now, @Nonnull final FMUCSettings s )
     {
-        return joinProgress != null && !now.isBefore( joinProgress.plus( s.joinTimeout() ) );
+        return !held && joinProgress != null && !now.isBefore( joinProgress.plus( s.joinTimeout() ) );
     }
 
     // --- The probe timeout ------------------------------------------------------------------------------------------
@@ -265,6 +471,7 @@ final class FMUCLinkSupervisor implements Serializable
         probeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
         probeSentAt = now;
         probeProgress = now;
+        probeInDetachedSession = sessionDetached;
         return probeId;
     }
 
@@ -310,6 +517,7 @@ final class FMUCLinkSupervisor implements Serializable
         probeId = null;
         probeSentAt = null;
         probeProgress = null;
+        probeInDetachedSession = false;
     }
 
     /**
@@ -318,11 +526,12 @@ final class FMUCLinkSupervisor implements Serializable
      *
      * @param now the current time.
      * @param s the settings.
-     * @return true when a probe awaits its answer and the probe timeout has passed since the last progress.
+     * @return true when a probe awaits its answer, the probe timeout has passed since the last progress, and the
+     * deadlines are not held (R90).
      */
     boolean isProbeOverdue( @Nonnull final Instant now, @Nonnull final FMUCSettings s )
     {
-        return probeProgress != null && !now.isBefore( probeProgress.plus( s.probeTimeout() ) );
+        return !held && probeProgress != null && !now.isBefore( probeProgress.plus( s.probeTimeout() ) );
     }
 
     // --- The link deadline ------------------------------------------------------------------------------------------
@@ -339,6 +548,8 @@ final class FMUCLinkSupervisor implements Serializable
         if ( linkDeadline == null ) {
             clearLinkDeadline();
             linkDeadline = now.plus( s.linkTimeout() );
+            // Set during a hold (R90): it runs only once the hold ends.
+            linkDeadlineHeldFrom = held ? now : null;
         }
     }
 
@@ -348,6 +559,7 @@ final class FMUCLinkSupervisor implements Serializable
     void clearLinkDeadline()
     {
         linkDeadline = null;
+        linkDeadlineHeldFrom = null;
         graceProgress = null;
         graceFor = null;
         graceOffered = null;
@@ -467,10 +679,13 @@ final class FMUCLinkSupervisor implements Serializable
      * Returns whether the link deadline has passed.
      *
      * @param now the current time.
-     * @return true when a link deadline is set and has passed.
+     * @return true when a link deadline is set and has passed, and the deadlines are not held (R90).
      */
     boolean isLinkOverdue( @Nonnull final Instant now )
     {
+        if ( held ) {
+            return false;
+        }
         final Instant deadline = getLinkDeadline();
         return deadline != null && !now.isBefore( deadline );
     }

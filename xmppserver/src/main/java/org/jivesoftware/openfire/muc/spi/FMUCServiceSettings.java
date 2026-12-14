@@ -155,12 +155,33 @@ public final class FMUCServiceSettings
         CONFIRM_DELAY(FMUCHandler.CONFIRM_DELAY),
         PROBE_INTERVAL(FMUCHandler.PROBE_INTERVAL),
         PROBE_TIMEOUT(FMUCHandler.PROBE_TIMEOUT),
-        LINK_TIMEOUT(FMUCHandler.LINK_TIMEOUT);
+        LINK_TIMEOUT(FMUCHandler.LINK_TIMEOUT),
+        /**
+         * How long, at most, the deadlines are held while the session to the peer's server can be resumed (R90); zero
+         * holds nothing.
+         */
+        RESUMPTION_HOLD(FMUCHandler.RESUMPTION_HOLD, 0);
 
         private final SystemProperty<Duration> property;
+        private final long minSeconds;
 
         Timing(final SystemProperty<Duration> property) {
+            this(property, MIN_SECONDS);
+        }
+
+        Timing(final SystemProperty<Duration> property, final long minSeconds) {
             this.property = property;
+            this.minSeconds = minSeconds;
+        }
+
+        /**
+         * Returns the shortest duration that the setting can be given, in seconds: {@link #MIN_SECONDS}, or zero for
+         * the resumption hold, which zero switches off.
+         *
+         * @return the shortest duration, in seconds.
+         */
+        public long getMinSeconds() {
+            return minSeconds;
         }
 
         /**
@@ -204,6 +225,7 @@ public final class FMUCServiceSettings
                 case PROBE_INTERVAL -> s.probeInterval();
                 case PROBE_TIMEOUT -> s.probeTimeout();
                 case LINK_TIMEOUT -> s.linkTimeout();
+                case RESUMPTION_HOLD -> s.resumptionHold();
             };
         }
     }
@@ -302,7 +324,8 @@ public final class FMUCServiceSettings
             resolved.get(Timing.CONFIRM_DELAY),
             resolved.get(Timing.PROBE_INTERVAL),
             resolved.get(Timing.PROBE_TIMEOUT),
-            resolved.get(Timing.LINK_TIMEOUT)
+            resolved.get(Timing.LINK_TIMEOUT),
+            resolved.get(Timing.RESUMPTION_HOLD)
         ).withinBounds();
     }
 
@@ -381,11 +404,11 @@ public final class FMUCServiceSettings
      * Replaces the service's defaults. A setting that is absent from the map is cleared, so that it takes its
      * server-wide value.
      *
-     * @param defaults the defaults, each a whole number of seconds from {@link #MIN_SECONDS} to {@link #MAX_SECONDS}.
+     * @param defaults the defaults, each a whole number of seconds from the setting's minimum ({@link Timing#getMinSeconds()}) to {@link #MAX_SECONDS}.
      * @throws IllegalArgumentException when a duration is out of bounds or not a whole number of seconds.
      */
     public void setServiceDefaults(@Nonnull final Map<Timing, Duration> defaults) {
-        defaults.values().forEach(FMUCServiceSettings::checkDuration);
+        defaults.forEach(FMUCServiceSettings::checkDuration);
         for (final Timing timing : Timing.values()) {
             final String name = TIMING_PREFIX + timing.getKey();
             final Duration value = defaults.get(timing);
@@ -446,7 +469,7 @@ public final class FMUCServiceSettings
      * and no kick setting, the peer's overrides are removed.
      *
      * @param peerDomain the domain of the peer, as {@link #normalisePeerDomain(String)} returns it.
-     * @param overrides the overrides, each a whole number of seconds from {@link #MIN_SECONDS} to {@link #MAX_SECONDS}.
+     * @param overrides the overrides, each a whole number of seconds from the setting's minimum ({@link Timing#getMinSeconds()}) to {@link #MAX_SECONDS}.
      * @throws IllegalArgumentException when the domain cannot be stored, a duration is out of bounds, or the service
      * already has overrides for {@link #MAX_PEERS} other peers.
      */
@@ -461,7 +484,7 @@ public final class FMUCServiceSettings
      * removed.
      *
      * @param peerDomain the domain of the peer, as {@link #normalisePeerDomain(String)} returns it.
-     * @param overrides the overrides, each a whole number of seconds from {@link #MIN_SECONDS} to {@link #MAX_SECONDS}.
+     * @param overrides the overrides, each a whole number of seconds from the setting's minimum ({@link Timing#getMinSeconds()}) to {@link #MAX_SECONDS}.
      * @param remoteKicks whether kicks announced by the peer's rooms are carried out, or null to leave that to the
      * service's default.
      * @throws IllegalArgumentException when the domain cannot be stored, a duration is out of bounds, or the service
@@ -476,7 +499,7 @@ public final class FMUCServiceSettings
             removePeerOverride(domain);
             return;
         }
-        overrides.values().forEach(FMUCServiceSettings::checkDuration);
+        overrides.forEach(FMUCServiceSettings::checkDuration);
         final String name = PEER_PREFIX + domain;
         if (store.get(name) == null && store.names().stream().filter(n -> n.startsWith(PEER_PREFIX)).count() >= MAX_PEERS) {
             throw new IllegalArgumentException("The service already has overrides for " + MAX_PEERS + " peers.");
@@ -675,9 +698,9 @@ public final class FMUCServiceSettings
         return Arrays.stream(list.split(",")).map(String::trim).filter(entry -> !entry.isEmpty()).toList();
     }
 
-    private static void checkDuration(@Nullable final Duration duration) {
-        if (duration == null || duration.getNano() != 0 || duration.toSeconds() < MIN_SECONDS || duration.toSeconds() > MAX_SECONDS) {
-            throw new IllegalArgumentException("A duration must be a whole number of seconds from " + MIN_SECONDS + " to " + MAX_SECONDS + ": " + duration);
+    private static void checkDuration(@Nonnull final Timing timing, @Nullable final Duration duration) {
+        if (duration == null || duration.getNano() != 0 || duration.toSeconds() < timing.getMinSeconds() || duration.toSeconds() > MAX_SECONDS) {
+            throw new IllegalArgumentException("A duration of " + timing.getKey() + " must be a whole number of seconds from " + timing.getMinSeconds() + " to " + MAX_SECONDS + ": " + duration);
         }
     }
 

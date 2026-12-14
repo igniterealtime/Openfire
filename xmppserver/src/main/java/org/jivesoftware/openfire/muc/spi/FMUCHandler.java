@@ -53,6 +53,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Future;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -145,6 +146,20 @@ class FMUCHandler
         .setKey("xmpp.muc.room.fmuc.link.timeout")
         .setDynamic(true)
         .setDefaultValue(Duration.ofSeconds(10))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * How long, at most, the join timeout, the probe timeout and the link timeout of a federation are held while the
+     * outgoing server-to-server session to the peer's server is detached and Stream Management can still resume it
+     * (R90). Zero, the default, holds nothing, so that a peer that stopped or crashed is found out as quickly as
+     * without Stream Management.
+     */
+    static final SystemProperty<Duration> RESUMPTION_HOLD = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.resumption-hold")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ZERO)
+        .setMinValue(Duration.ZERO)
         .setChronoUnit(ChronoUnit.SECONDS)
         .build();
 
@@ -272,6 +287,12 @@ class FMUCHandler
     private final Supplier<FMUCTicker> ticker;
 
     /**
+     * Returns the state of the outgoing server-to-server session from the room's service to a peer server's domain
+     * (R90).
+     */
+    private final Function<String, FMUCLinkCloseSource.SessionState> outgoingSessions;
+
+    /**
      * Everything that FMUC remembers for the room: the state that the coordinator of the room's service keeps for it,
      * by room address. Its monitor is held by each method of this handler that is invoked from outside, as handlers for
      * the same room are built for each call and share only this state.
@@ -338,6 +359,7 @@ class FMUCHandler
                 throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC sender." );
             }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
             this.ticker = () -> null;
+            this.outgoingSessions = peerDomain -> FMUCLinkCloseSource.SessionState.NONE;
             this.strippedPresenceExtensions = () -> null;
             this.marks = FMUCHighWaterMarkStore.NONE;
         } else {
@@ -347,6 +369,7 @@ class FMUCHandler
             this.forget = () -> coordinator.forget( address );
             this.transmitter = coordinator.getTransmitter();
             this.ticker = coordinator::getTicker;
+            this.outgoingSessions = coordinator::outgoingSessionTo;
             this.strippedPresenceExtensions = coordinator::getStrippedPresenceExtensions;
             this.marks = coordinator.getHighWaterMarks();
         }
@@ -400,12 +423,31 @@ class FMUCHandler
      * @param marks where the room's high-water mark is kept across a restart.
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks) {
+        this( room, outbox, clock, settings, transmitter, marks, peerDomain -> FMUCLinkCloseSource.SessionState.NONE );
+    }
+
+    /**
+     * Creates a handler that operates on an abstraction of a room, sends through the given sender, keeps the room's
+     * high-water mark in the given store and reads the state of the outgoing session to each peer server from the given
+     * source, which allows it to be used without a running server. It has state of its own. Its deadlines are acted on
+     * only when its caller invokes {@link #tick(Instant)}.
+     *
+     * @param room what the handler needs from the room for which it operates.
+     * @param outbox answers an IQ request while FMUC is off, which is not queued.
+     * @param clock the source of the current time.
+     * @param settings the source of the durations and limits that govern the federations with each peer server.
+     * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
+     * @param marks where the room's high-water mark is kept across a restart.
+     * @param outgoingSessions returns the state of the outgoing session to a peer server's domain (R90).
+     */
+    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks, @Nonnull Function<String, FMUCLinkCloseSource.SessionState> outgoingSessions) {
         this.marks = marks;
         this.room = room;
         this.outbox = outbox;
         this.clock = clock;
         this.settings = settings;
         this.transmitter = transmitter;
+        this.outgoingSessions = outgoingSessions;
         this.ticker = () -> null;
         this.strippedPresenceExtensions = () -> null;
         this.state = new FMUCState();
@@ -506,8 +548,9 @@ class FMUCHandler
             final FMUCFederation outbound = state.getOutbound();
             if ( outbound != null ) {
                 final FMUCSettings s = settingsFor( outbound );
-                final List<FMUCFederation.Action> actions = outbound.tick( now, s, linkProgressOf( outbound ) );
-                changed |= !actions.isEmpty();
+                final boolean outboundWasHeld = outbound.isHeldForResumption();
+                final List<FMUCFederation.Action> actions = outbound.tick( now, s, windowConfirmedBy( outbound ), windowPingOf( outbound ), outgoingSessionOf( outbound ) );
+                changed |= !actions.isEmpty() || outboundWasHeld != outbound.isHeldForResumption();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.JoinTimedOut ) {
                         // What arrived of the answer is kept: should the rest of it arrive after all, the join resumes
@@ -536,8 +579,9 @@ class FMUCHandler
                     synchroniser.removeUnconfirmed( inbound );
                     changed = true;
                 }
-                final List<FMUCFederation.Action> actions = inbound.tick( now, settingsFor( inbound ), linkProgressOf( inbound ) );
-                changed |= !actions.isEmpty();
+                final boolean inboundWasHeld = inbound.isHeldForResumption();
+                final List<FMUCFederation.Action> actions = inbound.tick( now, settingsFor( inbound ), windowConfirmedBy( inbound ), windowPingOf( inbound ), outgoingSessionOf( inbound ) );
+                changed |= !actions.isEmpty() || inboundWasHeld != inbound.isHeldForResumption();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.Lost ) {
                         Log.info( "(room: '{}'): The link timeout passed without '{}' joining again. Its occupants are removed.", room.getJID(), inbound.getPeer() );
@@ -554,17 +598,43 @@ class FMUCHandler
     }
 
     /**
-     * Returns when repair traffic last moved on the link to the server of a federation's peer: the progress, other
-     * than stanzas of the peer room itself, from which the deadlines of the link are measured.
+     * Returns when the server of a federation's peer last confirmed a window of repair stanzas: progress, other than
+     * stanzas of the peer room itself, from which the deadlines of the link are measured (R83).
      *
      * @param federation the federation.
-     * @return when the peer's server last confirmed a window of repair stanzas or sent the ping that follows one of
-     * its own, or null when it never did.
+     * @return when the peer's server last confirmed a window of repair stanzas, or null when it never did.
      */
     @Nullable
-    private Instant linkProgressOf( @Nonnull final FMUCFederation federation )
+    private Instant windowConfirmedBy( @Nonnull final FMUCFederation federation )
     {
-        return transmitter.linkProgress( federation.getPeer().getDomain() );
+        return transmitter.windowConfirmedAt( federation.getPeer().getDomain() );
+    }
+
+    /**
+     * Returns when the server of a federation's peer last sent the ping that follows a window of its own repair
+     * stanzas: progress from which the deadlines of the link are measured, a probe's for one further probe timeout
+     * at most (R83).
+     *
+     * @param federation the federation.
+     * @return when the peer's server last sent such a ping, or null when it never did.
+     */
+    @Nullable
+    private Instant windowPingOf( @Nonnull final FMUCFederation federation )
+    {
+        return transmitter.windowPingAt( federation.getPeer().getDomain() );
+    }
+
+    /**
+     * Returns the state of the outgoing server-to-server session that carries what the room sends to a federation's
+     * peer (R90).
+     *
+     * @param federation the federation.
+     * @return the state of the session from the room's service to the domain of the peer room.
+     */
+    @Nonnull
+    private FMUCLinkCloseSource.SessionState outgoingSessionOf( @Nonnull final FMUCFederation federation )
+    {
+        return outgoingSessions.apply( federation.getPeer().getDomain() );
     }
 
     /**
@@ -777,6 +847,20 @@ class FMUCHandler
      * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
      */
     boolean serverSessionClosed(@Nonnull final String domain) {
+        return serverSessionClosed( domain, false );
+    }
+
+    /**
+     * Acts on a server-to-server session that closed, as {@link #serverSessionClosed(String)} does. When the session was
+     * the outgoing one, which carries what the room sends, a hold that its detachment began ends (R90); and a probe
+     * that was sent while it was detached was held by it and is lost with it, so the room sends a new probe at once
+     * in its place, rather than waiting out the probe timeout on the lost one.
+     *
+     * @param domain a domain that the session that closed served.
+     * @param outgoing whether the session was an outgoing session of this server.
+     * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
+     */
+    boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing) {
         synchronized ( state ) {
             if ( !isEnabled() ) {
                 return false;
@@ -792,11 +876,14 @@ class FMUCHandler
                 if ( !domain.equalsIgnoreCase( federation.getPeer().getDomain() ) ) {
                     continue;
                 }
-                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now );
+                final boolean wasHeld = federation.isHeldForResumption();
+                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing );
                 if ( !actions.isEmpty() ) {
                     Log.debug( "(room: '{}'): A server-to-server session for '{}' closed. Probing the link to '{}'.", room.getJID(), domain, federation.getPeer() );
                     changed = true;
                 }
+                // The hold that a detached session began has ended (R90): the deadlines run again.
+                changed |= wasHeld && !federation.isHeldForResumption();
                 for ( final FMUCFederation.Action action : actions ) {
                     actOnLinkAction( federation, action );
                 }

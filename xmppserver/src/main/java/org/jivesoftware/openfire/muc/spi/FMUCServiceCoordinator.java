@@ -124,9 +124,11 @@ public final class FMUCServiceCoordinator
     private volatile BiFunction<JID, FMUCHandler, FMUCHandler> handlerDecorator = (room, handler) -> handler;
 
     /**
-     * Tells the rooms that a server-to-server session closed (R58). Null until the coordinator is started.
+     * Tells the rooms that a server-to-server session closed (R58), and reports the state of the outgoing session to a
+     * peer server (R90). Null until the coordinator is started. Written while holding the monitor of this coordinator;
+     * read without it, by rooms that hold their own lock.
      */
-    private FMUCLinkCloseSource linkCloseSource;
+    private volatile FMUCLinkCloseSource linkCloseSource;
 
     /**
      * Creates the coordinator of a service. Nothing runs until it is started, except that the send thread is started
@@ -166,9 +168,10 @@ public final class FMUCServiceCoordinator
      */
     synchronized void start() {
         // R58: a closed server-to-server session makes a Federated room of this service probe its peer. The source
-        // registers a close listener on the connection of each server session that is announced as created; that close
-        // listener returns at once while FMUC is switched off for the server. Rooms are acted on by the task engine,
-        // not by the thread that closes the connection, and only rooms in memory are looked at.
+        // registers a close listener on the connection of each server session that is announced as created, and acts
+        // on each that is reported as destroyed; both return at once while FMUC is switched off for the server. Rooms
+        // are acted on by the task engine, not by the thread that closes the connection, and only rooms in memory are
+        // looked at. R90: the source also reports the state of the outgoing session to each peer server.
         if (linkCloseSource == null) {
             linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::getRooms,
                 service::getChatRoomLock, rooms::get, this::handlerFor, service::syncChatRoom, TaskEngine.getInstance()::submit);
@@ -279,6 +282,20 @@ public final class FMUCServiceCoordinator
     @Nonnull
     FMUCTransmitter getTransmitter() {
         return transmitter;
+    }
+
+    /**
+     * Returns the state of the outgoing server-to-server session from the service to a peer server's domain, as seen on
+     * this server (R90). Takes no lock of this coordinator or of Openfire's session handling, so that a room can read it
+     * while holding its own lock.
+     *
+     * @param peerDomain the domain of the peer room's address.
+     * @return the state, which is {@link FMUCLinkCloseSource.SessionState#NONE} while the coordinator is not started.
+     */
+    @Nonnull
+    FMUCLinkCloseSource.SessionState outgoingSessionTo(@Nonnull final String peerDomain) {
+        final FMUCLinkCloseSource source = linkCloseSource;
+        return source == null ? FMUCLinkCloseSource.SessionState.NONE : source.outgoingSessionTo(peerDomain);
     }
 
     /**

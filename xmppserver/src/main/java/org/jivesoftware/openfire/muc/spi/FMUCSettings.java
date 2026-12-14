@@ -32,10 +32,20 @@ import java.util.function.Supplier;
  * @param probeTimeout how long a probe may go unanswered, without any other progress on the link, before the link is
  * regarded as failed.
  * @param linkTimeout how long the occupants of a peer stay listed after a failure or an end notice.
+ * @param resumptionHold how long, at most, the join timeout, the probe timeout and the link timeout are held while the
+ * outgoing server-to-server session to the peer's server is detached and Stream Management can still resume it (R90);
+ * zero, the default, holds nothing. See FMUCLinkSupervisor.
  * @author Matthew Vivian
  */
-record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryMax, Duration confirmDelay, Duration probeInterval, Duration probeTimeout, Duration linkTimeout)
+record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryMax, Duration confirmDelay, Duration probeInterval, Duration probeTimeout, Duration linkTimeout, Duration resumptionHold)
 {
+    /**
+     * Creates settings that hold nothing while a session can be resumed.
+     */
+    FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryMax, Duration confirmDelay, Duration probeInterval, Duration probeTimeout, Duration linkTimeout) {
+        this(joinTimeout, retryInitial, retryMax, confirmDelay, probeInterval, probeTimeout, linkTimeout, Duration.ZERO);
+    }
+
     /**
      * Returns the default settings.
      *
@@ -49,8 +59,19 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             Duration.ofSeconds(5),
             Duration.ofMinutes(5),
             Duration.ofSeconds(30),
-            Duration.ofSeconds(10)
+            Duration.ofSeconds(10),
+            Duration.ZERO
         );
+    }
+
+    /**
+     * Returns these settings with another resumption hold.
+     *
+     * @param hold the resumption hold, or null for its default.
+     * @return the settings.
+     */
+    FMUCSettings withResumptionHold(Duration hold) {
+        return new FMUCSettings(joinTimeout, retryInitial, retryMax, confirmDelay, probeInterval, probeTimeout, linkTimeout, hold);
     }
 
     /**
@@ -77,7 +98,8 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             FMUCHandler.CONFIRM_DELAY.getValue(),
             FMUCHandler.PROBE_INTERVAL.getValue(),
             FMUCHandler.PROBE_TIMEOUT.getValue(),
-            FMUCHandler.LINK_TIMEOUT.getValue()
+            FMUCHandler.LINK_TIMEOUT.getValue(),
+            FMUCHandler.RESUMPTION_HOLD.getValue()
         );
     }
 
@@ -134,9 +156,9 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
     static final Duration MAX_DURATION = Duration.ofDays(1);
 
     /**
-     * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, and the
-     * maximum retry interval no shorter than the initial one. A missing duration takes its
-     * default.
+     * Returns these settings with every duration between {@link #MIN_DURATION} and {@link #MAX_DURATION}, except the
+     * resumption hold, which may be zero (no hold) and is between zero and {@link #MAX_DURATION}; and the maximum retry
+     * interval no shorter than the initial one. A missing duration takes its default.
      *
      * @return the settings within bounds.
      */
@@ -151,16 +173,21 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             bound(confirmDelay, d.confirmDelay),
             bound(probeInterval, d.probeInterval),
             bound(probeTimeout, d.probeTimeout),
-            bound(linkTimeout, d.linkTimeout)
+            bound(linkTimeout, d.linkTimeout),
+            bound(resumptionHold, d.resumptionHold, Duration.ZERO)
         );
     }
 
     private static Duration bound(final Duration value, final Duration defaultValue) {
+        return bound(value, defaultValue, MIN_DURATION);
+    }
+
+    private static Duration bound(final Duration value, final Duration defaultValue, final Duration min) {
         if (value == null) {
             return defaultValue;
         }
-        if (value.compareTo(MIN_DURATION) < 0) {
-            return MIN_DURATION;
+        if (value.compareTo(min) < 0) {
+            return min;
         }
         return value.compareTo(MAX_DURATION) > 0 ? MAX_DURATION : value;
     }

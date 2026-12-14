@@ -109,7 +109,19 @@ final class FMUCTransmitter
     private final Map<String, Instant> arranged = new ConcurrentHashMap<>();
 
     /**
-     * How many peer servers are remembered in {@link #linkProgress} at most. Any server that may open a connection can
+     * When each peer server last confirmed a window of the repair stanzas that this service sent it, by the domain of
+     * the peer's service: see {@link #windowConfirmedAt(String)}.
+     */
+    private final Map<String, Instant> windowConfirmations = new ConcurrentHashMap<>();
+
+    /**
+     * When each peer server last sent the ping that follows a window of its own repair stanzas, by the domain of the
+     * peer's service: see {@link #windowPingAt(String)}.
+     */
+    private final Map<String, Instant> windowPings = new ConcurrentHashMap<>();
+
+    /**
+     * How many peer servers are remembered at most. Any server that may open a connection can
      * send a ping, so the number is bounded; a service federates with far fewer servers than this.
      */
     private static final int MAX_PEERS_REMEMBERED = 1000;
@@ -259,7 +271,7 @@ final class FMUCTransmitter
             return true;
         }
         // Whichever window the answer is to, the peer's server received repair stanzas and says so.
-        noteLinkProgress( domainOf( answer.getFrom() ) );
+        noteLinkProgress( windowConfirmations, domainOf( answer.getFrom() ) );
         final FMUCPeerTransmit transmit = transmits.get( domainOf( answer.getFrom() ) );
         if ( transmit != null && transmit.confirm( answer.getID() ) ) {
             requestRun();
@@ -280,7 +292,7 @@ final class FMUCTransmitter
         if ( from == null || from.getNode() != null || ping.getID() == null || !ping.getID().startsWith( FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX ) ) {
             return false;
         }
-        noteLinkProgress( from.getDomain() );
+        noteLinkProgress( windowPings, from.getDomain() );
         return true;
     }
 
@@ -288,8 +300,11 @@ final class FMUCTransmitter
      * Records that repair traffic moved on the link to a peer server now. The peer servers that are remembered are
      * bounded: when there are too many, those not seen for a day (longer than any timeout) are forgotten, and a server
      * that is new is remembered only if that made room.
+     *
+     * @param linkProgress where the progress is recorded: the confirmations or the pings.
+     * @param peerDomain the domain of the peer's service.
      */
-    private void noteLinkProgress( @Nonnull final String peerDomain )
+    private void noteLinkProgress( @Nonnull final Map<String, Instant> linkProgress, @Nonnull final String peerDomain )
     {
         final Instant now = clock.instant();
         if ( linkProgress.size() >= MAX_PEERS_REMEMBERED && !linkProgress.containsKey( peerDomain ) ) {
@@ -313,7 +328,37 @@ final class FMUCTransmitter
     @Nullable
     Instant linkProgress( @Nonnull final String peerDomain )
     {
-        return linkProgress.get( peerDomain );
+        final Instant confirmed = windowConfirmations.get( peerDomain );
+        final Instant pinged = windowPings.get( peerDomain );
+        return confirmed == null || ( pinged != null && pinged.isAfter( confirmed ) ) ? pinged : confirmed;
+    }
+
+    /**
+     * Returns when a peer server last confirmed a window of the repair stanzas that this service sent it. The answer
+     * crossed the link both ways: what this service sends arrives, and what the peer's server sends comes back.
+     *
+     * @param peerDomain the domain of the peer's group chat service.
+     * @return the time, or null when the server never did.
+     */
+    @Nullable
+    Instant windowConfirmedAt( @Nonnull final String peerDomain )
+    {
+        return windowConfirmations.get( peerDomain );
+    }
+
+    /**
+     * Returns when a peer server last sent the ping that follows a window of its own repair stanzas. The ping shows
+     * that the peer's server is sending repair traffic, behind which what a room awaits may wait. It does not show
+     * that what this service sends arrives: the peer's server goes on sending windows, each at its probe timeout, when
+     * the answers to its pings do not reach it.
+     *
+     * @param peerDomain the domain of the peer's group chat service.
+     * @return the time, or null when the server never did.
+     */
+    @Nullable
+    Instant windowPingAt( @Nonnull final String peerDomain )
+    {
+        return windowPings.get( peerDomain );
     }
 
     /**

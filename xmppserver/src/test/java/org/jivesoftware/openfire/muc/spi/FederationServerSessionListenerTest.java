@@ -15,21 +15,35 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.DocumentHelper;
+import org.dom4j.Element;
+import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.ConnectionCloseListener;
+import org.jivesoftware.openfire.RoutingTable;
+import org.jivesoftware.openfire.SessionManager;
+import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.session.DomainPair;
 import org.jivesoftware.openfire.session.LocalIncomingServerSession;
+import org.jivesoftware.openfire.net.SASLAuthentication;
+import org.jivesoftware.openfire.server.RemoteServerManager;
 import org.jivesoftware.openfire.session.LocalOutgoingServerSession;
+import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
+import org.jivesoftware.openfire.spi.ConnectionConfiguration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 
+import java.security.cert.Certificate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -49,12 +63,15 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -100,6 +117,11 @@ public class FederationServerSessionListenerTest
     @AfterEach
     public void switchFmucBackOn() {
         FMUCTestHarness.setFmucEnabledForServer(true);
+    }
+
+    @AfterEach
+    public void stopListening() {
+        listener.stop();
     }
 
     private FederationServerSessionListener newListener(Function<String, MUCRoom> roomInMemory) {
@@ -432,5 +454,122 @@ public class FederationServerSessionListenerTest
         assertAll(
             () -> assertEquals(0, probesOnTheAnnouncingThread, "the thread that announces the session does no room work, even when the connection is already closed"),
             () -> assertEquals(1, h.probesTo(NORTH).size(), "the handed-off work probes the peer: " + describe(h.sent())));
+    }
+
+    // --- Sessions as Openfire announces them, and the state of the outgoing session (R90) -----------------------------
+
+    /**
+     * An outgoing session to the peer's server is detached when its connection closes, and Openfire then tries to
+     * resume it. When it cannot, it ends the session and reports it as destroyed, once. The room's probe was sent
+     * into the detached session and was held there; the end is treated as a close, so the room probes at once.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void testSessionDestroyedAfterAFailedResumptionIsTreatedAsAClose() {
+        // Arrange: the session is announced as Openfire announces it, and the room reads its state from the listener. A
+        // resumption hold longer than the test is set, so that the probe is held while the session can be resumed.
+        h.settings.set(h.settings.get().withResumptionHold(Duration.ofMinutes(10)));
+        h.federateWithNorth();
+        settle(NORTH);
+        listener.start();
+        h.outgoingSessionSource = listener::outgoingSessionTo;
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_created);
+
+        // The connection breaks: Openfire detaches the session, which it can resume for two minutes.
+        doReturn(null).when(session).getConnection();
+        doReturn(true).when(session).isDetached();
+        doReturn(Duration.ofMinutes(2)).when(session).getTimeLeftWhileDetached();
+        connection.close();
+        final IQ held = h.probesTo(NORTH).get(0);
+        h.elapse(h.settings.get().probeTimeout().multipliedBy(2));
+        final FMUCFederation.Phase whileDetached = h.handler.getOutboundFederation().getPhase();
+
+        // Act: the resumption fails, and Openfire ends the session.
+        doReturn(false).when(session).isDetached();
+        ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_destroyed);
+
+        // Assert
+        final List<IQ> probes = h.probesTo(NORTH);
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, whileDetached, "the probe held by the detached session must not be given up while the session can be resumed"),
+            () -> assertEquals(2, probes.size(), "the end of the session must make the room probe at once: " + describe(probes)),
+            () -> assertNotEquals(held.getID(), probes.get(probes.size() - 1).getID(), "the new probe replaces the one that was held"),
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.NONE, listener.outgoingSessionTo(NORTH.getDomain()), "a destroyed session is no longer reported"));
+    }
+
+    /**
+     * An incoming session on which the peer's server authenticated its domain with dialback, inside a stream that uses
+     * XMPP 1.0 stream features, is announced by Openfire as created, so its close is seen.
+     */
+    @Test
+    @Tag("fmuc-R58")
+    public void testIncomingDialbackSessionInAnXmpp10StreamIsSeenAsCreated() {
+        // Arrange
+        h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        settle(WEST);
+        listener.start();
+        final XMPPServer server = XMPPServer.getInstance();
+        final RoutingTable routingTable = Fixtures.mockRoutingTable();
+        doReturn(routingTable).when(server).getRoutingTable();
+        final SessionManager sessionManager = server.getSessionManager();
+        doReturn(List.of()).when(sessionManager).getIncomingServerSessions(WEST.getDomain());
+        final FakeConnection connection = new FakeConnection();
+        final ConnectionConfiguration configuration = mock(ConnectionConfiguration.class);
+        doReturn(Connection.TLSPolicy.optional).when(configuration).getTlsPolicy();
+        doReturn(configuration).when(connection.connection).getConfiguration();
+        doReturn(new Certificate[0]).when(connection.connection).getPeerCertificates();
+        final LocalIncomingServerSession session = new LocalIncomingServerSession(Fixtures.XMPP_DOMAIN, connection.connection, new BasicStreamIDFactory().createStreamID(), WEST.getDomain());
+        final Element dialbackRequest = DocumentHelper.createElement("result");
+        dialbackRequest.addAttribute("from", WEST.getDomain());
+        dialbackRequest.addAttribute("to", Fixtures.XMPP_DOMAIN);
+        dialbackRequest.setText("key");
+        try (final MockedStatic<RemoteServerManager> remoteServers = mockStatic(RemoteServerManager.class);
+             final MockedStatic<SASLAuthentication> sasl = mockStatic(SASLAuthentication.class)) {
+            remoteServers.when(() -> RemoteServerManager.canAccess(anyString())).thenReturn(true);
+            sasl.when(() -> SASLAuthentication.verifyCertificates(any(), anyString(), anyBoolean())).thenReturn(true);
+            assertTrue(session.validateSubsequentDomain(dialbackRequest), "scenario: the peer's domain must be validated with dialback");
+        }
+
+        // Act
+        connection.close();
+
+        // Assert
+        assertEquals(1, h.probesTo(WEST).size(), "the close of an incoming dialback session that Openfire announced must make the room probe the peer: " + describe(h.sent()));
+    }
+
+    /**
+     * The listener reports the state of the outgoing session that carries the service's stanzas to a peer server's
+     * domain: attached, detached while it can still be resumed, detached once it can no longer be resumed, or none.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void testOutgoingSessionStateIsReported() {
+        // Arrange
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final FMUCLinkCloseSource.SessionState attached = listener.outgoingSessionTo(NORTH.getDomain());
+
+        // Act
+        doReturn(null).when(session).getConnection();
+        doReturn(true).when(session).isDetached();
+        doReturn(Duration.ofSeconds(30)).when(session).getTimeLeftWhileDetached();
+        final FMUCLinkCloseSource.SessionState resumable = listener.outgoingSessionTo(NORTH.getDomain());
+        doReturn(Duration.ZERO).when(session).getTimeLeftWhileDetached();
+        final FMUCLinkCloseSource.SessionState expired = listener.outgoingSessionTo(NORTH.getDomain());
+        final FMUCLinkCloseSource.SessionState otherDomain = listener.outgoingSessionTo(WEST.getDomain());
+        listener.sessionDestroyed(session);
+        final FMUCLinkCloseSource.SessionState destroyed = listener.outgoingSessionTo(NORTH.getDomain());
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.ATTACHED, attached, "a session with its connection is attached"),
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.RESUMABLE, resumable, "a detached session with time left can be resumed"),
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.DETACHED, expired, "a detached session with no time left can no longer be resumed"),
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.NONE, otherDomain, "a session to another domain is not reported for this one"),
+            () -> assertEquals(FMUCLinkCloseSource.SessionState.NONE, destroyed, "a destroyed session is no longer reported"));
     }
 }

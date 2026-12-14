@@ -100,9 +100,11 @@ FMUCServiceSettings.Timing#JOIN_TIMEOUT
 FMUCServiceSettings.Timing#LINK_TIMEOUT
 FMUCServiceSettings.Timing#PROBE_INTERVAL
 FMUCServiceSettings.Timing#PROBE_TIMEOUT
+FMUCServiceSettings.Timing#RESUMPTION_HOLD
 FMUCServiceSettings.Timing#RETRY_INITIAL
 FMUCServiceSettings.Timing#RETRY_MAX
 FMUCServiceSettings.Timing#getKey()
+FMUCServiceSettings.Timing#getMinSeconds()
 FMUCServiceSettings.Timing#getServerWideValue()
 FederationStatus
 FederationStatus#getLastCause()

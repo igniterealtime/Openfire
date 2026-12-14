@@ -1377,6 +1377,9 @@ public class SessionManager extends BasicModule implements ClusterEventListener
 
     /**
      * Removes a session.
+     * <p>
+     * A session derived from {@code fullJID} that is hosted on another cluster node is removed only when that node has
+     * left the cluster.
      *
      * @param session the session or null when session is derived from fullJID.
      * @param fullJID the address of the session.
@@ -1391,7 +1394,8 @@ public class SessionManager extends BasicModule implements ClusterEventListener
             return false;
         }
 
-        if (session == null) {
+        final boolean lookedUp = session == null;
+        if (lookedUp) {
             session = getSession(fullJID);
         }
 
@@ -1402,7 +1406,25 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         // Ownership is captured before removal (the route still exists at this point). Bookkeeping (session_destroyed
         // dispatch) is still performed for stale sessions below, so they are not leaked.
         final ClientSession current = (session == null) ? null : routingTable.getClientRoute(fullJID);
-        final boolean ownsRoute = current != null && Objects.equals(session.getStreamID(), current.getStreamID());
+        final boolean ownsRoute;
+        if (current != null && lookedUp && session instanceof RemoteSession) {
+            // OF-3517: never ask a looked-up remote session for its stream ID: a node that has left removes it again, endlessly.
+            final NodeID lookedUpNode = ((RemoteSession) session).getNodeID();
+            final NodeID routeNode = (current instanceof RemoteSession) ? ((RemoteSession) current).getNodeID() : null; // null: a local session
+            if (!lookedUpNode.equals(routeNode)) {
+                // OF-3318: the client has bound to this or another cluster node since. Leave that session and its route alone.
+                Log.debug("Not removing {}: it was looked up as a session on cluster node {}, but its route now points to a session on {}.", fullJID, lookedUpNode, routeNode == null ? "this cluster node" : routeNode);
+                return false;
+            }
+            if (CacheFactory.getClusterNodeInfo(routeNode.toByteArray()) != null) {
+                // OF-3517: both reads name the same node when the client bound there before this call. Only a departed node's route is removed here.
+                Log.debug("Not removing {}: its route points to a session on cluster node {}, which is still part of the cluster.", fullJID, routeNode);
+                return false;
+            }
+            ownsRoute = true;
+        } else {
+            ownsRoute = current != null && Objects.equals(session.getStreamID(), current.getStreamID());
+        }
         final boolean replacedByOther = current != null && !ownsRoute; // a route exists, owned by a different session
 
         // Remove route to the removed session (anonymous or not), but only when this session owns it.
@@ -1442,8 +1464,10 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         }
 
         if (removed || preauth_removed) {
-            // Decrement the counter of user sessions
-            connectionsCounter.decrementAndGet();
+            // Decrement the counter of user sessions, which counts only the sessions of this cluster node (OF-3517).
+            if (!(session instanceof RemoteSession)) {
+                connectionsCounter.decrementAndGet();
+            }
             return true;
         }
         return false;

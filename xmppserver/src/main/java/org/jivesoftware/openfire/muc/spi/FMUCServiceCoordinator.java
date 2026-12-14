@@ -29,6 +29,7 @@ import org.xmpp.packet.PacketError;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -42,7 +43,7 @@ import java.util.function.BiFunction;
  * Owns the parts of FMUC (XEP-0289) that serve every room of one group chat service: the federation state of the rooms,
  * kept in a store by room address, the routing of the stanzas that other FMUC nodes send to the rooms, the probes from
  * other rooms and the answers to this service's probes, the errors that peers return, the ticker that tells the rooms
- * the time, the thread that sends what the rooms queue, and the source that tells the rooms when a server-to-server
+ * the time, the sender that schedules what the rooms send to each peer server, and the source that tells the rooms when a server-to-server
  * session closes.
  *
  * A room holds no FMUC object: for each call, the coordinator builds an FMUC handler over the room and the state that
@@ -73,7 +74,7 @@ public final class FMUCServiceCoordinator
     private final MultiUserChatServiceImpl service;
     private final LocalMUCRoomManager rooms;
     private final FMUCTicker ticker;
-    private final FMUCSendExecutor sendExecutor;
+    private final FMUCTransmitter transmitter;
 
     /**
      * The federation state of the rooms of the service, by room address.
@@ -81,7 +82,7 @@ public final class FMUCServiceCoordinator
     private final FMUCStateStore store = new InMemoryFMUCStateStore();
 
     /**
-     * What is kept for each room that has state on this server only (its send queue, the times of stray end notices,
+     * What is kept for each room that has state on this server only (the times of stray end notices,
      * two warnings), by room address. An entry is added and removed with the room's state.
      */
     private final ConcurrentMap<JID, FMUCRoomLocalState> localStates = new ConcurrentHashMap<>();
@@ -108,7 +109,7 @@ public final class FMUCServiceCoordinator
         this.service = service;
         this.rooms = rooms;
         this.ticker = new FMUCTicker(service, this);
-        this.sendExecutor = new FMUCSendExecutor(service.getServiceName());
+        this.transmitter = new FMUCTransmitter(service.getServiceName(), stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza), Clock.systemUTC(), FMUCSettings::fromProperties);
     }
 
     /**
@@ -145,8 +146,9 @@ public final class FMUCServiceCoordinator
     }
 
     /**
-     * Stops the parts of this service: the source of server-to-server closes, the ticker, and the send thread, once
-     * what the rooms queued is sent. The parts of other services are not affected.
+     * Stops the parts of this service: the source of server-to-server closes, the ticker, and the sender, once the
+     * live stanzas that the rooms queued are sent (repair stanzas that still wait for the peer are dropped). The parts
+     * of other services are not affected.
      */
     void stop() {
         synchronized (this) {
@@ -156,7 +158,7 @@ public final class FMUCServiceCoordinator
             }
         }
         ticker.stop();
-        sendExecutor.shutdown();
+        transmitter.shutdown();
     }
 
     /**
@@ -170,13 +172,26 @@ public final class FMUCServiceCoordinator
     }
 
     /**
-     * Returns the executor that sends what the rooms of the service queue.
+     * Returns the sender that schedules and writes what the rooms of the service send to each peer server.
      *
-     * @return the executor.
+     * @return the sender.
      */
     @Nonnull
-    FMUCSendExecutor getSendExecutor() {
-        return sendExecutor;
+    FMUCTransmitter getTransmitter() {
+        return transmitter;
+    }
+
+    /**
+     * Returns what the rooms of the service have waiting to be written to a peer server, for whatever supervises the
+     * links to that server: how many stanzas wait, how many of them are repair stanzas, whether a window of repair
+     * stanzas awaits the peer's confirmation, and whether the bound on what may wait is reached.
+     *
+     * @param peerDomain the domain of the peer's group chat service.
+     * @return the backlog, which is empty when nothing waits for that server.
+     */
+    @Nonnull
+    FMUCPeerTransmit.Backlog getBacklog(@Nonnull final String peerDomain) {
+        return transmitter.backlog(peerDomain);
     }
 
     // ================================================================================================================
@@ -277,12 +292,18 @@ public final class FMUCServiceCoordinator
      * room that is in memory is considered: a room with a federation always is. A stanza that the handler does not
      * claim is processed as it was before FMUC existed.
      *
+     * An answer to a probe that the sender of the service sent after a window of repair stanzas, which is addressed to
+     * the service itself, is handed to the sender: it releases the next window.
+     *
      * @param packet the stanza that the service received.
-     * @return true when the FMUC handler of a room processed the stanza.
+     * @return true when the FMUC handler of a room, or the sender of the service, processed the stanza.
      */
     boolean routeAnswerOrError(@Nonnull final Packet packet) {
         if (!FMUCHandler.FMUC_ENABLED.getValue()) {
             return false;
+        }
+        if (transmitter.confirm(packet)) {
+            return true;
         }
         final JID to = packet.getTo();
         if (to == null || to.getNode() == null || packet.getFrom() == null) {

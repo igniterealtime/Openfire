@@ -16,18 +16,14 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
-import org.xmpp.packet.Packet;
 
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * What the coordinator of a group chat service keeps for one room on this server only, beside the room's federation
- * state: the stanzas waiting to be sent to other nodes, when an end notice was last sent to each room that is not
+ * state: when an end notice was last sent to each room that is not
  * federated with it, and whether two warnings were logged. None of it is federation state: it is not shared, and
  * losing it costs at most a repeated notice or log line.
  *
@@ -37,21 +33,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class FMUCRoomLocalState
 {
-    /**
-     * The stanzas waiting to be sent to other nodes, in order.
-     */
-    final Queue<Packet> queue = new ConcurrentLinkedQueue<>();
-
-    /**
-     * Held while the queue is sent, so that only one thread sends at a time and the order is kept.
-     */
-    final Object sendLock = new Object();
-
-    /**
-     * True while a flush of the queue is scheduled or running, so that one task at most is submitted for the room.
-     */
-    final AtomicBoolean flushScheduled = new AtomicBoolean(false);
-
     /**
      * When an end notice was last sent to each room in answer to a stanza or a ping from a room with which this room
      * is not federated (R48, R60). Only permitted rooms and the outbound peer are answered, so this holds few entries.

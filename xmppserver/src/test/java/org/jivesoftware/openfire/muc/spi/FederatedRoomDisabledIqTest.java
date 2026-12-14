@@ -44,12 +44,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class FederatedRoomDisabledIqTest
 {
-    private static final String SEND_THREAD_PREFIX = FMUCSendExecutor.THREAD_NAME_PREFIX;
+    private static final String SEND_THREAD_PREFIX = FMUCTransmitter.THREAD_NAME_PREFIX;
 
     private FMUCTestHarness h;
     private final List<Packet> sent = new ArrayList<>();
     private FMUCHandler handler;
-    private final FMUCSendExecutor executor = new FMUCSendExecutor("conference");
+    private FMUCTransmitter transmitter;
 
     @BeforeAll
     public static void startServer() throws Exception {
@@ -62,18 +62,17 @@ public class FederatedRoomDisabledIqTest
     }
 
     @BeforeEach
-    public void createHandlerOnTheRealSendExecutor() {
-        // Any send thread that an earlier test started is stopped, so that only this test can start one.
-        executor.shutdown();
+    public void createHandlerOnTheRealSender() {
         h = new FMUCTestHarness();
-        handler = new FMUCHandler(h.room, sent::add, h.clock, h.settings::get, executor);
+        transmitter = new FMUCTransmitter("conference", sent::add, h.clock, h.settings::get);
+        handler = new FMUCHandler(h.room, sent::add, h.clock, h.settings::get, transmitter);
     }
 
     @AfterEach
     public void restore() {
         FMUCTestHarness.setFmucEnabledForServer(true);
         h.room.federationEnabled = true;
-        executor.shutdown();
+        transmitter.shutdown();
     }
 
     private static List<String> sendThreads() {

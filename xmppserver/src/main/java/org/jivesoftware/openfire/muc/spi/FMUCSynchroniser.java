@@ -550,7 +550,7 @@ class FMUCSynchroniser
      * @param outbound the federation with the outbound peer.
      * @param cause the limit that was exceeded.
      */
-    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final String cause )
+    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCCause cause )
     {
         state.pending = null;
         outbound.joinFailed( cause, clock.instant(), settingsFor( outbound ) );
@@ -568,9 +568,41 @@ class FMUCSynchroniser
     {
         // The text is the peer's: keep it short and free of line breaks before it is logged or kept.
         final String text = FMUCStanzas.printable( peerText, FMUCHandler.MAX_PEER_TEXT_LENGTH );
-        state.pending = null;
-        outbound.joinFailed( FMUCCause.refused( text ), clock.instant(), settingsFor( outbound ) );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
+        joinRefused( outbound, FMUCCause.refused( text ) );
+    }
+
+    /**
+     * Records that the peer room answered the join request with an error (R13), such as 'forbidden' from a room that
+     * the request's occupant may not enter, or 'registration-required' from a members-only room: the attempt has
+     * ended as with a refusal, and the reason shown names the error's condition.
+     *
+     * @param outbound the federation with the outbound peer, Joining.
+     * @param stanza the error stanza.
+     * @param parsed the error as parsed.
+     */
+    void joinAnsweredWithError( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        if ( state.pending == null ) {
+            Log.debug( "(room: '{}'): Ignoring an error from '{}': no answer is expected.", room.getJID(), parsed.peer() );
+            return;
+        }
+        final String condition = parsed.error() == null ? "undefined-condition" : parsed.error().toXMPP();
+        Log.info( "(room: '{}'): The room '{}' answered the join request with the error '{}'.", room.getJID(), outbound.getPeer(), condition );
+        joinRefused( outbound, FMUCCause.returnedWithError( stanza.getElement().getName(), condition ) );
+    }
+
+    /**
+     * Ends a join attempt that the peer room refused or answered with an error (R13): the room is Waiting, and any
+     * occupant of the peer that is still listed is removed. The room's own users are told nothing.
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param cause the reason to show.
+     */
+    private void joinRefused( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCCause cause )
+    {
+        state.pending = null;
+        outbound.joinFailed( cause, clock.instant(), settingsFor( outbound ) );
         // Occupants kept listed after a failure or an end notice (R57) are removed now, so the link timeout has
         // nothing left to remove.
         outbound.clearLinkDeadline();

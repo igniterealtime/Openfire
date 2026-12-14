@@ -106,7 +106,7 @@ public class FederatedRoomPeerInputTest
         h.receive(FMUCTestHarness.refusal(NORTH, text));
 
         // Assert
-        final String cause = h.handler.getOutboundFederation().getLastCause();
+        final String cause = h.handler.getOutboundFederation().getLastCause().toString();
         assertAll(
             () -> assertFalse(cause.contains("\n") || cause.contains("\r"), "the reason that a peer gave must not bring line breaks into the log or the admin console: " + cause),
             () -> assertTrue(cause.length() < 300, "the reason that a peer gave must be cut short, but was " + cause.length() + " characters long"),

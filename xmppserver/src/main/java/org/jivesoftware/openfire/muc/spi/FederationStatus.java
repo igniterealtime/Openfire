@@ -38,11 +38,11 @@ public final class FederationStatus implements Serializable
     private final boolean outbound;
     private final String state;
     private final Long secondsSinceLastReceived;
-    private final String lastCause;
+    private final FMUCCause lastCause;
     private final Long secondsUntilNextAttempt;
     private final int occupants;
 
-    private FederationStatus( @Nonnull final JID peer, final boolean outbound, @Nonnull final String state, @Nullable final Long secondsSinceLastReceived, @Nullable final String lastCause, @Nullable final Long secondsUntilNextAttempt, final int occupants )
+    private FederationStatus( @Nonnull final JID peer, final boolean outbound, @Nonnull final String state, @Nullable final Long secondsSinceLastReceived, @Nullable final FMUCCause lastCause, @Nullable final Long secondsUntilNextAttempt, final int occupants )
     {
         this.peer = peer;
         this.outbound = outbound;
@@ -111,11 +111,11 @@ public final class FederationStatus implements Serializable
     }
 
     /**
-     * @return the reason for the last change of state, or null when there is none.
+     * @return the reason for the last change of state, in English as the log states it, or null when there is none.
      */
     @Nullable
     public String getLastCause() {
-        return lastCause;
+        return lastCause == null ? null : lastCause.toString();
     }
 
     /**
@@ -124,8 +124,7 @@ public final class FederationStatus implements Serializable
      */
     @Nullable
     public String getLastCauseKey() {
-        final FMUCCause.Description description = FMUCCause.describe( lastCause );
-        return description == null ? null : description.key();
+        return lastCause == null ? null : lastCause.key();
     }
 
     /**
@@ -135,8 +134,7 @@ public final class FederationStatus implements Serializable
      */
     @Nonnull
     public List<String> getLastCauseParameters() {
-        final FMUCCause.Description description = FMUCCause.describe( lastCause );
-        return description == null ? List.of() : description.parameters();
+        return lastCause == null ? List.of() : lastCause.parameters();
     }
 
     /**

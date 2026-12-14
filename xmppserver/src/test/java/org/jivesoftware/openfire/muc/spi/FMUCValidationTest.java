@@ -542,7 +542,7 @@ public class FMUCValidationTest
 
         h.receive(h.peerHistory(WEST, "Zoe", "zoe@" + Fixtures.XMPP_DOMAIN + "/desk", "m-1", "Words attributed to a user of this server", UUID.randomUUID().toString(), h.now().minusSeconds(300)));
 
-        assertNothingHappened("a new delayed message whose author address is on a domain that this server hosts is refused: a peer cannot add to the room's record words attributed to a local user");
+        assertNothingHappened("a new delayed message whose author address is on a domain that this server hosts is refused: history that names a user present here, a member's reserved nickname or a user of this server is refused");
     }
 
     @Test

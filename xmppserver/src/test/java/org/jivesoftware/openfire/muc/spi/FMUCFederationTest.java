@@ -88,7 +88,7 @@ public class FMUCFederationTest
                 if (action instanceof FMUCFederation.RetryJoin) {
                     federation.joinRequested(now, settings);
                 } else if (action instanceof FMUCFederation.JoinTimedOut && federation.getPhase() == Phase.JOINING) {
-                    federation.joinFailed("no complete answer within the join timeout", now, settings);
+                    federation.joinFailed(FMUCCause.JOIN_TIMEOUT, now, settings);
                 }
             }
         }
@@ -169,11 +169,11 @@ public class FMUCFederationTest
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         federation.joinRequested(now, S);
 
-        federation.joinFailed("refused: not permitted", now.plusSeconds(1), S);
+        federation.joinFailed(FMUCCause.refused("not permitted"), now.plusSeconds(1), S);
 
         assertAll(
             () -> assertEquals(Phase.WAITING, federation.getPhase(), "after a refusal the federation is Waiting"),
-            () -> assertEquals("refused: not permitted", federation.getLastCause(), "the cause of the last change of state must be kept for the admin console"));
+            () -> assertEquals(FMUCCause.refused("not permitted"), federation.getLastCause(), "the cause of the last change of state must be kept for the admin console"));
     }
 
     @Test
@@ -182,7 +182,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         federation.joinRequested(now, S);
-        federation.joinFailed("refused", now, S);
+        federation.joinFailed(FMUCCause.REFUSED, now, S);
         final Instant failedAt = now;
 
         // Act
@@ -208,7 +208,7 @@ public class FMUCFederationTest
         for (int attempt = 0; attempt < 7; attempt++) {
             federation.joinRequested(now, S);
             now = now.plusSeconds(1);
-            federation.joinFailed("refused", now, S);
+            federation.joinFailed(FMUCCause.REFUSED, now, S);
             intervals.add(Duration.between(now, federation.getNextAttempt()).toSeconds());
             now = federation.getNextAttempt();
         }
@@ -224,7 +224,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         for (int attempt = 0; attempt < 3; attempt++) {
             federation.joinRequested(now, S);
-            federation.joinFailed("refused", now, S);
+            federation.joinFailed(FMUCCause.REFUSED, now, S);
             now = federation.getNextAttempt();
         }
         federation.joinRequested(now, S);
@@ -233,7 +233,7 @@ public class FMUCFederationTest
         // Act
         now = now.plusSeconds(60);
         federation.joinRequested(now, S);
-        federation.joinFailed("refused", now, S);
+        federation.joinFailed(FMUCCause.REFUSED, now, S);
 
         // Assert
         assertEquals(now.plus(S.retryInitial()), federation.getNextAttempt(), "after a completed join the next failure must be retried after the initial interval again");
@@ -306,7 +306,7 @@ public class FMUCFederationTest
         final Instant probeSent = probeAfterAStanza(federation);
         federation.probeAnswered(pendingProbeId, now);
         now = now.plusSeconds(300);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
         now = now.plusSeconds(5);
         federation.joinRequested(now, S);
         now = now.plusSeconds(1);
@@ -365,7 +365,7 @@ public class FMUCFederationTest
         now = now.plusSeconds(1);
         federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now);
         now = now.plusSeconds(100);
-        federation.failure("returned as an error", now, S);
+        federation.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now, S);
         federation.joinRequested(now.plusSeconds(5), S);
 
         // Act
@@ -397,11 +397,11 @@ public class FMUCFederationTest
         joining.joinRequested(now, S);
         final FMUCFederation waiting = new FMUCFederation(PEER, Role.JOINING);
         waiting.joinRequested(now, S);
-        waiting.joinFailed("refused", now, S);
+        waiting.joinFailed(FMUCCause.REFUSED, now, S);
         final FMUCFederation interruptedJoining = federated(Role.JOINING, S);
-        interruptedJoining.failure("returned as an error", now, S);
+        interruptedJoining.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now, S);
         final FMUCFederation interruptedJoined = federated(Role.JOINED, S);
-        interruptedJoined.failure("returned as an error", now, S);
+        interruptedJoined.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now, S);
 
         // Assert
         assertAll(
@@ -422,13 +422,13 @@ public class FMUCFederationTest
         now = now.plusSeconds(30);
 
         // Act
-        federation.ended("federation switched off for the room", false, false, now, S);
+        federation.ended(FMUCCause.SWITCHED_OFF, false, false, now, S);
         final List<Timed> later = elapse(federation, Duration.ofMinutes(10), S);
 
         // Assert
         assertAll(
             () -> assertEquals(Phase.NOT_FEDERATED, federation.getPhase(), "a federation that is ended without retry is Not federated"),
-            () -> assertEquals("federation switched off for the room", federation.getLastCause(), "the cause of the end must be kept"),
+            () -> assertEquals(FMUCCause.SWITCHED_OFF, federation.getLastCause(), "the cause of the end must be kept"),
             () -> assertNull(federation.getNextAttempt(), "no attempt may be scheduled after an end without retry"),
             () -> assertNull(federation.getLinkDeadline(), "no link deadline may be set when the peer's occupants were removed"),
             () -> assertTrue(later.isEmpty(), "a federation that ended has no deadline left: no timer runs for it"),
@@ -444,7 +444,7 @@ public class FMUCFederationTest
         final Instant stoppedAt = now;
 
         // Act
-        federation.ended("stopped by an administrator", true, false, now, S);
+        federation.ended(FMUCCause.STOPPED_BY_ADMINISTRATOR, true, false, now, S);
         final List<Timed> later = elapse(federation, S.retryInitial().plusSeconds(2), S);
 
         // Assert
@@ -460,7 +460,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(30);
 
-        federation.ended("end notice received", true, false, now, S);
+        federation.ended(FMUCCause.ENDED_BY_JOINED_ROOM, true, false, now, S);
 
         assertAll(
             () -> assertEquals(Phase.WAITING, federation.getPhase(), "a joining node that receives an end notice while it has occupants is Waiting"),
@@ -474,7 +474,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(30);
 
-        federation.ended("end notice received", true, true, now, S);
+        federation.ended(FMUCCause.ENDED_BY_JOINED_ROOM, true, true, now, S);
 
         assertEquals(now.plus(S.linkTimeout()), federation.getLinkDeadline(), "when the peer's occupants stay listed, they do so until the link timeout has passed since the end notice");
     }
@@ -484,7 +484,7 @@ public class FMUCFederationTest
     public void testJoinedNodeForgetsAFederationThatEnded() {
         final FMUCFederation federation = federated(Role.JOINED, S);
 
-        federation.ended("the last occupant of the joining node left", false, false, now.plusSeconds(10), S);
+        federation.ended(FMUCCause.LAST_JOINING_OCCUPANT_LEFT, false, false, now.plusSeconds(10), S);
 
         assertAll(
             () -> assertEquals(Phase.NOT_FEDERATED, federation.getPhase(), "a joined node's federation that ended is Not federated"),
@@ -703,7 +703,7 @@ public class FMUCFederationTest
         now = now.plusSeconds(60);
 
         // Act
-        final List<Action> actions = federation.failure("message returned: remote-server-not-found", now, S);
+        final List<Action> actions = federation.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now, S);
 
         // Assert
         assertAll(
@@ -711,7 +711,7 @@ public class FMUCFederationTest
             () -> assertTrue(actionsOf(actions, FMUCFederation.Send.class).isEmpty(), "no end notice or other stanza is sent because of a failure"),
             () -> assertEquals(Phase.WAITING, federation.getPhase(), "after a failure the joining node is Waiting"),
             () -> assertEquals(now.plus(S.retryInitial()), federation.getNextAttempt(), "after a failure the joining node joins again after the initial retry interval"),
-            () -> assertEquals("message returned: remote-server-not-found", federation.getLastCause(), "the cause of the interruption must be kept"));
+            () -> assertEquals(FMUCCause.returnedWithError("message", "remote-server-not-found"), federation.getLastCause(), "the cause of the interruption must be kept"));
     }
 
     @Test
@@ -722,7 +722,7 @@ public class FMUCFederationTest
         now = now.plusSeconds(60);
 
         // Act
-        final List<Action> actions = federation.failure("probe not answered", now, S);
+        final List<Action> actions = federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
         final List<Timed> later = elapse(federation, S.linkTimeout().minusSeconds(5), S);
 
         // Assert
@@ -740,7 +740,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
         final Instant deadline = federation.getLinkDeadline();
         final Instant failedAt = now;
 
@@ -761,10 +761,10 @@ public class FMUCFederationTest
     public void testFurtherFailuresDoNotMoveTheLinkDeadline() {
         final FMUCFederation federation = federated(Role.JOINED, S);
         now = now.plusSeconds(60);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
         final Instant deadline = federation.getLinkDeadline();
 
-        federation.failure("message returned: remote-server-not-found", now.plusSeconds(20), S);
+        federation.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now.plusSeconds(20), S);
 
         assertEquals(deadline, federation.getLinkDeadline(), "the link timeout counts from the failure that interrupted the federation: a further error for the same outage must not move it");
     }
@@ -775,7 +775,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINED, S);
         now = now.plusSeconds(60);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
 
         // Act
         final List<Timed> early = elapse(federation, S.linkTimeout().minusSeconds(2), S);
@@ -796,7 +796,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
 
         // Act
         final List<Timed> early = elapse(federation, S.linkTimeout().minusSeconds(2), S);
@@ -818,7 +818,7 @@ public class FMUCFederationTest
     public void testJoiningNodeLosesTheLinkAtTheLinkTimeoutAfterAnEndNotice() {
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.ended("end notice received", true, true, now, S);
+        federation.ended(FMUCCause.ENDED_BY_JOINED_ROOM, true, true, now, S);
 
         final List<Timed> early = elapse(federation, S.linkTimeout().minusSeconds(2), S);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
@@ -844,7 +844,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
         final Instant failedAt = now;
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
 
         // Act
         final List<Timed> beforeTheTimeout = elapse(federation, S.linkTimeout().minusSeconds(1), S);
@@ -865,7 +865,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINED, S);
         now = now.plusSeconds(60);
         final Instant failedAt = now;
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
 
         // Act
         final List<Timed> beforeTheTimeout = elapse(federation, S.linkTimeout().minusSeconds(1), S);
@@ -889,7 +889,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
         final Instant endedAt = now;
-        federation.ended("end notice received", true, true, now, S);
+        federation.ended(FMUCCause.ENDED_BY_JOINED_ROOM, true, true, now, S);
 
         // Act
         final List<Timed> beforeTheTimeout = elapse(federation, S.linkTimeout().minusSeconds(1), S);
@@ -908,7 +908,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
         final List<Timed> beforeTheJoin = elapse(federation, S.linkTimeout().minusSeconds(1), S);
         final List<Timed> probes = of(beforeTheJoin, FMUCFederation.SendProbe.class);
         assertFalse(probes.isEmpty(), "scenario: the joining node must have probed the link that failed within the link timeout");
@@ -933,7 +933,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.failure("probe not answered", now, S);
+        federation.failure(FMUCCause.PROBE_TIMEOUT, now, S);
         final List<Timed> untilTheLoss = elapse(federation, S.linkTimeout(), S);
         assertEquals(1, of(untilTheLoss, FMUCFederation.Lost.class).size(), "scenario: the link must be lost at the link timeout");
         assertEquals(Phase.WAITING, federation.getPhase(), "scenario: the room must still be Waiting when the link is lost, as its probe of the link was not answered");
@@ -981,6 +981,28 @@ public class FMUCFederationTest
             () -> assertEquals(federation.getLastConfirmed(), copy.getLastConfirmed(), "the time last confirmed must survive serialisation"));
     }
 
+    @Test
+    @Tag("fmuc-R71")
+    public void testCauseOfTheLastChangeOfStateSurvivesSerialisation() throws Exception {
+        // Arrange
+        final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
+        federation.joinRequested(now, S);
+        federation.joinFailed(FMUCCause.refused("not permitted"), now.plusSeconds(1), S);
+
+        // Act
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(federation);
+        }
+        final FMUCFederation copy;
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            copy = (FMUCFederation) in.readObject();
+        }
+
+        // Assert
+        assertEquals(FMUCCause.refused("not permitted"), copy.getLastCause(), "the cause, with its details, must survive serialisation, so that the admin console can show it from state shared across a cluster");
+    }
+
     // --- A failure interrupts at once (R56) -------------------------------------------------------------------------
 
     @Test
@@ -993,8 +1015,8 @@ public class FMUCFederationTest
         joined.stanzaToSend(now);
 
         // Act
-        final List<Action> joiningActions = joining.failure("message returned: remote-server-timeout", now, S);
-        final List<Action> joinedActions = joined.failure("message returned: remote-server-timeout", now, S);
+        final List<Action> joiningActions = joining.failure(FMUCCause.returnedWithError("message", "remote-server-timeout"), now, S);
+        final List<Action> joinedActions = joined.failure(FMUCCause.returnedWithError("message", "remote-server-timeout"), now, S);
 
         // Assert
         assertAll(
@@ -1068,10 +1090,10 @@ public class FMUCFederationTest
         final FMUCFederation joinTimedOut = new FMUCFederation(PEER, Role.JOINING);
         joinTimedOut.joinRequested(now, S);
         final FMUCFederation lost = federated(Role.JOINED, S);
-        lost.failure("message returned: remote-server-not-found", now, S);
+        lost.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now, S);
 
         // Act
-        final List<Action> onReturn = returned.failure("message returned: remote-server-not-found", now, S);
+        final List<Action> onReturn = returned.failure(FMUCCause.returnedWithError("message", "remote-server-not-found"), now, S);
         final List<Timed> afterReturn = elapse(returned, S.retryInitial().plus(S.probeTimeout()).plusSeconds(5), S);
         final List<Timed> onJoinTimeout = elapse(joinTimedOut, S.joinTimeout().plus(S.probeTimeout()).plusSeconds(10), S);
         final List<Timed> onLoss = elapse(lost, S.linkTimeout().plusSeconds(5), S);

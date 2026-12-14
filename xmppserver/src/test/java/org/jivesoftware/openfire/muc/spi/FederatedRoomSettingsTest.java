@@ -85,7 +85,7 @@ public class FederatedRoomSettingsTest
         federation.joinRequested(now, s);
 
         // Act
-        federation.joinFailed("refused", now, s);
+        federation.joinFailed(FMUCCause.REFUSED, now, s);
 
         // Assert
         assertEquals(now.plus(Duration.ofSeconds(10)), federation.getNextAttempt(), "the first retry is capped at the maximum retry interval (R14)");

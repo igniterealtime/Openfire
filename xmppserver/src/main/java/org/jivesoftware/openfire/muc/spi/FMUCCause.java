@@ -17,92 +17,131 @@ package org.jivesoftware.openfire.muc.spi;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import java.util.LinkedHashMap;
+import java.io.Serializable;
 import java.util.List;
-import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
+import java.util.Objects;
 
 /**
- * The reasons for which a federation changes state, as the log states them, and the keys under which the admin console
- * shows them (R71).
+ * The reason for which a federation changes state: its kind, and the details that the kind takes (R71).
  *
- * A federation keeps its last reason as English text, which the log shows. The handler and the federation build that
- * text only from the constants and methods of this class, so that {@link #describe(String)} can give the admin console
- * a key of openfire_i18n.properties, with the details of the reason as its parameters, for every text they produce. A
- * text that is not one of these is shown as it is, under a key for any other reason.
+ * A federation keeps its last reason as a value of this class, which is serialisable, as federation state is. The admin
+ * console shows it from the key of its kind in openfire_i18n.properties ({@link #key()}), with its details as the
+ * parameters of that text ({@link #parameters()}); the log states it in English ({@link #toString()}).
  *
+ * @param kind the kind of reason.
+ * @param parameters the details, in the order in which the texts of the kind take them.
  * @author Matthew Vivian
  */
-final class FMUCCause
+record FMUCCause(@Nonnull Kind kind, @Nonnull List<String> parameters) implements Serializable
 {
     /**
-     * The prefix of the keys of the reasons in openfire_i18n.properties.
+     * The prefix of the keys of the reasons in openfire_i18n.properties. The key of a kind is this prefix followed by
+     * the name of the kind in lower case.
      */
     static final String KEY_PREFIX = "muc.room.federation.cause.";
 
-    static final String SWITCHED_OFF = "federation was switched off";
-    static final String CLUSTERING = "clustering is started on this server";
-    static final String JOIN_REQUEST_NOT_SENT = "a join request could not be sent";
-    static final String ROOM_DESTROYED = "the room was destroyed";
-    static final String STOPPED_BY_ADMINISTRATOR = "stopped by an administrator";
-    static final String OUTBOUND_PEER_CLEARED = "the outbound peer was cleared";
-    static final String NO_LONGER_PERMITTED = "the room was taken off the list of permitted rooms";
-    static final String NO_OCCUPANT_LEFT = "no occupant is left to federate";
-    static final String ANSWER_NOT_APPLIED = "the answer could not be applied";
-    static final String LAST_CONTRIBUTED_OCCUPANT_LEFT = "the last occupant that this room contributes left";
-    static final String JOIN_OCCUPANT_REFUSED_FOR_NICKNAME = "the occupant of the join request was refused for its nickname, and no other occupant is left to federate";
-    static final String LAST_CONTRIBUTED_OCCUPANT_REFUSED_FOR_NICKNAME = "the last occupant that this room contributes was refused for its nickname";
-    static final String LAST_JOINING_OCCUPANT_LEFT = "the last occupant of the joining room left";
-    static final String ENDED_BY_JOINING_ROOM = "the joining room ended the federation";
-    static final String ENDED_BY_JOINED_ROOM = "the joined room ended the federation";
-    static final String PROBE_TIMEOUT = "a probe was not answered within the probe timeout";
-    static final String JOIN_TIMEOUT = "no complete answer within the join timeout";
-    static final String LINK_TIMEOUT = "the link timeout passed without the federation being re-established";
-    static final String SEND_QUEUE_FULL = "too many stanzas waited to be sent to the other server";
-    static final String OUTGOING_SESSION_ENDED = "the connection to the other server ended with stanzas unconfirmed";
-    static final String DROPPED_UNACKNOWLEDGED = "a stanza that the other server did not acknowledge was dropped";
-    static final String REFUSED = "refused";
-    static final String PEER_WITHOUT_FMUC = "the server of the room to join does not implement FMUC: it took the join request for an ordinary join";
-
     /**
-     * The reasons that have no details, by text, with the last part of their key.
+     * The kinds of reason, each with the English phrase that the log states. Each {@code %s} in the phrase is a detail
+     * that the reason takes, in order; the text of the kind in openfire_i18n.properties takes the same details as its
+     * parameters.
      */
-    private static final Map<String, String> FIXED = new LinkedHashMap<>();
+    enum Kind
+    {
+        SWITCHED_OFF("federation was switched off"),
+        CLUSTERING("clustering is started on this server"),
+        JOIN_REQUEST_NOT_SENT("a join request could not be sent"),
+        ROOM_DESTROYED("the room was destroyed"),
+        STOPPED_BY_ADMINISTRATOR("stopped by an administrator"),
+        OUTBOUND_PEER_CLEARED("the outbound peer was cleared"),
+        OUTBOUND_PEER_CHANGED("the outbound peer was changed to %s"),
+        NO_LONGER_PERMITTED("the room was taken off the list of permitted rooms"),
+        BECAME_OUTBOUND_PEER("this room was configured to join that room"),
+        NO_OCCUPANT_LEFT("no occupant is left to federate"),
+        ANSWER_NOT_APPLIED("the answer could not be applied"),
+        LAST_CONTRIBUTED_OCCUPANT_LEFT("the last occupant that this room contributes left"),
+        JOIN_OCCUPANT_REFUSED_FOR_NICKNAME("the occupant of the join request was refused for its nickname, and no other occupant is left to federate"),
+        LAST_CONTRIBUTED_OCCUPANT_REFUSED_FOR_NICKNAME("the last occupant that this room contributes was refused for its nickname"),
+        LAST_JOINING_OCCUPANT_LEFT("the last occupant of the joining room left"),
+        ENDED_BY_JOINING_ROOM("the joining room ended the federation"),
+        ENDED_BY_JOINED_ROOM("the joined room ended the federation"),
+        PROBE_TIMEOUT("a probe was not answered within the probe timeout"),
+        JOIN_TIMEOUT("no complete answer within the join timeout"),
+        LINK_TIMEOUT("the link timeout passed without the federation being re-established"),
+        SEND_QUEUE_FULL("too many stanzas waited to be sent to the other server"),
+        OUTGOING_SESSION_ENDED("the connection to the other server ended with stanzas unconfirmed"),
+        DROPPED_UNACKNOWLEDGED("a stanza that the other server did not acknowledge was dropped"),
+        RETURNED_WITH_ERROR("a %s came back with the error '%s'"),
+        REFUSED("refused"),
+        REFUSED_WITH_REASON("refused: %s"),
+        TOO_MANY_OCCUPANTS("the answer announced more than %s occupants"),
+        TOO_MANY_LIVE_STANZAS("more than %s live stanzas arrived during the join"),
+        PEER_WITHOUT_FMUC("the server of the room to join does not implement FMUC: it took the join request for an ordinary join");
 
-    static {
-        FIXED.put(SWITCHED_OFF, "switched_off");
-        FIXED.put(CLUSTERING, "clustering");
-        FIXED.put(JOIN_REQUEST_NOT_SENT, "join_request_not_sent");
-        FIXED.put(ROOM_DESTROYED, "room_destroyed");
-        FIXED.put(STOPPED_BY_ADMINISTRATOR, "stopped_by_administrator");
-        FIXED.put(OUTBOUND_PEER_CLEARED, "outbound_peer_cleared");
-        FIXED.put(NO_LONGER_PERMITTED, "no_longer_permitted");
-        FIXED.put(NO_OCCUPANT_LEFT, "no_occupant_left");
-        FIXED.put(ANSWER_NOT_APPLIED, "answer_not_applied");
-        FIXED.put(LAST_CONTRIBUTED_OCCUPANT_LEFT, "last_contributed_occupant_left");
-        FIXED.put(JOIN_OCCUPANT_REFUSED_FOR_NICKNAME, "join_occupant_refused_for_nickname");
-        FIXED.put(LAST_CONTRIBUTED_OCCUPANT_REFUSED_FOR_NICKNAME, "last_contributed_occupant_refused_for_nickname");
-        FIXED.put(LAST_JOINING_OCCUPANT_LEFT, "last_joining_occupant_left");
-        FIXED.put(ENDED_BY_JOINING_ROOM, "ended_by_joining_room");
-        FIXED.put(ENDED_BY_JOINED_ROOM, "ended_by_joined_room");
-        FIXED.put(PROBE_TIMEOUT, "probe_timeout");
-        FIXED.put(JOIN_TIMEOUT, "join_timeout");
-        FIXED.put(LINK_TIMEOUT, "link_timeout");
-        FIXED.put(SEND_QUEUE_FULL, "send_queue_full");
-        FIXED.put(OUTGOING_SESSION_ENDED, "outgoing_session_ended");
-        FIXED.put(DROPPED_UNACKNOWLEDGED, "dropped_unacknowledged");
-        FIXED.put(REFUSED, "refused");
-        FIXED.put(PEER_WITHOUT_FMUC, "peer_without_fmuc");
+        private final String english;
+        private final int arity;
+
+        Kind(@Nonnull final String english) {
+            this.english = english;
+            this.arity = english.split("%s", -1).length - 1;
+        }
+
+        /**
+         * @return how many details a reason of this kind takes.
+         */
+        int arity() {
+            return arity;
+        }
     }
 
-    private static final Pattern RETURNED_WITH_ERROR = Pattern.compile("a (\\S+) came back with the error '([^']*)'");
-    private static final Pattern OUTBOUND_PEER_CHANGED = Pattern.compile("the outbound peer was changed to (.+)");
-    private static final Pattern REFUSED_WITH_REASON = Pattern.compile("refused: (.*)", Pattern.DOTALL);
-    private static final Pattern TOO_MANY_OCCUPANTS = Pattern.compile("the answer announced more than (\\d+) occupants");
-    private static final Pattern TOO_MANY_LIVE_STANZAS = Pattern.compile("more than (\\d+) live stanzas arrived during the join");
+    static final FMUCCause SWITCHED_OFF = of(Kind.SWITCHED_OFF);
+    static final FMUCCause CLUSTERING = of(Kind.CLUSTERING);
+    static final FMUCCause JOIN_REQUEST_NOT_SENT = of(Kind.JOIN_REQUEST_NOT_SENT);
+    static final FMUCCause ROOM_DESTROYED = of(Kind.ROOM_DESTROYED);
+    static final FMUCCause STOPPED_BY_ADMINISTRATOR = of(Kind.STOPPED_BY_ADMINISTRATOR);
+    static final FMUCCause OUTBOUND_PEER_CLEARED = of(Kind.OUTBOUND_PEER_CLEARED);
+    static final FMUCCause NO_LONGER_PERMITTED = of(Kind.NO_LONGER_PERMITTED);
+    static final FMUCCause BECAME_OUTBOUND_PEER = of(Kind.BECAME_OUTBOUND_PEER);
+    static final FMUCCause NO_OCCUPANT_LEFT = of(Kind.NO_OCCUPANT_LEFT);
+    static final FMUCCause ANSWER_NOT_APPLIED = of(Kind.ANSWER_NOT_APPLIED);
+    static final FMUCCause LAST_CONTRIBUTED_OCCUPANT_LEFT = of(Kind.LAST_CONTRIBUTED_OCCUPANT_LEFT);
+    static final FMUCCause JOIN_OCCUPANT_REFUSED_FOR_NICKNAME = of(Kind.JOIN_OCCUPANT_REFUSED_FOR_NICKNAME);
+    static final FMUCCause LAST_CONTRIBUTED_OCCUPANT_REFUSED_FOR_NICKNAME = of(Kind.LAST_CONTRIBUTED_OCCUPANT_REFUSED_FOR_NICKNAME);
+    static final FMUCCause LAST_JOINING_OCCUPANT_LEFT = of(Kind.LAST_JOINING_OCCUPANT_LEFT);
+    static final FMUCCause ENDED_BY_JOINING_ROOM = of(Kind.ENDED_BY_JOINING_ROOM);
+    static final FMUCCause ENDED_BY_JOINED_ROOM = of(Kind.ENDED_BY_JOINED_ROOM);
+    static final FMUCCause PROBE_TIMEOUT = of(Kind.PROBE_TIMEOUT);
+    static final FMUCCause JOIN_TIMEOUT = of(Kind.JOIN_TIMEOUT);
+    static final FMUCCause LINK_TIMEOUT = of(Kind.LINK_TIMEOUT);
+    static final FMUCCause SEND_QUEUE_FULL = of(Kind.SEND_QUEUE_FULL);
+    static final FMUCCause OUTGOING_SESSION_ENDED = of(Kind.OUTGOING_SESSION_ENDED);
+    static final FMUCCause DROPPED_UNACKNOWLEDGED = of(Kind.DROPPED_UNACKNOWLEDGED);
+    static final FMUCCause REFUSED = of(Kind.REFUSED);
+    static final FMUCCause PEER_WITHOUT_FMUC = of(Kind.PEER_WITHOUT_FMUC);
 
-    private FMUCCause() {
+    /**
+     * Checks that the reason has as many details as its kind takes, none of them null, and keeps an unmodifiable copy
+     * of them. A deserialised reason passes the same checks.
+     */
+    FMUCCause {
+        Objects.requireNonNull(kind, "kind");
+        parameters = List.copyOf(parameters);
+        if (parameters.size() != kind.arity()) {
+            throw new IllegalArgumentException("A reason of kind " + kind + " takes " + kind.arity() + " details, not " + parameters.size() + ".");
+        }
+    }
+
+    /**
+     * Returns a reason of the given kind with the given details.
+     *
+     * @param kind the kind of reason.
+     * @param parameters the details, as many as the kind takes.
+     * @return the reason.
+     * @throws IllegalArgumentException when the number of details is not the number that the kind takes.
+     */
+    @Nonnull
+    static FMUCCause of(@Nonnull final Kind kind, @Nonnull final String... parameters) {
+        return new FMUCCause(kind, List.of(parameters));
     }
 
     /**
@@ -113,8 +152,8 @@ final class FMUCCause
      * @return the reason.
      */
     @Nonnull
-    static String returnedWithError(@Nonnull final String what, @Nonnull final String condition) {
-        return "a " + what + " came back with the error '" + condition + "'";
+    static FMUCCause returnedWithError(@Nonnull final String what, @Nonnull final String condition) {
+        return of(Kind.RETURNED_WITH_ERROR, what, condition);
     }
 
     /**
@@ -124,8 +163,8 @@ final class FMUCCause
      * @return the reason.
      */
     @Nonnull
-    static String outboundPeerChanged(@Nonnull final Object newPeer) {
-        return "the outbound peer was changed to " + newPeer;
+    static FMUCCause outboundPeerChanged(@Nonnull final Object newPeer) {
+        return of(Kind.OUTBOUND_PEER_CHANGED, newPeer.toString());
     }
 
     /**
@@ -135,8 +174,8 @@ final class FMUCCause
      * @return the reason.
      */
     @Nonnull
-    static String refused(@Nullable final String reasonOrNull) {
-        return reasonOrNull == null || reasonOrNull.isBlank() ? REFUSED : REFUSED + ": " + reasonOrNull;
+    static FMUCCause refused(@Nullable final String reasonOrNull) {
+        return reasonOrNull == null || reasonOrNull.isBlank() ? REFUSED : of(Kind.REFUSED_WITH_REASON, reasonOrNull);
     }
 
     /**
@@ -146,8 +185,8 @@ final class FMUCCause
      * @return the reason.
      */
     @Nonnull
-    static String tooManyOccupants(final int limit) {
-        return "the answer announced more than " + limit + " occupants";
+    static FMUCCause tooManyOccupants(final int limit) {
+        return of(Kind.TOO_MANY_OCCUPANTS, Integer.toString(limit));
     }
 
     /**
@@ -157,54 +196,25 @@ final class FMUCCause
      * @return the reason.
      */
     @Nonnull
-    static String tooManyLiveStanzas(final int limit) {
-        return "more than " + limit + " live stanzas arrived during the join";
+    static FMUCCause tooManyLiveStanzas(final int limit) {
+        return of(Kind.TOO_MANY_LIVE_STANZAS, Integer.toString(limit));
     }
 
     /**
-     * How the admin console shows a reason: the key of its text in openfire_i18n.properties, and the details that the
-     * text takes as parameters.
-     *
-     * @param key the key.
-     * @param parameters the details, in the order in which the text takes them.
+     * @return the key in openfire_i18n.properties of the text with which the admin console shows this reason; the
+     * text takes {@link #parameters()}.
      */
-    record Description(@Nonnull String key, @Nonnull List<String> parameters) {}
+    @Nonnull
+    String key() {
+        return KEY_PREFIX + kind.name().toLowerCase(Locale.ROOT);
+    }
 
     /**
-     * Returns how the admin console shows a reason.
-     *
-     * @param cause the reason, as a federation keeps it, or null.
-     * @return the key and parameters, or null when there is no reason.
+     * @return the reason as the log states it, in English.
      */
-    @Nullable
-    static Description describe(@Nullable final String cause) {
-        if (cause == null) {
-            return null;
-        }
-        final String fixed = FIXED.get(cause);
-        if (fixed != null) {
-            return new Description(KEY_PREFIX + fixed, List.of());
-        }
-        Matcher m = RETURNED_WITH_ERROR.matcher(cause);
-        if (m.matches()) {
-            return new Description(KEY_PREFIX + "returned_with_error", List.of(m.group(1), m.group(2)));
-        }
-        m = OUTBOUND_PEER_CHANGED.matcher(cause);
-        if (m.matches()) {
-            return new Description(KEY_PREFIX + "outbound_peer_changed", List.of(m.group(1)));
-        }
-        m = REFUSED_WITH_REASON.matcher(cause);
-        if (m.matches()) {
-            return new Description(KEY_PREFIX + "refused_with_reason", List.of(m.group(1)));
-        }
-        m = TOO_MANY_OCCUPANTS.matcher(cause);
-        if (m.matches()) {
-            return new Description(KEY_PREFIX + "too_many_occupants", List.of(m.group(1)));
-        }
-        m = TOO_MANY_LIVE_STANZAS.matcher(cause);
-        if (m.matches()) {
-            return new Description(KEY_PREFIX + "too_many_live_stanzas", List.of(m.group(1)));
-        }
-        return new Description(KEY_PREFIX + "other", List.of(cause));
+    @Override
+    @Nonnull
+    public String toString() {
+        return String.format(Locale.ROOT, kind.english, parameters.toArray());
     }
 }

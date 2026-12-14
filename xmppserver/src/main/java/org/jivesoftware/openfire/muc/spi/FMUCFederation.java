@@ -26,6 +26,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * The relationship between the local room and one other room over one FMUC link: the role of the local room, the
@@ -181,6 +182,12 @@ final class FMUCFederation implements Serializable
     private Instant linkDeadline;
 
     /**
+     * Whether the link deadline was already moved once to give a peer that joined again the join timeout to show that
+     * the answer reached it (see {@link #rejoined(Instant, FMUCSettings)}).
+     */
+    private boolean linkDeadlineGraced;
+
+    /**
      * The real addresses of the occupants known through the peer that await confirmation after the peer joined again
      * with the first-join marker (R15).
      */
@@ -191,6 +198,23 @@ final class FMUCFederation implements Serializable
      * probe arrives first (R15).
      */
     private Instant confirmationDeadline;
+
+    /**
+     * The identifier of the probe that awaits its answer, or null when none does (R54).
+     */
+    private String pendingProbeId;
+
+    /**
+     * When the probe that awaits its answer was sent, or null when none does.
+     */
+    private Instant pendingProbeSentAt;
+
+    /**
+     * When the first stanza was sent that no probe covers yet: one sent after the last probe was sent, or after the
+     * federation was last established. Null when there is none. A probe is due once the confirmation delay has passed
+     * since then (R54).
+     */
+    private Instant firstUncoveredSentAt;
 
     /**
      * Creates a federation that is not federated.
@@ -297,10 +321,40 @@ final class FMUCFederation implements Serializable
     /**
      * Returns whether any deadline is set, so that the federation needs to be told the time.
      *
-     * @return true when a join, retry, link or confirmation deadline is set.
+     * A Federated federation always has one: its link is probed when it has been idle for the probe interval (R58).
+     *
+     * @return true when the federation is Federated, or a join, retry, link or confirmation deadline is set.
      */
     boolean hasDeadline() {
-        return joinDeadline != null || nextAttempt != null || linkDeadline != null || confirmationDeadline != null;
+        return phase == Phase.FEDERATED || joinDeadline != null || nextAttempt != null || linkDeadline != null || confirmationDeadline != null;
+    }
+
+    /**
+     * Returns whether a probe with the given identifier awaits its answer.
+     *
+     * @param id a stanza identifier.
+     * @return true when a probe with that identifier was sent, has not been answered, and has not timed out.
+     */
+    boolean isProbePending(String id) {
+        return pendingProbeId != null && pendingProbeId.equals(id);
+    }
+
+    /**
+     * Clears the bookkeeping of probes: no probe awaits an answer and no stanza awaits a probe.
+     */
+    private void clearProbes() {
+        pendingProbeId = null;
+        pendingProbeSentAt = null;
+        firstUncoveredSentAt = null;
+    }
+
+    /**
+     * Clears the link deadline: the occupants of the peer were removed for another reason (a refusal), so there is
+     * nothing left to remove when the link timeout passes.
+     */
+    void clearLinkDeadline() {
+        linkDeadline = null;
+        linkDeadlineGraced = false;
     }
 
     /**
@@ -313,6 +367,7 @@ final class FMUCFederation implements Serializable
         phase = Phase.JOINING;
         joinDeadline = now.plus(s.joinTimeout());
         nextAttempt = null;
+        clearProbes();
     }
 
     /**
@@ -330,8 +385,51 @@ final class FMUCFederation implements Serializable
         joinDeadline = null;
         nextAttempt = null;
         linkDeadline = null;
+        linkDeadlineGraced = false;
         lastConfirmed = now;
+        clearProbes();
         return before;
+    }
+
+    /**
+     * Joined side only: records that the peer joined again after this federation was interrupted, or while it was
+     * Federated (R15). The phase becomes Federated, as {@link #joinCompleted(Instant)} makes it, but a link deadline
+     * that a failure set is kept: that the peer's request arrived shows only that the link works towards this room. The
+     * deadline is cleared once the peer shows that the answer reached it ({@link #peerActive()}, or an answered probe);
+     * if it passes first, the federation is lost as if the peer had not joined again (R59). The peer has at least the
+     * join timeout from its request to show it, as it has to receive the answer, so that a slow answer sent just before
+     * the deadline does not lose the federation it re-establishes. That grace is given once for each deadline, so that
+     * a peer that retries more often than the join timeout cannot keep its occupants listed.
+     *
+     * @param now the current time.
+     * @param s the settings.
+     */
+    void rejoined(Instant now, FMUCSettings s) {
+        final Instant keep = linkDeadline;
+        final boolean graced = linkDeadlineGraced;
+        joinCompleted(now);
+        if (keep == null) {
+            return;
+        }
+        final Instant withGrace = later(keep, now.plus(s.joinTimeout()));
+        linkDeadline = graced ? keep : withGrace;
+        linkDeadlineGraced = graced || !withGrace.equals(keep);
+    }
+
+    private static Instant later(Instant one, Instant other) {
+        return one.isAfter(other) ? one : other;
+    }
+
+    /**
+     * Records that the peer sent something that it sends only once it has the answer to its join request (a presence,
+     * message or subject change other than a join request, or a probe): a link deadline kept by
+     * {@link #rejoined(Instant)} is cleared.
+     */
+    void peerActive() {
+        if (phase == Phase.FEDERATED) {
+            linkDeadline = null;
+            linkDeadlineGraced = false;
+        }
     }
 
     /**
@@ -346,12 +444,23 @@ final class FMUCFederation implements Serializable
         phase = Phase.WAITING;
         joinDeadline = null;
         if (retryInterval == null) {
-            retryInterval = s.retryInitial();
+            retryInterval = firstRetryInterval(s);
         } else {
             final Duration doubled = retryInterval.multipliedBy(2);
             retryInterval = doubled.compareTo(s.retryMax()) > 0 ? s.retryMax() : doubled;
         }
         nextAttempt = now.plus(retryInterval);
+    }
+
+    /**
+     * Returns the interval before the first retry after a federation was last established: the initial retry interval,
+     * but no longer than the maximum (R14).
+     *
+     * @param s the settings.
+     * @return the interval.
+     */
+    private static Duration firstRetryInterval(FMUCSettings s) {
+        return s.retryInitial().compareTo(s.retryMax()) > 0 ? s.retryMax() : s.retryInitial();
     }
 
     /**
@@ -367,9 +476,10 @@ final class FMUCFederation implements Serializable
         lastCause = cause;
         joinDeadline = null;
         clearConfirmation();
+        clearProbes();
         if (retry && role == Role.JOINING) {
             phase = Phase.WAITING;
-            retryInterval = s.retryInitial();
+            retryInterval = firstRetryInterval(s);
             nextAttempt = now.plus(retryInterval);
         } else {
             phase = Phase.NOT_FEDERATED;
@@ -379,9 +489,11 @@ final class FMUCFederation implements Serializable
         if (keepOccupants) {
             if (linkDeadline == null) {
                 linkDeadline = now.plus(s.linkTimeout());
+                linkDeadlineGraced = false;
             }
         } else {
             linkDeadline = null;
+            linkDeadlineGraced = false;
         }
     }
 
@@ -391,12 +503,20 @@ final class FMUCFederation implements Serializable
      * @param stanza the stanza.
      * @param now the current time.
      * @param s the settings.
+     * While Federated the stanza is sent, and the link awaits confirmation: a probe follows once the confirmation delay
+     * has passed since the first stanza that no probe covers (R54). Otherwise nothing is sent (R56), and nothing is
+     * kept for sending again.
+     *
      * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
     List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
+        if (firstUncoveredSentAt == null) {
+            firstUncoveredSentAt = now;
+        }
+        link = Link.CONFIRMING;
         return List.of(new Send(stanza.toXML()));
     }
 
@@ -418,35 +538,54 @@ final class FMUCFederation implements Serializable
      * Records that the peer answered a probe. The time last confirmed becomes the time at which that probe was sent.
      * An answer with an unknown identifier, or one that arrives after the probe timed out, is ignored.
      *
+     * The answer is also something received from the peer, so the idle count starts again (R58). The link stays
+     * awaiting confirmation when stanzas were sent after the probe; the next probe covers them.
+     *
      * @param id the stanza identifier of the answer.
      * @param now the current time.
      * @param s the settings.
      * @return the actions to carry out.
      */
     List<Action> probeAnswered(String id, Instant now, FMUCSettings s) {
-        // No probe is sent yet, so no answer can match one.
+        if (!isProbePending(id)) {
+            return List.of();
+        }
+        lastConfirmed = pendingProbeSentAt;
+        lastReceived = now;
+        // The link works both ways: a deadline kept after the peer joined again is no longer needed.
+        linkDeadline = null;
+        linkDeadlineGraced = false;
+        pendingProbeId = null;
+        pendingProbeSentAt = null;
+        link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
         return List.of();
     }
 
     /**
-     * Records a failure of the link.
+     * Records a failure of the link (R55). A Federated federation is interrupted (R56): the joining side becomes
+     * Waiting and joins again after the initial retry interval, the joined side becomes Interrupted and waits to be
+     * joined. The link deadline is set, so that the peer's occupants stay listed until the link timeout has passed
+     * since this failure (R57, R59). A failure in any other phase changes nothing: in particular a further failure of
+     * the same outage does not move the link deadline.
      *
      * @param cause the reason for the failure.
      * @param now the current time.
      * @param s the settings.
-     * @return the actions to carry out.
+     * @return the actions to carry out: Interrupted when the federation was Federated, otherwise nothing.
      */
     List<Action> failure(String cause, Instant now, FMUCSettings s) {
-        if (linkDeadline == null && phase != Phase.NOT_FEDERATED) {
-            linkDeadline = now.plus(s.linkTimeout());
-        }
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
+        if (linkDeadline == null) {
+            linkDeadline = now.plus(s.linkTimeout());
+            linkDeadlineGraced = false;
+        }
+        clearProbes();
         lastCause = cause;
         if (role == Role.JOINING) {
             phase = Phase.WAITING;
-            retryInterval = s.retryInitial();
+            retryInterval = firstRetryInterval(s);
             nextAttempt = now.plus(retryInterval);
         } else {
             phase = Phase.INTERRUPTED;
@@ -461,12 +600,30 @@ final class FMUCFederation implements Serializable
      * A join that timed out leaves the federation Waiting. A retry that is due clears the scheduled attempt: the
      * caller sends a join request and calls {@link #joinRequested(Instant, FMUCSettings)}, or ends the federation.
      *
+     * While Federated: a probe that was not answered within the probe timeout is a failure (R55); otherwise, when no
+     * probe awaits its answer, a probe is due once the confirmation delay has passed since the first stanza that no
+     * probe covers (R54), or once nothing has been received from the peer, nor confirmed by it, for the probe interval
+     * (R58). The caller sends the probe; the federation records it as sent at this time.
+     *
      * @param now the current time.
      * @param s the settings.
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s) {
         final List<Action> actions = new ArrayList<>();
+        if (phase == Phase.FEDERATED) {
+            if (pendingProbeId != null) {
+                if (!now.isBefore(pendingProbeSentAt.plus(s.probeTimeout()))) {
+                    actions.addAll(failure("a probe was not answered within the probe timeout", now, s));
+                }
+            } else if (isProbeDue(now, s)) {
+                pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
+                pendingProbeSentAt = now;
+                // The probe covers everything sent before it.
+                firstUncoveredSentAt = null;
+                actions.add(new SendProbe(pendingProbeId));
+            }
+        }
         if (phase == Phase.JOINING && joinDeadline != null && !now.isBefore(joinDeadline)) {
             actions.add(new JoinTimedOut());
             joinFailed("no complete answer within the join timeout", now, s);
@@ -475,8 +632,11 @@ final class FMUCFederation implements Serializable
             nextAttempt = null;
             actions.add(new RetryJoin());
         }
-        if (phase != Phase.FEDERATED && linkDeadline != null && !now.isBefore(linkDeadline)) {
+        // A Federated joined side keeps a link deadline only after the peer joined again without yet showing that the
+        // answer reached it (rejoined).
+        if ((phase != Phase.FEDERATED || role == Role.JOINED) && linkDeadline != null && !now.isBefore(linkDeadline)) {
             linkDeadline = null;
+            linkDeadlineGraced = false;
             final String cause = "the link timeout passed without the federation being re-established";
             if (role == Role.JOINED) {
                 phase = Phase.NOT_FEDERATED;
@@ -487,12 +647,34 @@ final class FMUCFederation implements Serializable
         return actions;
     }
 
+    /**
+     * Returns whether a probe is due, when none awaits its answer: the confirmation delay has passed since the first
+     * stanza that no probe covers (R54), or nothing has been received from the peer, nor confirmed by it, for the probe
+     * interval (R58).
+     *
+     * @param now the current time.
+     * @param s the settings.
+     * @return true when a probe is to be sent.
+     */
+    private boolean isProbeDue(Instant now, FMUCSettings s) {
+        if (firstUncoveredSentAt != null && !now.isBefore(firstUncoveredSentAt.plus(s.confirmDelay()))) {
+            return true;
+        }
+        Instant lastHeard = lastReceived;
+        if (lastConfirmed != null && (lastHeard == null || lastConfirmed.isAfter(lastHeard))) {
+            lastHeard = lastConfirmed;
+        }
+        return lastHeard != null && !now.isBefore(lastHeard.plus(s.probeInterval()));
+    }
+
     // --- The first-join marker (R15) --------------------------------------------------------------------------------
 
     /**
      * Records that the peer joined again with the first-join marker, or was read as joining again (R15, R16): the
-     * occupants known through it now await confirmation. The deadline for confirming them counts from the failure
-     * that interrupted the federation or, when there was none, from this request; a further request does not move it.
+     * occupants known through it now await confirmation. The deadline for confirming them is the link timeout counted
+     * from the failure that interrupted the federation or, when there was none, from this request; in either case it
+     * leaves the peer at least the join timeout from this request to announce them again. A further request does not
+     * move it.
      *
      * @param occupants the real addresses of the occupants known through the peer.
      * @param now the current time.
@@ -502,7 +684,8 @@ final class FMUCFederation implements Serializable
         awaitingConfirmation.clear();
         awaitingConfirmation.addAll(occupants);
         if (confirmationDeadline == null) {
-            confirmationDeadline = linkDeadline != null ? linkDeadline : now.plus(s.linkTimeout());
+            final Instant counted = linkDeadline != null ? linkDeadline : now.plus(s.linkTimeout());
+            confirmationDeadline = later(counted, now.plus(s.joinTimeout()));
         }
     }
 

@@ -401,6 +401,12 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                 Log.debug("Ping response received from occupant '{}', addressed to: '{}'", packet.getFrom(), packet.getTo());
                 return;
             }
+            // An answer to an FMUC probe, or an error returned by (or on behalf of) a room that a room of this service
+            // is federated with, goes to that room's FMUC handler. With FMUC switched off for the server this returns
+            // false at once, without looking up or locking a room, and everything goes on below exactly as before.
+            if (routeToFmuc(packet)) {
+                return;
+            }
             // Check for 'ghost' users (OF-910 / OF-2209 / OF-2369)
             if (isDeliveryRelatedErrorResponse(packet)) {
                 Log.info("Received a stanza that contained a delivery-related error response from {}. This is indicative of a 'ghost' user. Removing this user from all chat rooms.", packet.getFrom());
@@ -440,6 +446,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                     if (roomName == null) {
                         Log.warn("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
                     } else {
+                        Packet answerForMissingRoom = null;
                         final Lock lock = getChatRoomLock(roomName);
                         lock.lock();
                         try {
@@ -450,10 +457,18 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                                 syncChatRoom(chatRoom);
                             } else {
                                 Log.warn("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
-                                // FIXME need to send error back in case of IQ request, and FMUC join. Might want to send error back in other cases too.
+                                // R78: with FMUC switched on, the room that does not exist tells the sender so (a
+                                // refusal for a join request, an end notice for other traffic). With it off, nothing
+                                // is sent, as before.
+                                if (FMUCHandler.FMUC_ENABLED.getValue()) {
+                                    answerForMissingRoom = FMUCHandler.answerForMissingRoom(packet, recipient, Instant.now());
+                                }
                             }
                         } finally {
                             lock.unlock();
+                        }
+                        if (answerForMissingRoom != null) {
+                            XMPPServer.getInstance().getPacketRouter().route(answerForMissingRoom);
                         }
                     }
                 } else if (IQMUCvCardHandler.PROPERTY_ENABLED.getValue() && packet instanceof IQ && ((IQ) packet).isResponse() && (((IQ) packet).getChildElement() != null) && ((IQ) packet).getChildElement().getNamespaceURI().equals(IQMUCvCardHandler.NAMESPACE)) {
@@ -468,6 +483,93 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         catch (final Exception e) {
             Log.error(LocaleUtils.getLocalizedString("admin.error"), e);
         }
+    }
+
+    /**
+     * Hands a stanza to the FMUC handler of the room it is addressed to, when it is an answer to a probe that the room
+     * sent (an IQ result or error whose id has the prefix of a probe) or an error stanza without an 'fmuc' element
+     * that a room the room is federated with returned, or that the server returned on its behalf (R54, R55).
+     *
+     * Returns false at once when FMUC is switched off for the server, before any room is looked up or locked. Only a
+     * room that is in memory is considered: a room with a federation always is. A stanza that the handler does not
+     * claim is processed as it was before FMUC existed.
+     *
+     * @param packet the stanza that the service received.
+     * @return true when the FMUC handler of a room processed the stanza.
+     */
+    private boolean routeToFmuc(@Nonnull final Packet packet) {
+        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+            return false;
+        }
+        final JID to = packet.getTo();
+        if (to == null || to.getNode() == null || packet.getFrom() == null) {
+            return false;
+        }
+        final boolean probeAnswer = packet instanceof IQ && ((IQ) packet).isResponse()
+            && packet.getID() != null && packet.getID().startsWith(FMUCStanzas.PROBE_ID_PREFIX);
+        final boolean peerError = !(packet instanceof IQ) && packet.getElement().element("error") != null
+            && "error".equals(packet.getElement().attributeValue("type"))
+            && packet.getElement().element(FMUCHandler.FMUC) == null;
+        if (!probeAnswer && !peerError) {
+            return false;
+        }
+        final Lock lock = getChatRoomLock(to.getNode());
+        lock.lock();
+        try {
+            final MUCRoom room = localMUCRoomManager.get(to.getNode());
+            if (room == null) {
+                return false;
+            }
+            final FMUCHandler handler = room.getFmucHandler();
+            final boolean claimed = probeAnswer ? handler.processProbeAnswer((IQ) packet) : handler.processPeerError(packet);
+            if (claimed) {
+                // Ensure that other cluster nodes see the changes applied by the method above.
+                syncChatRoom(room);
+            }
+            return claimed;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Answers a ping from the bare address of another room (no resource, which is how a room pings) to a room of this
+     * service, and tells the room's FMUC handler about it (R60). A ping of that form to a room that does not exist is
+     * answered with 'item-not-found' (R78), so that a room federated with a room that was destroyed, or was not
+     * persistent when this server restarted, learns that it is gone. Returns false at once when FMUC is switched off
+     * for the server, or the ping is not of that form, so that it is answered as before.
+     *
+     * @param iq a ping request addressed to the bare address of a room.
+     * @return true when the ping was answered here.
+     */
+    private boolean answerPingFromRoomForFmuc(@Nonnull final IQ iq) {
+        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+            return false;
+        }
+        final JID to = iq.getTo();
+        final JID from = iq.getFrom();
+        if (to == null || to.getNode() == null || from == null || from.getNode() == null || from.getResource() != null) {
+            return false;
+        }
+        final IQ answer = IQ.createResultIQ(iq);
+        final Lock lock = getChatRoomLock(to.getNode());
+        lock.lock();
+        try {
+            final MUCRoom room = getChatRoom(to.getNode());
+            if (room == null) {
+                answer.setChildElement(iq.getChildElement().createCopy());
+                answer.setError(PacketError.Condition.item_not_found);
+            } else {
+                room.getFmucHandler().probeReceived(from);
+                // Ensure that other cluster nodes see the changes applied by the method above.
+                syncChatRoom(room);
+            }
+        } finally {
+            lock.unlock();
+        }
+        // Sent after the lock of the room is released.
+        XMPPServer.getInstance().getPacketRouter().route(answer);
+        return true;
     }
 
     /**
@@ -536,7 +638,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             }
         }
         else if ("urn:xmpp:ping".equals(namespace)) {
-            if (iq.isRequest()) {
+            if (iq.isRequest() && !answerPingFromRoomForFmuc(iq)) {
                 XMPPServer.getInstance().getPacketRouter().route( IQ.createResultIQ(iq) );
             }
         }
@@ -1646,6 +1748,9 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         enableService( false, false );
         ClusterManager.removeListener(this);
         MUCEventDispatcher.removeListener(occupantManager);
+        // Sends what FMUC has queued, then stops its sending thread. The thread is shared by every service and started
+        // again when another service sends; it was never started when FMUC was not used.
+        FMUCSendExecutor.getInstance().shutdown();
     }
 
     /**

@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
+import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -23,6 +24,7 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -70,6 +72,38 @@ final class FMUCState implements Serializable
      * role of 'joining FMUC nodes' while the local room has taken the role of the 'joined FMUC node').
      */
     transient Map<JID, FMUCHandler.InboundJoin> inboundJoins = new HashMap<>();
+
+    /**
+     * The answer to the join request that is in progress, kept aside until it is complete (R10), or null when no join
+     * is in progress. It holds stanzas, so it is kept in memory only.
+     */
+    transient PendingAnswer pending;
+
+    /**
+     * What a joining room keeps while it awaits the complete answer to its join request.
+     */
+    static final class PendingAnswer
+    {
+        /**
+         * The real address of the occupant that the join request was for.
+         */
+        final JID requestAuthor;
+
+        /**
+         * The nickname of the occupant that the join request was for.
+         */
+        final String requestNickname;
+
+        /**
+         * The presences of the answer, by the real address of their author, in order of arrival.
+         */
+        final Map<JID, Presence> presences = new LinkedHashMap<>();
+
+        PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname) {
+            this.requestAuthor = requestAuthor;
+            this.requestNickname = requestNickname;
+        }
+    }
 
     /**
      * The federation in which the local room is the joining node, or null when there is none.

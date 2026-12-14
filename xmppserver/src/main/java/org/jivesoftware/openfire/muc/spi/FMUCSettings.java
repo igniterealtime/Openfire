@@ -47,4 +47,20 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
             Duration.ofMinutes(2)
         );
     }
+
+    /**
+     * Returns the settings as the system properties of the server set them.
+     *
+     * @return the settings in effect.
+     */
+    static FMUCSettings fromProperties() {
+        return new FMUCSettings(
+            FMUCHandler.JOIN_TIMEOUT.getValue(),
+            FMUCHandler.RETRY_INITIAL.getValue(),
+            FMUCHandler.RETRY_MAX.getValue(),
+            FMUCHandler.CONFIRM_DELAY.getValue(),
+            FMUCHandler.PROBE_INTERVAL.getValue(),
+            FMUCHandler.PROBE_TIMEOUT.getValue(),
+            FMUCHandler.LINK_TIMEOUT.getValue());
+    }
 }

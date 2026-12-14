@@ -304,9 +304,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
      */
     private Set<JID> fmucInboundNodes;
 
@@ -1321,6 +1320,78 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         occupant.setAffiliation(affiliation);
 
         return broadcastPresence(occupant.getPresence(), false, occupant);
+    }
+
+    /**
+     * Adds to the room an occupant that another node of a federated room (XEP-0289) announced, and shows the join to
+     * the occupants of the room. The occupant records the node through which it is known.
+     *
+     * Only FMUC calls this.
+     *
+     * @param node the bare address of the room through which the occupant is known (cannot be {@code null}).
+     * @param author the real address of the occupant, as the other node gave it (cannot be {@code null}).
+     * @param nickname the nickname of the occupant (cannot be {@code null}).
+     * @param role the role that the other node announced for the occupant (cannot be {@code null}).
+     * @param affiliation the affiliation that the other node announced for the occupant (cannot be {@code null}).
+     * @param presence the presence of the occupant, without FMUC payload (cannot be {@code null}).
+     * @return the occupant that was added.
+     */
+    public MUCOccupant admitRemoteOccupant(@Nonnull final JID node, @Nonnull final JID author, @Nonnull final String nickname, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    {
+        final MUCOccupant occupant = new MUCOccupant(this, nickname, role, affiliation, author, presence);
+        occupant.setReportedFmucAddress(author);
+        occupant.setFmucNode(node.asBareJID());
+        addOccupant(occupant);
+        sendInitialPresenceToExistingOccupants(occupant);
+        return occupant;
+    }
+
+    /**
+     * Removes from the room an occupant that is known through another node of a federated room (XEP-0289), and shows
+     * the leave to the occupants of the room.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param statusCode a status code to include in the leave that is shown, or {@code null} for none.
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    public void removeRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be removed by one: " + occupant);
+        }
+        if (statusCode != null) {
+            final Presence presence = occupant.getPresence();
+            Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+            if (x == null) {
+                x = presence.addChildElement("x", "http://jabber.org/protocol/muc#user");
+            }
+            x.addElement("status").addAttribute("code", String.valueOf(statusCode));
+            occupant.setPresence(presence);
+        }
+        sendLeavePresenceToExistingOccupants(occupant)
+            // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
+            .thenRun(() -> removeOccupant(occupant));
+    }
+
+    /**
+     * Stores the subject with which another node of a federated room (XEP-0289) completes its answer to a join
+     * request, and shows it to the occupants of the room. The subject is attributed to the room itself, as the other
+     * node sends it from its bare address, and is not sent back to that node.
+     *
+     * Only FMUC calls this.
+     *
+     * @param packet the subject, without FMUC payload (cannot be {@code null}).
+     * @param node the bare address of the room that sent the subject (cannot be {@code null}).
+     * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
+     */
+    public void applyFederatedJoinSubject(@Nonnull final Message packet, @Nonnull final JID node, @Nonnull final Instant setAt)
+    {
+        final MUCOccupant actor = MUCOccupant.createRoomSelfRepresentation(this);
+        actor.setReportedFmucAddress(node.asBareJID());
+        actor.setFmucNode(node.asBareJID());
+        applySubject(packet, actor, setAt);
     }
 
     /**
@@ -3507,9 +3578,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
      *
      * @param fmucInboundNodes A list of rooms allowed to join, possibly empty, possibly null
      */
@@ -3521,9 +3591,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
      *
      * @return A list of rooms allowed to join, possibly empty, possibly null
      */

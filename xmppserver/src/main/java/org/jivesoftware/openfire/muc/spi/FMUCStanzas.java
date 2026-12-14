@@ -70,6 +70,16 @@ final class FMUCStanzas
     private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
 
     /**
+     * The namespace of the element that marks a presence as a request to join a room (XEP-0045).
+     */
+    private static final String MUC_NAMESPACE = "http://jabber.org/protocol/muc";
+
+    /**
+     * The namespace of the element that carries an occupant's role and affiliation (XEP-0045).
+     */
+    private static final String MUC_USER_NAMESPACE = "http://jabber.org/protocol/muc#user";
+
+    /**
      * The form of a UUID, which an 'origin_id' must have to be read (R28).
      */
     private static final Pattern UUID_FORM = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
@@ -431,7 +441,38 @@ final class FMUCStanzas
      * @return the join request.
      */
     static Presence joinRequest(JID fromOccupant, JID toOccupant, Presence own, JID realAddress, Instant stamp, Instant sinceOrNull, boolean includeRealJid) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final Presence request = strip(own);
+        request.setType(null);
+        request.setFrom(fromOccupant);
+        request.setTo(toOccupant);
+
+        // One 'muc#user' element, holding only the item: its role and affiliation as the occupant's presence states them.
+        final List<Element> mucUsers = request.getElement().elements(QName.get("x", MUC_USER_NAMESPACE));
+        final Element oldItem = mucUsers.isEmpty() ? null : mucUsers.get(0).element("item");
+        final String role = oldItem == null ? null : oldItem.attributeValue("role");
+        final String affiliation = oldItem == null ? null : oldItem.attributeValue("affiliation");
+        mucUsers.forEach(request.getElement()::remove);
+        request.getElement().elements(QName.get("x", MUC_NAMESPACE)).forEach(request.getElement()::remove);
+
+        final Element fmuc = request.getElement().addElement(FMUC);
+        fmuc.addAttribute("from", realAddress.toString());
+        fmuc.addAttribute("initial", "true");
+        if (stamp != null) {
+            fmuc.addAttribute("sync_stamp", XMPPDateTimeFormat.format(Date.from(stamp)));
+        }
+
+        final Element muc = request.getElement().addElement(QName.get("x", MUC_NAMESPACE));
+        if (sinceOrNull != null) {
+            muc.addElement("history").addAttribute("since", XMPPDateTimeFormat.format(Date.from(sinceOrNull)));
+        }
+
+        final Element item = request.getElement().addElement(QName.get("x", MUC_USER_NAMESPACE)).addElement("item");
+        item.addAttribute("affiliation", affiliation == null ? Affiliation.none.toString() : affiliation);
+        item.addAttribute("role", role == null ? Role.participant.toString() : role);
+        if (includeRealJid) {
+            item.addAttribute("jid", realAddress.toString());
+        }
+        return request;
     }
 
     /**
@@ -462,7 +503,35 @@ final class FMUCStanzas
      * @return the end notice.
      */
     static Presence endNotice(JID fromRoom, JID toRoom, boolean fromJoinedNode) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final Presence notice = new Presence();
+        notice.setFrom(fromRoom.asBareJID());
+        notice.setTo(toRoom.asBareJID());
+        final Element fmuc = notice.getElement().addElement(FMUC);
+        if (fromJoinedNode) {
+            fmuc.addElement("left");
+        }
+        fmuc.addElement("stop");
+        return notice;
+    }
+
+    /**
+     * Builds the presence with which a node tells another node that one of its occupants left the room: an
+     * unavailable presence with role 'none'.
+     *
+     * @param from the address of the occupant in the local room.
+     * @param to the address to send it to (the occupant's nickname in a joined room, or a joining room's bare address).
+     * @param author the real address of the occupant.
+     * @param stamp the timestamp to send, or null.
+     * @return the leave.
+     */
+    static Presence leave(JID from, JID to, JID author, Instant stamp) {
+        final Presence leave = new Presence(Presence.Type.unavailable);
+        leave.setFrom(from);
+        leave.setTo(to);
+        leave.getElement().addElement(QName.get("x", MUC_USER_NAMESPACE)).addElement("item")
+            .addAttribute("affiliation", Affiliation.none.toString())
+            .addAttribute("role", Role.none.toString());
+        return enrich(leave, author, stamp, null);
     }
 
     /**

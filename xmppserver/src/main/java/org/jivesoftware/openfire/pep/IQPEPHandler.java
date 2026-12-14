@@ -51,6 +51,7 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * <p>
@@ -576,9 +577,21 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         // re-derived from the roster, so, unlike explicit subscriptions, they are never stored).
         pepService.markPresenceBasedSubscriber(subscriber);
 
+        // Take a snapshot of the subscription IDs that already exist for this subscriber, prior to processing the
+        // subscription request. This is needed to reliably identify the subscription that is created as a result
+        // of this request, below: a subscriber can, under some circumstances (eg: the 'nodes'/'items' type
+        // exception for collection nodes, per XEP-0248 section 6.1.3), already hold one or more other subscriptions
+        // for the same (literal) subscription JID value, which would otherwise be impossible to tell apart from the
+        // new subscription (as the subscriptions are kept in a collection that does not guarantee ordering).
+        final Set<String> preExistingSubscriptionIDs = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber).stream()
+            .map(NodeSubscription::getID)
+            .collect(Collectors.toSet());
+
         pepServiceManager.process(pepService, subscriptionPacket);
 
-        final Collection<NodeSubscription> newSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
+        final Collection<NodeSubscription> newSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber).stream()
+            .filter(subscription -> !preExistingSubscriptionIDs.contains(subscription.getID()))
+            .collect(Collectors.toList());
         final NodeSubscription newSubscription = newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
         if (newSubscription != null && !newSubscription.isPresenceBased()) {
             // Defensive fallback: the subscription was not recognized as presence-based when it was created

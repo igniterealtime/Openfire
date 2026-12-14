@@ -232,6 +232,12 @@ public class RequestingStreamManager extends StreamManager
     private boolean closing = false;
 
     /**
+     * Whether the stream was abandoned (see {@link #abandon()}), after which none of the stanzas that the peer did not
+     * acknowledge is routed again when the session closes. Guarded by the lock of this instance.
+     */
+    private boolean abandoned = false;
+
+    /**
      * Whether the stream was resumed, and the peer has not sent a valid acknowledgement on it since it was most recently
      * resumed (see {@link #isAcknowledgedSinceResumption()}).
      */
@@ -717,6 +723,27 @@ public class RequestingStreamManager extends StreamManager
     }
 
     /**
+     * Abandons the stream, before its session is closed while its connection may still deliver what was written to it,
+     * as when the connection is closed because it stalled rather than because it broke. Resumption is disabled for
+     * good, so that the session is closed rather than detached: the close ends the stream for the peer, which can
+     * then not resume it. When the session closes, none of the stanzas that the peer did not acknowledge is routed
+     * again: each is handled as a stanza that was sent again before (see {@link #onClose(PacketRouter, JID)}). Openfire
+     * cannot tell whether the peer received them, and the abandoned connection can still deliver them, so that a copy
+     * routed over a new connection would reach the peer twice. Stanzas that were queued and never sent are routed as
+     * usual.
+     *
+     * A session that is being resumed when its stream is abandoned has no connection for its owner to close. The
+     * connection that it is resumed on is closed as soon as the resumption completes (see {@link #onResume(JID, long)}).
+     */
+    public void abandon()
+    {
+        synchronized ( this ) {
+            abandoned = true;
+        }
+        formalClose();
+    }
+
+    /**
      * Answers an element of the peer that is unexpected on this stream with {@code <failed/>}, in the namespace of that
      * element. Unlike {@link #sendError(PacketError)}, this leaves the state of Stream Management as it is.
      *
@@ -743,7 +770,8 @@ public class RequestingStreamManager extends StreamManager
      * its sender as a 'service-unavailable' error. When the session was closed because more stanzas went unacknowledged
      * than {@link #MAX_UNACKNOWLEDGED} allows, no stanza is sent again: each is handled as one that was sent again
      * before. Openfire cannot tell whether the peer received them, and sent again in one go, they would exceed the
-     * maximum on the new connection before the peer could acknowledge them. No error is returned for a stanza of type
+     * maximum on the new connection before the peer could acknowledge them. The same applies when the stream was
+     * abandoned ({@link #abandon()}), as the abandoned connection can still deliver them. No error is returned for a stanza of type
      * 'error' (RFC 6120 § 8.3.1),
      * an IQ result (RFC 6120 § 8.2.3), or a presence, of any type (RFC 6121 § 8.5.3.2.2): those are dropped. A stanza
      * that is routed again keeps a marker in memory, with which the session that sends it next tracks it as sent again
@@ -802,9 +830,12 @@ public class RequestingStreamManager extends StreamManager
         final List<UnacknowledgedStanzaQueue.Entry> unacknowledged = new ArrayList<>();
         final boolean handleStanzas;
         final boolean exceededMaximum;
+        final boolean wasAbandoned;
         synchronized ( this ) {
             // OF-2425: Sent again in one go, more stanzas than the maximum would exceed it on the new connection too, before the peer could acknowledge them.
             exceededMaximum = hasExceededMaximumUnacknowledgedStanzas();
+            // The abandoned connection can still deliver them, so that a copy sent over a new connection would arrive twice.
+            wasAbandoned = abandoned;
             // OF-2425: Stays enabled until all domain pairs are done, so that stanzas that are queued meanwhile are handled below.
             handleStanzas = isEnabled() && !closing;
             if ( handleStanzas ) {
@@ -833,7 +864,7 @@ public class RequestingStreamManager extends StreamManager
                 synchronized ( this ) {
                     queued = takeOf( queuedStanzas, domainPair );
                 }
-                handled = handled.plus( routeAgainOrReturn( takeOf( unacknowledged, domainPair, UnacknowledgedStanzaQueue.Entry::getPacket ), !exceededMaximum, router, serverAddress, errors ) );
+                handled = handled.plus( routeAgainOrReturn( takeOf( unacknowledged, domainPair, UnacknowledgedStanzaQueue.Entry::getPacket ), !exceededMaximum && !wasAbandoned, router, serverAddress, errors ) );
                 routeQueued( queued, router );
                 queuedCount += queued.size();
             }
@@ -849,12 +880,12 @@ public class RequestingStreamManager extends StreamManager
             setNamespace( null );
         }
         // OF-2425: The stanzas are routed without holding the lock, as routing can deliver them to another session.
-        handled = handled.plus( routeAgainOrReturn( unacknowledged, !exceededMaximum, router, serverAddress, errors ) );
+        handled = handled.plus( routeAgainOrReturn( unacknowledged, !exceededMaximum && !wasAbandoned, router, serverAddress, errors ) );
         routeQueued( queued, router );
         queuedCount += queued.size();
         routeErrors( errors, router );
         if ( unacknowledgedCount > 0 || queuedCount > 0 ) {
-            Log.debug( "Session {} closed without being resumed, with {} unacknowledged stanza(s): {} routed again, {} returned to the sender as an error, {} dropped as no error can be returned for them. None routed again, as the maximum of unacknowledged stanzas was exceeded: {}. Queued stanzas that were never sent, routed again: {}. Routes removed first: {}", session, unacknowledgedCount, handled.sentAgain(), handled.returned(), handled.dropped(), exceededMaximum, queuedCount, domainPairs );
+            Log.debug( "Session {} closed without being resumed, with {} unacknowledged stanza(s): {} routed again, {} returned to the sender as an error, {} dropped as no error can be returned for them. None routed again, as the maximum of unacknowledged stanzas was exceeded: {}, or the stream was abandoned: {}. Queued stanzas that were never sent, routed again: {}. Routes removed first: {}", session, unacknowledgedCount, handled.sentAgain(), handled.returned(), handled.dropped(), exceededMaximum, wasAbandoned, queuedCount, domainPairs );
         }
     }
 
@@ -1096,6 +1127,11 @@ public class RequestingStreamManager extends StreamManager
      * When the maximum number of unacknowledged stanzas was exceeded while the session was detached, the stream is
      * closed instead, after which the session closes as one that cannot be resumed.
      *
+     * When the stream was abandoned (see {@link #abandon()}) while the session was detached or being resumed, the new
+     * connection is closed instead, under the lock that guards the abandonment, so that an abandoned stream never
+     * carries on: nothing is sent on it, and the session closes as an abandoned one, which handles the stanzas that
+     * 'h' does not acknowledge without routing any of them again.
+     *
      * The caller validated 'h' (see {@link #validateOutboundAcknowledgement(long)}).
      *
      * @param serverAddress this server's bare-domain address, used to stamp delay information on stanzas sent again.
@@ -1113,6 +1149,14 @@ public class RequestingStreamManager extends StreamManager
                 return;
             }
             final Connection connection = session.getConnection();
+            if ( abandoned ) {
+                // Whoever abandoned the stream found the session without a connection to close, as it was being resumed.
+                Log.debug( "Closing resumed session {}, as its stream was abandoned before it was resumed. Nothing is sent on it.", session );
+                if ( connection != null ) {
+                    connection.close();
+                }
+                return;
+            }
             if ( !isEnabled() || connection == null ) {
                 Log.debug( "Not sending stanzas on resumed session {}, as Stream Management is not enabled ({}) or it has no connection ({}).", session, isEnabled(), connection );
                 return;

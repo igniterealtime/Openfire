@@ -548,8 +548,12 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
      * Answers a ping from the bare address of another room (no resource, which is how a room pings) to a room of this
      * service, and tells the room's FMUC handler about it (R60). A ping of that form to a room that does not exist is
      * answered with 'item-not-found' (R78), so that a room federated with a room that was destroyed, or was not
-     * persistent when this server restarted, learns that it is gone. Returns false at once when FMUC is switched off
-     * for the server, or the ping is not of that form, so that it is answered as before.
+     * persistent when this server restarted, learns that it is gone. A ping to a room that exists is claimed only when
+     * it comes from a room that the room has a federation with, or that is its outbound peer or on its permitted list;
+     * any other ping is left to be answered as before FMUC, and the room's handler is not told of it. Returns false at
+     * once when FMUC is switched off for the server, or the ping is not of that form, so that it is answered as before.
+     *
+     * The room is looked up as for any stanza addressed to it, which loads a persistent room that is not in memory.
      *
      * @param iq a ping request addressed to the bare address of a room.
      * @return true when the ping was answered here.
@@ -571,6 +575,9 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             if (room == null) {
                 answer.setChildElement(iq.getChildElement().createCopy());
                 answer.setError(PacketError.Condition.item_not_found);
+            } else if (!room.getFmucHandler().isProbeFromPeer(from)) {
+                // Not for FMUC: answered by the caller as any ping.
+                return false;
             } else {
                 room.getFmucHandler().probeReceived(from);
                 // Ensure that other cluster nodes see the changes applied by the method above.

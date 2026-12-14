@@ -567,17 +567,29 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         formField.setVariable("pubsub#subscription_depth");
         formField.addValue("all");
 
+        // This subscription is being created implicitly, as a result of a presence subscription, rather than
+        // through an explicit PubSub 'subscribe' request. Record this up-front (before the subscription is
+        // actually created, below), so that: (a) notifications sent to this subscriber remain subject to
+        // XEP-0163 '+notify' CAPS filtering, and (b) the subscription that is about to be created can be
+        // recognized by Node#createSubscription as presence-based, and consequently never gets persisted to the
+        // database in the first place (presence-based subscriptions are ephemeral: they can trivially be
+        // re-derived from the roster, so, unlike explicit subscriptions, they are never stored).
+        pepService.markPresenceBasedSubscriber(subscriber);
+
         pepServiceManager.process(pepService, subscriptionPacket);
 
-        // This subscription was created implicitly, as a result of a presence subscription, rather than through an
-        // explicit PubSub 'subscribe' request. Record this, so that notifications sent to this subscriber remain
-        // subject to XEP-0163 '+notify' CAPS filtering.
-        pepService.markPresenceBasedSubscriber(subscriber);
+        final Collection<NodeSubscription> newSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
+        final NodeSubscription newSubscription = newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
+        if (newSubscription != null && !newSubscription.isPresenceBased()) {
+            // Defensive fallback: the subscription was not recognized as presence-based when it was created
+            // (for example, when it was created asynchronously, after this method already returned). Mark it as
+            // such now, which, if it was already saved to the database, also removes it from there again.
+            newSubscription.markPresenceBased();
+        }
 
         // Return the subscription that was just created, so that callers that need to act on it (eg: to send a
         // notification based on this specific, new subscription) don't need to re-derive its filtering properties.
-        final Collection<NodeSubscription> newSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
-        return newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
+        return newSubscription;
     }
 
     /**

@@ -2267,6 +2267,12 @@ public abstract class Node implements Cacheable, Externalizable {
         if (options != null) {
             subscription.configure(options);
         }
+        if (getService().isPresenceBasedSubscriber(subscriber)) {
+            // This subscriber is known to be presence-based (eg: XEP-0163 PEP subscriptions derived from a roster
+            // subscription). Tag the subscription as such up-front, so that it is never persisted to the database
+            // below in the first place, rather than being saved and then immediately removed again.
+            subscription.setPresenceBased(true);
+        }
 
         if ( subscription.isAuthorizationPending() ) {
             final Collection<NodeSubscription> existing = getSubscriptionsByJID(subscription.getJID());
@@ -2286,7 +2292,7 @@ public abstract class Node implements Cacheable, Externalizable {
 
         addSubscription(subscription);
 
-        if (savedToDB) {
+        if (savedToDB && !subscription.isPresenceBased()) {
             getLogger().trace("Add the new subscription to the database");
             XMPPServer.getInstance().getPubSubModule().getPersistenceProvider().createSubscription(this, subscription);
         }
@@ -2345,8 +2351,9 @@ public abstract class Node implements Cacheable, Externalizable {
             // Remove affiliation of type "none"
             removeAffiliation(affiliate);
         }
-        if (savedToDB) {
-            // Remove the subscription from the database
+        if (savedToDB && !subscription.isPresenceBased()) {
+            // Remove the subscription from the database. Presence-based subscriptions are ephemeral and are never
+            // persisted, so there is nothing to remove for those.
             XMPPServer.getInstance().getPubSubModule().getPersistenceProvider().removeSubscription(subscription);
         }
         if (sendToCluster) {

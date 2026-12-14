@@ -149,6 +149,17 @@ public class NodeSubscription {
     private boolean savedToDB = false;
 
     /**
+     * Indicates if this subscription was created implicitly, as a result of a presence subscription (for example,
+     * as used by XEP-0163: Personal Eventing Protocol), rather than through an explicit PubSub 'subscribe' request.
+     *
+     * Presence-based subscriptions are ephemeral: they can trivially be re-derived from the entity's current roster
+     * or presence state, so (unlike explicit subscriptions) they are never persisted to the database. Only
+     * presence-based subscriptions are subject to XEP-0163 section 4.3 '+notify' CAPS-based notification filtering;
+     * explicit subscriptions are always exempt from such filtering.
+     */
+    private boolean presenceBased = false;
+
+    /**
      * Creates a new subscription of the specified JID with the node.
      *
      * @param node Node to which this subscription is interested in.
@@ -377,8 +388,50 @@ public class NodeSubscription {
         this.keyword = keyword;
     }
 
-    void setSavedToDB(boolean savedToDB) {
+    public void setSavedToDB(boolean savedToDB) {
         this.savedToDB = savedToDB;
+    }
+
+    /**
+     * Returns true if this subscription is currently present in the database.
+     *
+     * @return true if this subscription is currently present in the database.
+     */
+    public boolean isSavedToDB() {
+        return savedToDB;
+    }
+
+    /**
+     * Returns true if this subscription was created implicitly, as a result of a presence subscription, rather
+     * than through an explicit PubSub 'subscribe' request.
+     *
+     * @return true if this subscription is presence-based (implicit).
+     */
+    public boolean isPresenceBased() {
+        return presenceBased;
+    }
+
+    void setPresenceBased(boolean presenceBased) {
+        this.presenceBased = presenceBased;
+    }
+
+    /**
+     * Marks this subscription as presence-based: created as a result of a presence subscription, rather than
+     * through an explicit PubSub 'subscribe' request. As presence-based subscriptions are ephemeral and must never
+     * be persisted to the database, when this subscription had already been saved to the database, it is removed
+     * from there, and this subscription is marked as no longer being saved to the database.
+     *
+     * Note that, where possible, callers should prefer marking a subscription as presence-based before it gets
+     * persisted in the first place (for example, by tagging it prior to invoking the regular subscribe code path),
+     * so that the subscription is never written to, and immediately removed from, the database.
+     */
+    public void markPresenceBased() {
+        this.presenceBased = true;
+        if (savedToDB) {
+            Log.trace("[{} {} {}]: Removing presence-based subscription from the database, as presence-based subscriptions are ephemeral and must not be persisted.", node, id, owner);
+            XMPPServer.getInstance().getPubSubModule().getPersistenceProvider().removeSubscription(this);
+            savedToDB = false;
+        }
     }
 
     /**

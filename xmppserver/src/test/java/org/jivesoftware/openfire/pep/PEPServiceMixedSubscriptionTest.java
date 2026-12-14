@@ -34,6 +34,7 @@ import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 /**
@@ -134,6 +135,7 @@ public class PEPServiceMixedSubscriptionTest
 
         // The implicit subscription, as would be created by a presence subscription (XEP-0163 section 5.2).
         final NodeSubscription implicit = new NodeSubscription(rootNode, owner, subscriber, NodeSubscription.State.subscribed, subscriber.toString() + "-implicit");
+        implicit.markPresenceBased();
         rootNode.addSubscription(implicit);
         pepService.markPresenceBasedSubscriber(subscriber);
 
@@ -167,13 +169,29 @@ public class PEPServiceMixedSubscriptionTest
 
         // Verify result: as the recipient has (amongst others) an explicit subscription, the notification must not
         // be filtered, even though its bare JID is also marked as a presence-based (implicit) subscriber and lacks
-        // '+notify' CAPS.
-        //
-        // NOTE: this is expected to currently FAIL, as PEPService#isPresenceBasedSubscriber(JID) operates on the
-        // bare JID only, and cannot distinguish "this bare JID has an implicit subscription" from "this specific
-        // subscription/notification is for the implicit one", so any explicit subscription sharing the bare JID of
-        // a presence-based one is incorrectly filtered too.
+        // '+notify' CAPS. Each subscription is now individually tagged as implicit or explicit, so the explicit
+        // subscription is correctly exempted from filtering, regardless of what other subscriptions the same bare
+        // JID might also have.
         verify(packetRouter, atLeastOnce()).route(any(Message.class));
+    }
+
+    /**
+     * Verifies that an implicit (presence-based) subscription is never persisted to the database, as such
+     * subscriptions are ephemeral and can trivially be re-derived from the roster.
+     */
+    @Test
+    public void testImplicitSubscriptionIsNotPersisted() {
+        // Setup fixture.
+        final CollectionNode rootNode = pepService.getRootCollectionNode();
+        final NodeSubscription implicit = new NodeSubscription(rootNode, owner, subscriber, NodeSubscription.State.subscribed, subscriber.toString() + "-implicit");
+        implicit.setSavedToDB(true); // Simulate the subscription having already been persisted through the regular subscribe code path.
+
+        // Execute system under test.
+        implicit.markPresenceBased();
+
+        // Verify result.
+        assertTrue(implicit.isPresenceBased());
+        assertFalse(implicit.isSavedToDB(), "A presence-based subscription must not remain marked as saved to the database.");
     }
 
     /**

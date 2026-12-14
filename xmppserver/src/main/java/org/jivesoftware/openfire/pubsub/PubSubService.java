@@ -280,6 +280,22 @@ public interface PubSubService
     boolean isMultipleSubscriptionsEnabled();
 
     /**
+     * Returns true when the service considers the provided JID to be a 'presence-based' subscriber: an entity for
+     * which subscriptions are implicitly derived from a presence subscription, rather than from an explicit PubSub
+     * 'subscribe' request (for example, as used by XEP-0163: Personal Eventing Protocol).
+     *
+     * Services that have no notion of presence-based subscribers (the default) always return {@code false}, in
+     * which case subscriptions that are created for the provided JID are never automatically tagged as being
+     * presence-based.
+     *
+     * @param subscriber the JID for which to determine if it is a presence-based subscriber.
+     * @return true when the provided JID is a presence-based subscriber.
+     */
+    default boolean isPresenceBasedSubscriber(JID subscriber) {
+        return false;
+    }
+
+    /**
      * Returns the ad-hoc commands manager used for this service.
      * 
      * @return the ad-hoc commands manager used for this service.

@@ -351,6 +351,7 @@ public class PEPService implements PubSubService, Cacheable {
      * @param subscriber the JID (bare or full) of the subscriber.
      * @return true when the subscription is presence-based (and thus subject to '+notify' CAPS filtering).
      */
+    @Override
     public boolean isPresenceBasedSubscriber(JID subscriber) {
         return presenceBasedSubscribers.contains(subscriber.asBareJID());
     }
@@ -361,17 +362,22 @@ public class PEPService implements PubSubService, Cacheable {
      * presence subscription. It must never be applied to explicit subscriptions (those created through an actual
      * PubSub 'subscribe' request), even when the same (bare) JID also happens to have an implicit subscription.
      *
-     * As individual subscriptions are not separately tagged as being implicit or explicit, this is approximated by
-     * not applying filtering whenever the JID has more than one subscription to the root collection node: a JID
-     * that was marked as a presence-based subscriber through {@link #markPresenceBasedSubscriber(JID)} is expected
-     * to have exactly one (implicit) subscription; any additional subscription indicates that an explicit
-     * subscription has since been added, which, per spec, must not be filtered.
+     * Each {@link NodeSubscription} is tagged with whether it is presence-based or explicit (see
+     * {@link NodeSubscription#isPresenceBased()}), so filtering is applied only when all of the subscriptions that
+     * the JID holds to the root collection node are presence-based. When the JID does not (yet) have any
+     * subscription to the root collection node (for example: this method is invoked before the presence-based
+     * subscription has been created), this falls back to the legacy bare-JID flag maintained by
+     * {@link #markPresenceBasedSubscriber(JID)}.
      *
      * @param subscriber the JID for which to determine whether '+notify' filtering applies.
      * @return true when filtering is to be applied.
      */
     public boolean appliesNotifyFiltering(JID subscriber) {
-        return isPresenceBasedSubscriber(subscriber) && rootCollectionNode.getSubscriptionsByJID(subscriber).size() <= 1;
+        final Collection<NodeSubscription> subscriptions = rootCollectionNode.getSubscriptionsByJID(subscriber);
+        if (subscriptions.isEmpty()) {
+            return isPresenceBasedSubscriber(subscriber);
+        }
+        return subscriptions.stream().allMatch(NodeSubscription::isPresenceBased);
     }
 
     @Override

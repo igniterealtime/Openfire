@@ -1228,6 +1228,149 @@ public class RequestingStreamManagerTest
     }
 
     /**
+     * Verifies that an error with which an unacknowledged stanza is returned to its sender when the session closes
+     * names this server as the entity that generated it, in the 'by' attribute of RFC 6120 section 8.3.2, so that the
+     * sender can tell it from an error that the recipient returned.
+     */
+    @Test
+    public void errorsReturnedWhenTheSessionClosesNameThisServerAsTheirOrigin()
+    {
+        // Setup test fixture.
+        RequestingStreamManager.MAX_UNACKNOWLEDGED.setValue(1);
+        final RequestingStreamManager sm = enabledStreamManager();
+        final IQ request = new IQ(IQ.Type.get);
+        request.setID("iq-request");
+        List.of(addressed(message("message")), addressed(request)).forEach(sm::sentStanza);
+        final PacketRouter router = useServerWithRouter();
+
+        // Execute system under test.
+        sm.onClose(router, SERVER_ADDRESS, List.of(new DomainPair(Fixtures.XMPP_DOMAIN, "remote.example.org")), pair -> {});
+
+        // Verify result.
+        final List<Packet> routed = routed(router);
+        assertEquals(List.of("message", "iq-request"), routed.stream().map(Packet::getID).toList(), "scenario: both stanzas must be returned as errors");
+        assertEquals(List.of(Fixtures.XMPP_DOMAIN, Fixtures.XMPP_DOMAIN), routed.stream().map(packet -> String.valueOf(packet.getElement().element("error").attributeValue("by"))).toList(), "Each error that this server generates for an unacknowledged stanza must name the server in its 'by' attribute.");
+    }
+
+    /**
+     * Verifies that the error with which a stanza that was sent again before is returned to its sender when the stream
+     * is resumed again names this server as the entity that generated it.
+     */
+    @Test
+    public void errorReturnedOnResumptionNamesThisServerAsItsOrigin() throws Exception
+    {
+        // Setup test fixture.
+        final PacketRouter router = useServerWithRouter();
+        final RequestingStreamManager sm = resumableStreamManager();
+        sm.sentStanza(addressed(message("sent-again-before")));
+        sm.onResume(SERVER_ADDRESS, 0);
+
+        // Execute system under test.
+        sm.onResume(SERVER_ADDRESS, 0);
+
+        // Verify result.
+        final List<Packet> routed = routed(router);
+        assertEquals(List.of("sent-again-before"), routed.stream().map(Packet::getID).toList(), "scenario: the stanza that was sent again before must be returned");
+        assertEquals(Fixtures.XMPP_DOMAIN, routed.get(0).getElement().element("error").attributeValue("by"), "The error that this server generates for the stanza must name the server in its 'by' attribute.");
+    }
+
+    /**
+     * Verifies that a listener is told of each unacknowledged stanza that is given up on when the session closes
+     * without an error being returned for it, and of no stanza that is returned as an error.
+     */
+    @Test
+    public void droppedStanzaListenerIsToldOfStanzasDroppedWhenTheSessionCloses()
+    {
+        // Setup test fixture.
+        final RequestingStreamManager sm = resumableStreamManager();
+        final Presence presence = new Presence();
+        presence.setID("presence");
+        List.of(addressed(message("message")), addressed(presence)).forEach(sm::sentStanza);
+        final PacketRouter router = useServerWithRouter();
+        final List<Packet> dropped = new CopyOnWriteArrayList<>();
+        final RequestingStreamManager.DroppedStanzaListener listener = dropped::add;
+        RequestingStreamManager.addDroppedStanzaListener(listener);
+
+        try {
+            // Execute system under test.
+            sm.abandon();
+            sm.onClose(router, SERVER_ADDRESS, List.of(new DomainPair(Fixtures.XMPP_DOMAIN, "remote.example.org")), pair -> {});
+
+            // Verify result.
+            assertEquals(List.of("presence"), dropped.stream().map(Packet::getID).toList(), "The listener must be told of the presence, for which no error is returned, and not of the message, which is returned as an error.");
+        } finally {
+            RequestingStreamManager.removeDroppedStanzaListener(listener);
+        }
+    }
+
+    /**
+     * Verifies that a listener is told of a stanza that was sent again before and that is given up on, without an
+     * error, when the stream is resumed again, and that a listener that was removed is no longer told.
+     */
+    @Test
+    public void droppedStanzaListenerIsToldOfStanzasDroppedOnResumption() throws Exception
+    {
+        // Setup test fixture.
+        useServerWithRouter();
+        final RequestingStreamManager sm = resumableStreamManager();
+        final Presence presence = new Presence();
+        presence.setID("presence");
+        sm.sentStanza(addressed(presence));
+        sm.onResume(SERVER_ADDRESS, 0);
+        final List<Packet> dropped = new CopyOnWriteArrayList<>();
+        final List<Packet> toldAfterRemoval = new CopyOnWriteArrayList<>();
+        final RequestingStreamManager.DroppedStanzaListener listener = dropped::add;
+        final RequestingStreamManager.DroppedStanzaListener removed = toldAfterRemoval::add;
+        RequestingStreamManager.addDroppedStanzaListener(listener);
+        RequestingStreamManager.addDroppedStanzaListener(removed);
+        RequestingStreamManager.removeDroppedStanzaListener(removed);
+
+        try {
+            // Execute system under test.
+            sm.onResume(SERVER_ADDRESS, 0);
+
+            // Verify result.
+            assertEquals(List.of("presence"), dropped.stream().map(Packet::getID).toList(), "The listener must be told of the presence that is not sent again a second time, and for which no error is returned.");
+            assertEquals(List.of(), toldAfterRemoval, "A listener that was removed must not be told.");
+        } finally {
+            RequestingStreamManager.removeDroppedStanzaListener(listener);
+        }
+    }
+
+    /**
+     * Verifies that a listener that throws does not keep the other listeners from being told, nor the session from
+     * closing.
+     */
+    @Test
+    public void droppedStanzaListenerThatThrowsDoesNotKeepOthersFromBeingTold()
+    {
+        // Setup test fixture.
+        final RequestingStreamManager sm = resumableStreamManager();
+        final Presence presence = new Presence();
+        presence.setID("presence");
+        sm.sentStanza(addressed(presence));
+        final PacketRouter router = useServerWithRouter();
+        final List<Packet> dropped = new CopyOnWriteArrayList<>();
+        final RequestingStreamManager.DroppedStanzaListener throwing = stanza -> { throw new IllegalStateException("thrown by the test"); };
+        final RequestingStreamManager.DroppedStanzaListener listener = dropped::add;
+        RequestingStreamManager.addDroppedStanzaListener(throwing);
+        RequestingStreamManager.addDroppedStanzaListener(listener);
+
+        try {
+            // Execute system under test.
+            sm.abandon();
+            sm.onClose(router, SERVER_ADDRESS, List.of(new DomainPair(Fixtures.XMPP_DOMAIN, "remote.example.org")), pair -> {});
+
+            // Verify result.
+            assertEquals(List.of("presence"), dropped.stream().map(Packet::getID).toList(), "A listener must be told of the dropped presence also when a listener before it throws.");
+            assertFalse(sm.isEnabled(), "The session must finish closing when a listener throws.");
+        } finally {
+            RequestingStreamManager.removeDroppedStanzaListener(throwing);
+            RequestingStreamManager.removeDroppedStanzaListener(listener);
+        }
+    }
+
+    /**
      * Verifies that a stream that was abandoned cannot be resumed: its session closes rather than being detached, and
      * no new connection is asked to resume it.
      */

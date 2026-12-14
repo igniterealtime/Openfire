@@ -19,6 +19,7 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatService;
+import org.jivesoftware.util.SystemProperty;
 import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,6 +71,24 @@ import java.util.function.BiFunction;
 public final class FMUCServiceCoordinator
 {
     private static final Logger Log = LoggerFactory.getLogger(FMUCServiceCoordinator.class);
+
+    /**
+     * Whether FMUC is switched on for the server (R1). Off by default. A change is applied at once to the rooms of
+     * every group chat service.
+     */
+    public static final SystemProperty<Boolean> FMUC_ENABLED = SystemProperty.Builder.ofType(Boolean.class)
+        .setKey("xmpp.muc.room.fmuc.enabled")
+        .setDynamic(true)
+        .setDefaultValue(false)
+        .addListener( isEnabled -> XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatServices().forEach(
+            service -> {
+                final FMUCServiceCoordinator coordinator = FMUCServiceCoordinator.of( service );
+                if ( coordinator != null ) {
+                    coordinator.fmucSwitched();
+                }
+            }
+        ))
+        .build();
 
     private final MultiUserChatServiceImpl service;
     private final LocalMUCRoomManager rooms;
@@ -255,7 +274,7 @@ public final class FMUCServiceCoordinator
         if (state != null) {
             return state;
         }
-        if (room.isDestroyed || !room.isFmucEnabled() || !FMUCHandler.FMUC_ENABLED.getValue()) {
+        if (room.isDestroyed || !room.isFmucEnabled() || !FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
             return new FMUCState();
         }
         return store.getOrCreate(room.getJID());
@@ -310,7 +329,7 @@ public final class FMUCServiceCoordinator
      * @return true when the FMUC handler of a room, or the sender of the service, processed the stanza.
      */
     boolean routeAnswerOrError(@Nonnull final Packet packet) {
-        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+        if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
             return false;
         }
         if (transmitter.confirm(packet)) {
@@ -362,7 +381,7 @@ public final class FMUCServiceCoordinator
      * @return true when the ping was answered here.
      */
     boolean answerPingFromRoom(@Nonnull final IQ iq) {
-        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+        if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
             return false;
         }
         final JID to = iq.getTo();
@@ -436,7 +455,7 @@ public final class FMUCServiceCoordinator
             } else {
                 // R78: with FMUC switched on, the room that does not exist tells the sender so (a refusal for a join
                 // request, an end notice for other traffic). With it off, nothing is sent, as before.
-                if (FMUCHandler.FMUC_ENABLED.getValue()) {
+                if (FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
                     // Any sender can address a room that does not exist, as often as it likes: this is answered, not
                     // warned about for each stanza (R72 limits the warnings).
                     Log.debug("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
@@ -467,7 +486,7 @@ public final class FMUCServiceCoordinator
      * @return true when FMUC is switched off for the server or the room.
      */
     private static boolean isOffFor(@Nonnull final MUCRoom room) {
-        return !FMUCHandler.FMUC_ENABLED.getValue() || !room.isFmucEnabled();
+        return !FMUCServiceCoordinator.FMUC_ENABLED.getValue() || !room.isFmucEnabled();
     }
 
     /**
@@ -532,7 +551,7 @@ public final class FMUCServiceCoordinator
      * @return a snapshot of the state of each ongoing federation.
      */
     @Nonnull
-    public List<FMUCHandler.FederationStatus> getFederationStatus(@Nonnull final MUCRoom room) {
+    public List<FederationStatus> getFederationStatus(@Nonnull final MUCRoom room) {
         return handlerFor(room).getFederationStatus();
     }
 
@@ -560,7 +579,7 @@ public final class FMUCServiceCoordinator
     public boolean stopFederation(@Nonnull final MUCRoom room, @Nonnull final JID peer) {
         final FMUCHandler handler = handlerFor(room);
         boolean stopped = false;
-        for (final FMUCHandler.FederationStatus status : handler.getFederationStatus()) {
+        for (final FederationStatus status : handler.getFederationStatus()) {
             if (status.getPeer().equals(peer)) {
                 if (status.isOutbound()) {
                     handler.stopOutbound();
@@ -621,7 +640,7 @@ public final class FMUCServiceCoordinator
      * Returns at once when FMUC is switched off for the server: no room then holds federation state.
      */
     void clusteringChanged() {
-        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+        if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
             return;
         }
         for (final String roomName : new ArrayList<>(rooms.getLocalRooms().keySet())) {
@@ -654,7 +673,7 @@ public final class FMUCServiceCoordinator
      * @return true when the occupant is known through another FMUC node.
      */
     boolean isKnownThroughFmucNode(@Nonnull final OccupantManager.Occupant occupant) {
-        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+        if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue()) {
             return false;
         }
         final MUCRoom room = rooms.getLocalRooms().get(occupant.getRoomName());

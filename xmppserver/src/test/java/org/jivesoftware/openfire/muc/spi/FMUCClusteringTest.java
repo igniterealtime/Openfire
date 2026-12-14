@@ -326,7 +326,7 @@ public class FMUCClusteringTest
         h.room.clusteringStarted = true;
         h.handler.applyConfigurationChanges();
         final String reasonWhileClustered = h.handler.getUnavailableReason();
-        final List<FMUCHandler.FederationStatus> statusWhileClustered = h.handler.getFederationStatus();
+        final List<FederationStatus> statusWhileClustered = h.handler.getFederationStatus();
         h.room.clusteringStarted = false;
         h.handler.applyConfigurationChanges();
 

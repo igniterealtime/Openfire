@@ -156,7 +156,7 @@ public class FmucOffNoRemoteOccupantTest
 
     @AfterAll
     public static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 
@@ -181,7 +181,7 @@ public class FmucOffNoRemoteOccupantTest
 
     @AfterEach
     public void restoreSwitch() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         final LoggerContext context = LoggerContext.getContext(false);
         final Configuration config = context.getConfiguration();
         config.getRootLogger().removeAppender(errorAppender.getName());
@@ -192,7 +192,7 @@ public class FmucOffNoRemoteOccupantTest
 
     private void createRoom(final Off off) throws Exception {
         this.off = off;
-        FMUCHandler.FMUC_ENABLED.setValue(off.serverSwitch);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(off.serverSwitch);
         service = new MultiUserChatServiceImpl(1L, "talk", null, false);
         final String name = "harbour-" + UUID.randomUUID();
         room = new MUCRoom(service, name);

@@ -106,13 +106,13 @@ public class FederatedRoomRoleChangeTest
 
     @AfterAll
     public static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 
     @BeforeEach
     public void createFederatedRoom() throws Exception {
-        FMUCHandler.FMUC_ENABLED.setValue(true);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
         service = new MultiUserChatServiceImpl(1L, "talk", null, false);
         room = new MUCRoom(service, "harbour-" + UUID.randomUUID());
         room.addFirstOwner(ADA.asBareJID());
@@ -133,7 +133,7 @@ public class FederatedRoomRoleChangeTest
             + "<x xmlns='" + MUC_NS + "'/>"
             + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant'/></x></presence>";
         service.processPacket(new Presence(DocumentHelper.parseText(joinRequest).getRootElement(), true));
-        assertEquals(List.of("federated"), service.getFmucCoordinator().getFederationStatus(room).stream().map(FMUCHandler.FederationStatus::getState).collect(Collectors.toList()),
+        assertEquals(List.of("federated"), service.getFmucCoordinator().getFederationStatus(room).stream().map(FederationStatus::getState).collect(Collectors.toList()),
             "scenario: WEST must be federated with the room");
 
         // Bea joins the room directly, after the federation; her join is sent to WEST.
@@ -148,7 +148,7 @@ public class FederatedRoomRoleChangeTest
 
     @AfterEach
     public void tearDown() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         service.getFmucCoordinator().stop();
         routed.clear();
     }

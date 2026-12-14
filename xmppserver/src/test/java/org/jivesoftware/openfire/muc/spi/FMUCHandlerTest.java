@@ -2232,6 +2232,37 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R20")
+        public void testNicknameChangeOfALocalUserIsSentForEachOfItsSessions() {
+            // Arrange: Ada is in the room with two clients, under one nickname.
+            final MUCOccupant laptop = h.federateWithNorth();
+            final JID phoneAddress = new JID(localUser("Ada").toBareJID() + "/phone");
+            final MUCOccupant phone = h.room.addLocalOccupant("Ada", phoneAddress, Role.participant, Affiliation.none,
+                presence("<presence to='" + ROOM + "/Ada'><x xmlns='" + MUC_USER_NS + "'><item jid='" + phoneAddress + "' affiliation='none' role='participant'/></x></presence>"));
+            h.handler.join(phone);
+            h.handler.propagate(phone.getPresence(), phone);
+            h.forget();
+
+            // Act: the change that one client asks for renames every session under the nickname.
+            h.localRenames(laptop, "Countess");
+
+            // Assert
+            final List<Presence> sent = h.presencesTo(NORTH);
+            final List<String> renamedAway = sent.stream().filter(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("303"))
+                .map(presence -> fmucAttribute(presence, "from")).collect(Collectors.toList());
+            final List<String> underNewNickname = sent.stream().filter(presence -> presence.getType() == null && "Countess".equals(presence.getFrom().getResource()))
+                .map(presence -> fmucAttribute(presence, "from")).collect(Collectors.toList());
+            final Presence phoneLeaves = sent.stream().filter(presence -> presence.getType() == Presence.Type.unavailable && phoneAddress.toString().equals(fmucAttribute(presence, "from"))).findFirst().orElse(null);
+            assertAll(
+                () -> assertEquals(Set.of(localUser("Ada").toString(), phoneAddress.toString()), Set.copyOf(renamedAway), "each session leaves the old nickname with status code 303: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(Set.of(localUser("Ada").toString(), phoneAddress.toString()), Set.copyOf(underNewNickname), "each session is announced under the new nickname: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(4, sent.size(), "nothing else is sent: " + describe(h.sentTo(NORTH))),
+                () -> assertNotNull(phoneLeaves, "the other session's change is sent"),
+                () -> assertEquals(new JID(ROOM + "/Ada"), phoneLeaves.getFrom(), "from the old nickname"),
+                () -> assertEquals("Countess", item(phoneLeaves).attributeValue("nick"), "naming the new nickname"));
+        }
+
+        @Test
+        @Tag("fmuc-R20")
         public void testUnavailablePresenceWithStatus303RenamesTheOccupant() {
             // Arrange
             final String cy = h.acceptJoinFrom(WEST, "Cy");
@@ -5419,6 +5450,48 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R24")
+        public void testNodeCannotShareTheNicknameOfAUserOfAnotherServerWhoJoinedDirectly() {
+            // Arrange
+            final MUCOccupant bob = h.localJoinsFromAnotherServer("bob", new JID("bob@third.example/laptop"));
+            h.acceptJoinFrom(WEST, "Cy");
+            h.forget();
+
+            // Act: the node announces another session of the same bare address under the same nickname.
+            h.receive(h.peerPresence(WEST, "bob", "bob@third.example/x", ""));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.room.admitted.stream().noneMatch(entry -> "bob".equals(entry.nickname)), "a node does not add an occupant under the nickname of a user who joined directly, whatever its bare address: " + h.room.events),
+                () -> assertEquals(1, h.sentTo(WEST).stream().filter(stanza -> stanza instanceof Presence && ((Presence) stanza).getType() == Presence.Type.error).count(), "the announcement is returned as a collision: " + describe(h.sentTo(WEST))),
+                () -> assertSame(bob, h.room.occupant("bob"), "the user who joined directly keeps the nickname"));
+        }
+
+        @Test
+        @Tag("fmuc-R24")
+        public void testNodeCannotShareANicknameHeldThroughAnotherNodeBySameBareAddress() {
+            final String eve = h.acceptJoinFrom(EAST, "Eve");
+            h.acceptJoinFrom(WEST, "Cy");
+
+            h.receive(h.peerPresence(WEST, "Eve", new JID(eve).asBareJID() + "/other", ""));
+
+            assertAll(
+                () -> assertTrue(h.room.admitted.isEmpty(), "a node does not add an occupant under a nickname held through another node, even for the same bare address: " + h.room.events),
+                () -> assertEquals(1, h.sentTo(WEST).stream().filter(stanza -> stanza instanceof Presence && ((Presence) stanza).getType() == Presence.Type.error).count(), "the announcement is returned as a collision: " + describe(h.sentTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R24")
+        public void testNodeMayAnnounceASecondSessionOfItsOwnOccupant() {
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final String otherSession = new JID(cy).asBareJID() + "/second";
+
+            h.receive(h.peerPresence(WEST, "Cy", otherSession, ""));
+
+            assertEquals(1, h.room.admitted.stream().filter(entry -> "Cy".equals(entry.nickname) && otherSession.equals(entry.user.toString())).count(), "a second session of an occupant known through the same node joins under its nickname: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R24")
         public void testStanzasOfARefusedAuthorAreRefusedUntilItIsAnnouncedUnderAFreeNickname() {
             // Arrange
             h.localJoins("Ada");
@@ -5457,6 +5530,143 @@ public class FMUCHandlerTest
                 () -> assertEquals(1, h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.unavailable && "Bea".equals(nicknameOf(presence))).count(), "it announces the leave to the other federated nodes: " + describe(h.sentTo(WEST))),
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "a collision is not a failure of the link: the federation stands"),
                 () -> assertEquals(1, h.room.getOccupants().stream().filter(occupant -> occupant.getFmucNode() == null).count(), "the other local occupant stays"));
+        }
+
+        /**
+         * Lets time pass with the links to the given nodes working: every probe is answered.
+         */
+        private void elapseWithLinksWorking(Duration duration, JID... nodes) {
+            final Instant end = h.now().plus(duration);
+            while (h.now().isBefore(end)) {
+                h.elapse(Duration.ofSeconds(1));
+                for (final JID node : nodes) {
+                    h.probesTo(node).forEach(h::answerProbe);
+                }
+                h.forget();
+            }
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testCollisionLongAfterTheAnnouncementDoesNotRemoveTheLocalOccupant() {
+            // Arrange: Ada was announced to NORTH in the join request ten minutes ago, and the link has worked since.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            elapseWithLinksWorking(Duration.ofMinutes(10), NORTH);
+            assertEquals(Phase.FEDERATED, outboundPhase(), "scenario: the federation stands");
+
+            // Act
+            h.receive(collisionFor(NORTH, "Ada", localUser("Ada").toString()));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.room.removedForConflict.isEmpty(), "a collision for a local occupant whose announcement is no longer open removes nobody: " + h.room.events),
+                () -> assertTrue(h.room.getOccupants().contains(ada), "the occupant stays"),
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the federation stands"));
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testCollisionAfterTheJoinTimeoutOfALiveAnnouncementDoesNotRemoveTheLocalOccupant() {
+            // Arrange
+            h.federateWithNorth();
+            final MUCOccupant bea = h.localJoins("Bea");
+            elapseWithLinksWorking(h.settings.get().joinTimeout().plusSeconds(1), NORTH);
+
+            // Act
+            h.receive(collisionFor(NORTH, "Bea", localUser("Bea").toString()));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.room.removedForConflict.isEmpty(), "a collision that arrives after the join timeout since the occupant was announced removes nobody: " + h.room.events),
+                () -> assertTrue(h.room.getOccupants().contains(bea), "the occupant stays"));
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testPresenceUpdateDoesNotOpenTheAnnouncementAgain() {
+            // Arrange
+            h.federateWithNorth();
+            final MUCOccupant bea = h.localJoins("Bea");
+            elapseWithLinksWorking(h.settings.get().joinTimeout().plusSeconds(1), NORTH);
+            h.localUpdates(bea, "<show>away</show>");
+
+            // Act
+            h.receive(collisionFor(NORTH, "Bea", localUser("Bea").toString()));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.room.removedForConflict.isEmpty(), "an update of an occupant that the node has had for longer than the join timeout is not an announcement that it can refuse: " + h.room.events),
+                () -> assertTrue(h.room.getOccupants().contains(bea), "the occupant stays"));
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testNewNicknameIsAnAnnouncementThatTheNodeCanRefuse() {
+            // Arrange
+            h.federateWithNorth();
+            final MUCOccupant bea = h.localJoins("Bea");
+            elapseWithLinksWorking(h.settings.get().joinTimeout().plusSeconds(1), NORTH);
+            h.localRenames(bea, "Bee");
+            h.forget();
+
+            // Act
+            h.receive(collisionFor(NORTH, "Bee", localUser("Bea").toString()));
+
+            // Assert
+            assertEquals(List.of(bea), h.room.removedForConflict, "a node can refuse the new nickname of a local occupant within the join timeout of the change");
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testCollisionForTheOccupantsOldNicknameRemovesNobody() {
+            // Arrange
+            h.federateWithNorth();
+            final MUCOccupant bea = h.localJoins("Bea");
+            h.localRenames(bea, "Bee");
+            h.forget();
+
+            // Act
+            h.receive(collisionFor(NORTH, "Bea", localUser("Bea").toString()));
+
+            // Assert
+            assertTrue(h.room.removedForConflict.isEmpty(), "a collision for a nickname that the occupant no longer has removes nobody: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testJoinAnswerAnnouncesTheLocalOccupantsAgainToANodeThatJoinsAgain() {
+            // Arrange: WEST joined long ago and joins again; the answer announces Ada to it again.
+            final MUCOccupant ada = h.localJoins("Ada");
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            elapseWithLinksWorking(Duration.ofMinutes(10), WEST);
+            h.receive(h.joinRequest(WEST, "Cy", cy));
+            h.forget();
+
+            // Act
+            h.receive(collisionFor(WEST, "Ada", localUser("Ada").toString()));
+
+            // Assert
+            assertEquals(List.of(ada), h.room.removedForConflict, "a node that joins again is sent the local occupants again, and can refuse them");
+        }
+
+        @Test
+        @Tag("fmuc-R25")
+        public void testCollisionFromANodeTheOccupantWasNotAnnouncedToRemovesNobody() {
+            // Arrange: Bea was announced to NORTH only; WEST joins later, and is sent Bea in its join answer.
+            h.federateWithNorth();
+            final MUCOccupant bea = h.localJoins("Bea");
+            elapseWithLinksWorking(h.settings.get().joinTimeout().plusSeconds(1), NORTH);
+            h.acceptJoinFrom(WEST, "Cy");
+            elapseWithLinksWorking(h.settings.get().linkTimeout().plusSeconds(1), NORTH, WEST);
+
+            // Act
+            h.receive(collisionFor(NORTH, "Bea", localUser("Bea").toString()));
+            h.receive(collisionFor(WEST, "Bea", localUser("Bea").toString()));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.room.removedForConflict.isEmpty(), "neither node's announcement of the occupant is open: " + h.room.events),
+                () -> assertTrue(h.room.getOccupants().contains(bea), "the occupant stays"));
         }
 
         @Test

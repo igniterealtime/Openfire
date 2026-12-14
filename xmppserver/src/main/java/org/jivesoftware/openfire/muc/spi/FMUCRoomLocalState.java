@@ -29,7 +29,7 @@ import java.util.Map;
  * federated with it, whether two warnings were logged, what was last written of its high-water mark, and the kicks of
  * remote occupants that its local moderators relayed and that are not yet confirmed. None of it is federation state: it
  * is not shared, and losing it costs at most a repeated notice or log line, or a moderator who is not told that a kick
- * was not carried out.
+ * was not carried out and whose request is not answered.
  *
  * The FMUC handlers that the coordinator builds for the room, one for each call, all use the same instance.
  *
@@ -86,11 +86,24 @@ final class FMUCRoomLocalState
      * @param nickname the nickname of the kicked occupant.
      * @param moderator the real address of the local moderator who kicked, who is told when the kick is not carried out.
      * @param deadline when the moderator is told that the kick was not carried out, unless the node confirms it first.
+     * @param answers the answers to the moderators' requests that wait on the kick (XEP-0045 section 8.2): one for each
+     *                request that kicked the occupant while the kick was pending.
      */
-    record PendingKick(String id, JID node, JID user, String nickname, JID moderator, Instant deadline) {}
+    record PendingKick(String id, JID node, JID user, String nickname, JID moderator, Instant deadline, List<FMUCKickAnswer> answers) {}
 
     /**
      * The relayed kicks that are not yet confirmed or refused, in the order sent. Used while holding the lock of the room.
      */
     final List<PendingKick> pendingKicks = new ArrayList<>();
+
+    /**
+     * Forgets every relayed kick, which can no longer be confirmed (the room is destroyed, or FMUC is switched off for
+     * it), and answers the moderators' requests that wait on them with 'not-allowed'.
+     */
+    void abandonKicks()
+    {
+        final List<PendingKick> abandoned = List.copyOf( pendingKicks );
+        pendingKicks.clear();
+        abandoned.forEach( kick -> kick.answers().forEach( FMUCKickAnswer::notCarriedOut ) );
+    }
 }

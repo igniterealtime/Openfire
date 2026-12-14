@@ -98,8 +98,26 @@ public class IQAdminHandler {
         // Analyze the action to perform based on the included element
         List<Element> itemsList = element.elements("item");
         
+        // A kick of an occupant known through another room of a federated room is relayed to that room, and the reply
+        // waits until the occupant has left (XEP-0289, R88). Otherwise the reply is sent once the items are handled.
+        final FMUCKickAnswer answer = new FMUCKickAnswer(reply, answered -> {
+            if (answered.getTo() != null) {
+                // Send a reply only if the sender of the original packet was from a real JID. (i.e. not
+                // a packet generated locally)
+                XMPPServer.getInstance().getPacketRouter().route(answered);
+            }
+        });
         if (!itemsList.isEmpty()) {
-            handleItemsElement(senderAffiliation, senderRole, itemsList, reply);
+            boolean handled = false;
+            try {
+                handleItemsElement(senderAffiliation, senderRole, itemsList, reply, answer);
+                handled = true;
+            } finally {
+                if (!handled) {
+                    // The caller answers the request with the error; no relayed kick answers it again.
+                    answer.discard();
+                }
+            }
         }
         else {
             // An unknown and possibly incorrect element was included in the query
@@ -107,11 +125,7 @@ public class IQAdminHandler {
             reply.setChildElement(packet.getChildElement().createCopy());
             reply.setError(PacketError.Condition.bad_request);
         }
-        if (reply.getTo() != null) {
-            // Send a reply only if the sender of the original packet was from a real JID. (i.e. not
-            // a packet generated locally)
-            XMPPServer.getInstance().getPacketRouter().route(reply);
-        }
+        answer.release();
     }
 
     /**
@@ -125,12 +139,13 @@ public class IQAdminHandler {
      * @param senderRole          the room orle of the user that sent the request packet.
      * @param itemsList           the list of items sent by the client.
      * @param reply               the iq packet that will be sent back as a reply to the client's request.
+     * @param answer              the answer that a kick relayed to another room of a federated room waits on.
      * @throws ForbiddenException If the user is not allowed to perform his request.
      * @throws ConflictException  If the desired room nickname is already reserved for the room or if the room was going to lose all of its owners.
      * @throws NotAllowedException Thrown if trying to ban an owner or an administrator.
      * @throws CannotBeInvitedException If the user being invited as a result of being added to a members-only room still does not have permission
      */
-    private void handleItemsElement(@Nonnull final Affiliation senderAffiliation, @Nullable final Role senderRole, @Nonnull final List<Element> itemsList, @Nonnull final IQ reply)
+    private void handleItemsElement(@Nonnull final Affiliation senderAffiliation, @Nullable final Role senderRole, @Nonnull final List<Element> itemsList, @Nonnull final IQ reply, @Nonnull final FMUCKickAnswer answer)
             throws ForbiddenException, ConflictException, NotAllowedException, CannotBeInvitedException {
         String affiliation;
         String roleAttribute;
@@ -301,8 +316,31 @@ public class IQAdminHandler {
                         // could be a group JID
                         jids.add(GroupJID.fromString(item.attributeValue("jid")));
                     } else {
+                        // A nickname is held by one user on one route into the room: by the sessions with which a user
+                        // joined directly, or by those that one node of a federated room (XEP-0289) announced. The
+                        // nickname therefore says which occupants are meant, where the user's address would not: the
+                        // same user can be in the room both directly and through a node, under two nicknames.
+                        final List<MUCOccupant> named = room.getOccupantsByNickname(nick);
+                        if (hasAffiliation && named.stream().anyMatch(MUCOccupant::isFmucAddressWithheld)) {
+                            // The node through which the occupant is known withheld its real address (XEP-0289). An
+                            // affiliation is held by an address: granting one by the nickname would put the address in
+                            // the room's lists, tied to the nickname, for those who may read them (R38).
+                            throw new NotAllowedException();
+                        }
+                        if (!hasAffiliation && named.stream().anyMatch(MUCOccupant::isRemoteFmuc)) {
+                            // The role of an occupant known through a node is governed by that node: a request to
+                            // change it is refused, and a kick is sent to that node for the occupants named.
+                            if (!"none".equals(target)) {
+                                throw new NotAllowedException();
+                            }
+                            if (Role.moderator != senderRole) {
+                                throw new ForbiddenException();
+                            }
+                            presences.addAll(room.kickRemoteOccupants(named, senderAffiliation, senderRole, reply.getTo(), item.elementTextTrim("reason"), answer));
+                            continue;
+                        }
                         // Get the JID based on the requested nick
-                        for (MUCOccupant role : room.getOccupantsByNickname(nick)) {
+                        for (MUCOccupant role : named) {
                             if (!jids.contains(role.getUserAddress())) {
                                 jids.add(role.getUserAddress());
                             }
@@ -394,7 +432,7 @@ public class IQAdminHandler {
                                     if (Role.moderator != senderRole) {
                                         throw new ForbiddenException();
                                     }
-                                    presences.addAll(room.kickOccupant(jid, senderAffiliation, senderRole, reply.getTo(), null, item.elementTextTrim("reason")));
+                                    presences.addAll(room.kickOccupant(jid, senderAffiliation, senderRole, reply.getTo(), null, item.elementTextTrim("reason"), 307, answer));
                                 }
                                 break;
 
@@ -421,10 +459,15 @@ public class IQAdminHandler {
         result.addAttribute("affiliation", affiliation);
         result.addAttribute("jid", jid.toString());
         try {
-            List<MUCOccupant> occupants = room.getOccupantsByBareJID(jid);
-            MUCOccupant occupant = occupants.get(0);
-            result.addAttribute("role", occupant.getRole().toString());
-            result.addAttribute("nick", occupant.getNickname());
+            // An occupant whose real address a node of a federated room withheld (XEP-0289) is not tied to the address
+            // in the list: its nickname and role would reveal who holds it (R38).
+            room.getOccupantsByBareJID(jid).stream()
+                .filter(occupant -> !occupant.isFmucAddressWithheld())
+                .findFirst()
+                .ifPresent(occupant -> {
+                    result.addAttribute("role", occupant.getRole().toString());
+                    result.addAttribute("nick", occupant.getNickname());
+                });
         }
         catch (UserNotFoundException e) {
             // the JID is not currently an occupant

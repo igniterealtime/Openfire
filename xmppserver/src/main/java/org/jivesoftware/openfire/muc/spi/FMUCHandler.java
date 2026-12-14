@@ -15,10 +15,12 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.Attribute;
 import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
+import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter;
@@ -1310,6 +1312,8 @@ class FMUCHandler
     public void stop()
     {
         synchronized ( state ) {
+            // The kicks that local moderators relayed can no longer be confirmed: their requests are answered now.
+            local.abandonKicks();
             endAll( FMUCCause.ROOM_DESTROYED );
             forgetHighWaterMark();
             afterChange();
@@ -1481,6 +1485,9 @@ class FMUCHandler
                         synchroniser.considerJoining( sender );
                     }
                     sendToFederatedNodes( presence, sender, null );
+                    if ( isNicknameChange( presence ) ) {
+                        renameOtherSessions( presence, sender );
+                    }
                     if ( leave ) {
                         afterLeave( sender );
                     }
@@ -1506,6 +1513,51 @@ class FMUCHandler
             }
             afterChange();
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    /**
+     * Sends the change of nickname of a local user to the federated nodes for the user's other sessions (R20). The room
+     * renames every session that the user has under the old nickname when one of them asks, and shows its own
+     * occupants one change, from the nickname. A node knows each session as an occupant of its own, by its full
+     * address, so it is sent the two presences of XEP-0045 for each: without them it would keep the other sessions
+     * under the old nickname until they left.
+     *
+     * @param change the unavailable presence with status code 303 that the room broadcasts for the session that asked.
+     * @param sender the session that asked for the change.
+     */
+    private void renameOtherSessions( @Nonnull final Presence change, @Nonnull final MUCOccupant sender )
+    {
+        final Element changeX = change.getElement().element( MUC_USER );
+        final Element changeItem = changeX == null ? null : changeX.element( "item" );
+        final String newNickname = changeItem == null ? null : changeItem.attributeValue( "nick" );
+        final String oldNickname = change.getFrom() != null && change.getFrom().getResource() != null ? change.getFrom().getResource() : sender.getNickname();
+        if ( newNickname == null || newNickname.isBlank() || oldNickname == null ) {
+            return;
+        }
+        for ( final MUCOccupant session : room.getOccupants() ) {
+            if ( session == sender || session.getFmucNode() != null || session.getUserAddress() == null || !sameNickname( oldNickname, session.getNickname() ) ) {
+                continue;
+            }
+            final Presence leaving = session.getPresence();
+            leaving.setType( Presence.Type.unavailable );
+            leaving.setStatus( null );
+            leaving.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), oldNickname ) );
+            Element x = leaving.getElement().element( MUC_USER );
+            if ( x == null ) {
+                x = leaving.getElement().addElement( MUC_USER );
+            }
+            Element item = x.element( "item" );
+            if ( item == null ) {
+                item = x.addElement( "item" );
+            }
+            item.addAttribute( "nick", newNickname );
+            x.addElement( "status" ).addAttribute( "code", STATUS_NICKNAME_CHANGE );
+            sendToFederatedNodes( leaving, session, null );
+
+            final Presence renamed = session.getPresence();
+            renamed.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), newNickname ) );
+            sendToFederatedNodes( renamed, session, null );
         }
     }
 
@@ -2046,13 +2098,47 @@ class FMUCHandler
             dropped( presence.getFrom(), presence, "Dropping a change of nickname from '{}' for '{}' that names no new nickname.", node, parsed.author() );
             return;
         }
-        rename( known, newNickname.trim(), known.getPresence() );
+        // The occupant keeps its presence under the new nickname, with the address disclosed as this change discloses it.
+        final Presence renamed = known.getPresence();
+        final Element renamedX = renamed.getElement().element( MUC_USER );
+        final Element renamedItem = renamedX == null ? null : renamedX.element( "item" );
+        if ( renamedItem != null ) {
+            final String jid = item.attributeValue( "jid" );
+            if ( jid == null || jid.isBlank() ) {
+                final Attribute disclosed = renamedItem.attribute( "jid" );
+                if ( disclosed != null ) {
+                    renamedItem.remove( disclosed );
+                }
+            } else {
+                renamedItem.addAttribute( "jid", jid );
+            }
+        }
+        rename( known, newNickname.trim(), renamed );
+    }
+
+    /**
+     * Returns whether an occupant of the room holds its nickname against a user that a node announces, or renames,
+     * under that nickname (R24). A nickname is held by one user on one route into the room: a node shares a nickname
+     * only among the sessions of one of its own occupants (the same node and the same bare address). An occupant that
+     * the room knows locally or through another node holds its nickname against the node whatever its address, so
+     * that the node can neither speak as that occupant nor receive the private messages sent to it.
+     *
+     * @param holder an occupant that has the nickname.
+     * @param node the bare address of the node that announces a user under the nickname.
+     * @param author the real address of the user that the node announces.
+     * @return true when the nickname is not free for that user of that node.
+     */
+    static boolean holdsNicknameAgainst( @Nonnull final MUCOccupant holder, @Nonnull final JID node, @Nonnull final JID author )
+    {
+        return !node.equals( holder.getFmucNode() ) || holder.getUserAddress() == null || !author.asBareJID().equals( holder.getUserAddress().asBareJID() );
     }
 
     /**
      * Renames an occupant known through a node (R20) and passes the change on to every other federated node as the two
-     * presences of XEP-0045 (R22). A new nickname that another occupant holds, or that is not a valid nickname, is not
-     * taken: the change is dropped.
+     * presences of XEP-0045 (R22). A new nickname that is not a valid nickname, or that an occupant holds against the
+     * occupant ({@link #holdsNicknameAgainst}), is not taken: the change is dropped. The other sessions of the same
+     * user of the same node do not hold it against the occupant: a node renames a user with several sessions one
+     * session at a time, so each session after the first finds the new nickname taken by the sessions before it.
      *
      * @param occupant the occupant, known through a node.
      * @param newNickname the nickname it takes.
@@ -2068,7 +2154,7 @@ class FMUCHandler
             return false;
         }
         for ( final MUCOccupant other : room.getOccupants() ) {
-            if ( other != occupant && sameNickname( newNickname, other.getNickname() ) ) {
+            if ( other != occupant && sameNickname( newNickname, other.getNickname() ) && holdsNicknameAgainst( other, occupant.getFmucNode(), occupant.getUserAddress() ) ) {
                 dropped( presence.getFrom(), presence, "Dropping a change of nickname of '{}' to '{}', which another occupant holds.", occupant.getUserAddress(), newNickname );
                 return false;
             }
@@ -2147,8 +2233,9 @@ class FMUCHandler
     /**
      * Admits an occupant that a node announced. An announcement is dropped when its author is a user of a domain this
      * server hosts (R44), when the node has reached its limit of occupants (R79), or when the same full address is
-     * already in the room (R45). An occupant whose nickname is held in the room by a user with another bare address, or
-     * is reserved for another member of the room, is not admitted and is returned to the node as a collision (R24).
+     * already in the room (R45). An occupant whose nickname is held in the room by an occupant that the room knows
+     * locally or through another node, or through the same node by a user with another bare address, or is reserved
+     * for another member of the room, is not admitted and is returned to the node as a collision (R24).
      *
      * @param node the bare address of the node.
      * @param presence the presence that announced the occupant.
@@ -2175,8 +2262,12 @@ class FMUCHandler
             }
         }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
-            if ( sameNickname( parsed.nickname(), occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
-                refuseForCollision( node, presence, parsed, "another user holds it" );
+            if ( !sameNickname( parsed.nickname(), occupant.getNickname() ) || occupant.getUserAddress() == null ) {
+                continue;
+            }
+            // A node shares a nickname only with its own occupant's other sessions.
+            if ( holdsNicknameAgainst( occupant, node, author ) ) {
+                refuseForCollision( node, presence, parsed, node.equals( occupant.getFmucNode() ) ? "another user holds it" : "an occupant that the room knows other than through that node holds it" );
                 return;
             }
         }
@@ -2220,10 +2311,11 @@ class FMUCHandler
      * announced to it, because a different user holds that nickname there.
      *
      * The collision names the refused user in its 'fmuc' element and the nickname in its sender's address. When that
-     * is a local occupant under that nickname, the occupant is removed (see {@link #removeForCollision}). When it is an
-     * occupant known through a third node, the collision is returned to that node, whose occupant it is. Anything else
-     * (an occupant that has left or changed its nickname since, or one known through the very node that returned the
-     * collision) is ignored.
+     * is a local occupant under that nickname whose announcement to that node is still open (see
+     * {@link FMUCFederation#isAnnouncementOpen}), the occupant is removed (see {@link #removeForCollision}). When it is
+     * an occupant known through a third node, the collision is returned to that node, whose occupant it is. Anything
+     * else (an occupant that has left or changed its nickname since, one known through the very node that returned the
+     * collision, or a local occupant that the node had the time to refuse when it was announced) is ignored.
      *
      * @param federation the federation with the node that returned the collision.
      * @param stanza the collision.
@@ -2256,6 +2348,12 @@ class FMUCHandler
                 Log.debug( "(room: '{}'): Returning a collision from '{}' for '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
                 sendVia( owner, FMUCStanzas.collision( (Presence) stanza, refused.getOccupantJID(), through ) );
             }
+            return;
+        }
+        if ( !federation.isAnnouncementOpen( refused.getUserAddress(), refused.getNickname(), clock.instant() ) ) {
+            // A node refuses an occupant only in answer to its announcement. Any other collision would let a node remove
+            // a local occupant at will, as it learns their real addresses from the announcements (R72).
+            dropped( stanza.getFrom(), stanza, "Ignoring a collision from '{}' for '{}' under '{}', whose announcement to that node is no longer open.", node, parsed.author(), parsed.nickname() );
             return;
         }
         removeForCollision( federation, refused );
@@ -2411,11 +2509,20 @@ class FMUCHandler
             return;
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
+        final List<FMUCRoomLocalState.PendingKick> confirmed = new ArrayList<>();
         if ( occupantsThrough( node ).stream().noneMatch( other -> other != occupant && sameNickname( other.getNickname(), occupant.getNickname() ) ) ) {
             // The last session of the kicked occupant is gone: a kick relayed for it is confirmed.
-            local.pendingKicks.removeIf( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) );
+            for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
+                if ( kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) {
+                    local.pendingKicks.remove( kick );
+                    confirmed.add( kick );
+                }
+            }
         }
         removeRemote( occupant, isKick( presence ) ? Integer.valueOf( STATUS_KICKED ) : null );
+        // The moderators' requests that wait on a confirmed kick are answered with success after the leave is shown
+        // (XEP-0045 section 8.2).
+        confirmed.forEach( kick -> kick.answers().forEach( FMUCKickAnswer::carriedOut ) );
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             endAfterLastJoiningOccupantLeft( federation );
         }
@@ -2455,10 +2562,12 @@ class FMUCHandler
      *
      * The kick is acted on only when its actor is an occupant that the room knows through the same node, as a
      * moderator, whose affiliation is not lower than that of the kicked occupant; otherwise it is dropped. A local
-     * occupant is then removed as kicked, and its kick is passed on to every federated node, unless the settings of
-     * the service, of the peer or of the room say not to carry out such kicks: the user is then told, in a message from
-     * the room, and stays. A kick that is not carried out for the settings, or for the affiliations, is refused to the
-     * node (R88). An occupant known through a third node is that node's to remove: the kick is passed to it.
+     * owner or admin is never removed: the affiliation that the node announced for the actor cannot be checked here, so
+     * the user is told, in a message from the room, and stays, whatever the settings. Another local occupant is then
+     * removed as kicked, and its kick is passed on to every federated node, unless the settings of the service, of the
+     * peer or of the room say not to carry out such kicks: the user is then told, in a message from the room, and
+     * stays. A kick that is not carried out for the settings, or for the affiliations, is refused to the node (R88). An
+     * occupant known through a third node is that node's to remove: the kick is passed to it.
      *
      * @param federation the federation with the node that announced the kick.
      * @param presence the presence.
@@ -2498,6 +2607,14 @@ class FMUCHandler
                 Log.debug( "(room: '{}'): Passing a kick from '{}' of '{}' to '{}', through which the occupant is known.", room.getJID(), node, parsed.author(), through );
                 sendKickVia( owner, target, actor.getNickname(), reason );
             }
+            return true;
+        }
+        // The affiliation that a node announces for its own occupant cannot be checked here, so it cannot protect a
+        // local owner or admin: their kick from another room is never carried out, whatever the settings.
+        if ( target.getAffiliation() == Affiliation.owner || target.getAffiliation() == Affiliation.admin ) {
+            Log.debug( "(room: '{}'): Not carrying out a kick from '{}' of '{}', who is an {} of this room.", room.getJID(), node, parsed.author(), target.getAffiliation() );
+            room.tellOfRemoteKick( target, node, actor.getNickname() );
+            refuseKick( federation, presence );
             return true;
         }
         // As for a local kick: a moderator does not kick an occupant with a higher affiliation than its own.
@@ -2607,13 +2724,18 @@ class FMUCHandler
      * through that leave (R50). The moderator is told, in a message from the room, when the node refuses the kick, or
      * when it does not report the occupant gone within the link timeout.
      *
+     * The answer to the moderator's request, when given, waits on the kick (XEP-0045 section 8.2): it is sent with
+     * success once the occupant has left, and with 'not-allowed' when the node refuses the kick, when the link timeout
+     * passes first, or when the kick can no longer be confirmed.
+     *
      * @param occupant the occupant.
      * @param moderator the local occupant who kicked it.
      * @param reason the reason that the moderator gave, or null.
+     * @param answer the answer to the moderator's request, or null.
      * @return false when the occupant is local, or the room is not federated with the node through which it is known,
      * so that nothing was done.
      */
-    boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason )
+    boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason, @Nullable final FMUCKickAnswer answer )
     {
         synchronized ( state ) {
             final JID node = occupant.getFmucNode();
@@ -2624,8 +2746,17 @@ class FMUCHandler
             final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
             final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
             // One kick waits for each kicked occupant, whatever its number of sessions, so that its moderator is told once.
-            if ( local.pendingKicks.stream().noneMatch( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
-                local.pendingKicks.add( new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline ) );
+            FMUCRoomLocalState.PendingKick pending = local.pendingKicks.stream()
+                .filter( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) )
+                .findFirst().orElse( null );
+            if ( pending == null ) {
+                pending = new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline, new ArrayList<>() );
+                local.pendingKicks.add( pending );
+            }
+            // A request that kicks several sessions of the occupant waits once on its kick.
+            if ( answer != null && !pending.answers().contains( answer ) ) {
+                answer.await();
+                pending.answers().add( answer );
             }
             Log.debug( "(room: '{}'): Relayed the kick of '{}' by '{}' to '{}'. The occupant stays until '{}' reports it gone.", room.getJID(), occupant.getUserAddress(), moderator.getNickname(), node, node );
             afterChange();
@@ -2635,8 +2766,9 @@ class FMUCHandler
 
     /**
      * Tells the moderators whose relayed kicks were neither confirmed nor refused within the link timeout that the
-     * kick was not carried out (R88). A kick whose occupant is no longer known through its node is forgotten: the
-     * occupant left, or was removed when the link was lost.
+     * kick was not carried out (R88), and answers their requests with 'not-allowed'. A kick whose occupant is no longer
+     * known through its node is forgotten, and the requests that wait on it are answered with success: the occupant
+     * left, or was removed when the link was lost.
      *
      * @param now the current time.
      */
@@ -2645,17 +2777,20 @@ class FMUCHandler
         for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
             if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
                 local.pendingKicks.remove( kick );
+                kick.answers().forEach( FMUCKickAnswer::carriedOut );
             } else if ( !now.isBefore( kick.deadline() ) ) {
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' did not report '{}' gone within the link timeout of the kick that was relayed to it. The occupant stays.", room.getJID(), kick.node(), kick.user() );
                 tellModeratorOfKickNotCarriedOut( kick, false );
+                kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
             }
         }
     }
 
     /**
      * Acts on an error that refuses a kick that a local moderator relayed (R88): an error presence from the node that
-     * the kick was sent to, with the kick's 'id'. The moderator is told at once, and the occupant stays.
+     * the kick was sent to, with the kick's 'id'. The moderator is told at once, its request is answered with
+     * 'not-allowed', and the occupant stays.
      *
      * @param stanza the error stanza.
      * @return true when the error refuses a relayed kick that was not yet confirmed or refused.
@@ -2671,6 +2806,7 @@ class FMUCHandler
                 local.pendingKicks.remove( kick );
                 Log.debug( "(room: '{}'): '{}' refused the kick of '{}' that was relayed to it. The occupant stays.", room.getJID(), node, kick.user() );
                 tellModeratorOfKickNotCarriedOut( kick, true );
+                kick.answers().forEach( FMUCKickAnswer::notCarriedOut );
                 return true;
             }
         }
@@ -3092,9 +3228,67 @@ class FMUCHandler
     {
         for ( final FMUCFederation.Action action : federation.stanzaToSend( stanza, clock.instant(), settingsFor( federation ) ) ) {
             if ( action instanceof FMUCFederation.Send ) {
+                noteAnnouncement( federation, stanza, traffic );
                 send( stanza, traffic );
             }
         }
+    }
+
+    /**
+     * Records, for a presence of a local occupant that is sent to the peer of a federation, what the peer may refuse
+     * with a collision (R25). An available presence announces the occupant under its nickname: the peer may refuse it
+     * within the join timeout when it is sent live, and within the link timeout when it is part of a repair, which is
+     * paced and may wait behind other repairs. An update under a nickname that was already announced opens nothing. An
+     * unavailable presence (a leave, or the first presence of a change of nickname) ends the announcement.
+     *
+     * @param federation the federation.
+     * @param stanza the stanza that is sent.
+     * @param traffic whether the stanza is live traffic or part of a repair.
+     */
+    private void noteAnnouncement( @Nonnull final FMUCFederation federation, @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
+    {
+        if ( !( stanza instanceof Presence ) || stanza.getFrom() == null || stanza.getFrom().getResource() == null ) {
+            return;
+        }
+        final Presence presence = (Presence) stanza;
+        if ( presence.getType() != null && presence.getType() != Presence.Type.unavailable ) {
+            return;
+        }
+        final Element fmuc = presence.getElement().element( FMUC );
+        final String from = fmuc == null ? null : fmuc.attributeValue( "from" );
+        if ( from == null ) {
+            return;
+        }
+        final JID author;
+        try {
+            author = new JID( from );
+        } catch ( final IllegalArgumentException e ) {
+            return;
+        }
+        if ( presence.getType() == Presence.Type.unavailable ) {
+            federation.announcedLeaving( author );
+            return;
+        }
+        if ( room.getOccupants().stream().noneMatch( occupant -> occupant.getFmucNode() == null && author.equals( occupant.getUserAddress() ) ) ) {
+            return;
+        }
+        final FMUCSettings s = settingsFor( federation );
+        announced( federation, author, stanza.getFrom().getResource(), traffic.isRepair() ? s.linkTimeout() : s.joinTimeout(), false );
+    }
+
+    /**
+     * Records that a local occupant was announced to the peer of a federation under a nickname, which the peer may
+     * refuse with a collision for the given time (R25).
+     *
+     * @param federation the federation.
+     * @param occupant the real address of the local occupant.
+     * @param nickname the nickname.
+     * @param open how long a collision for it is honoured.
+     * @param reopen true to extend that time when the occupant was already announced under that nickname.
+     */
+    void announced( @Nonnull final FMUCFederation federation, @Nonnull final JID occupant, @Nonnull final String nickname, @Nonnull final Duration open, final boolean reopen )
+    {
+        federation.announced( occupant, nickname, clock.instant().plus( open ), reopen );
     }
 
     /**

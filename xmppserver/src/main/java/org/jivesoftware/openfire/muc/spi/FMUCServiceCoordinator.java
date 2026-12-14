@@ -424,7 +424,11 @@ public final class FMUCServiceCoordinator
     void forget(@Nonnull final JID room) {
         final JID address = room.asBareJID();
         store.remove(address);
-        localStates.remove(address);
+        final FMUCRoomLocalState local = localStates.remove(address);
+        if (local != null) {
+            // The relayed kicks can no longer be confirmed: their moderators' requests are answered now.
+            local.abandonKicks();
+        }
         ticker.deregister(address);
     }
 
@@ -707,20 +711,22 @@ public final class FMUCServiceCoordinator
      * Sends a local moderator's kick of an occupant known through another node to that node (R88). The node decides,
      * by its own settings, whether its user leaves it; the occupant leaves this room when the node reports it gone, and
      * the moderator is told when the node refuses the kick or does not report the occupant gone within the link
-     * timeout.
+     * timeout. The answer to the moderator's request, when given, waits on the kick: it is sent with success once the
+     * occupant has left, and with 'not-allowed' otherwise.
      *
      * @param room the room.
      * @param occupant the occupant, known through another node.
      * @param moderator the local occupant who kicked it.
      * @param reason the reason that the moderator gave, or null.
+     * @param answer the answer to the moderator's request, or null.
      * @return false when the kick cannot be sent: FMUC is switched off, the occupant is local, or the room is not
      * federated with the node through which the occupant is known.
      */
-    public boolean kickRemoteOccupant(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason) {
+    public boolean kickRemoteOccupant(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason, @Nullable final FMUCKickAnswer answer) {
         if (isOffFor(room)) {
             return false;
         }
-        return handlerFor(room).kickRemoteOccupant(occupant, moderator, reason);
+        return handlerFor(room).kickRemoteOccupant(occupant, moderator, reason, answer);
     }
 
     /**

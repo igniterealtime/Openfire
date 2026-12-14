@@ -167,6 +167,11 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public void restampSubject(Instant setAt) {
+        room.restampFederatedSubject(setAt);
+    }
+
+    @Override
     public Message getSubjectStanza() {
         return room.getSubjectStanza();
     }
@@ -190,7 +195,8 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public List<Message> getHistory(HistoryRequest requestOrNull) {
-        // The whole history is returned: limiting it by the request (R35) is not applied yet.
+        // The whole history is returned. FMUCHandler asks for all of it and applies a request itself, because it
+        // compares 'since' and 'seconds' with the time at which the room accepted each message (R35).
         final List<Message> result = new ArrayList<>();
         final Iterator<Message> history = room.getRoomHistory().getMessageHistory();
         while (history.hasNext()) {
@@ -201,7 +207,17 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void mergeHistory(List<Message> messages) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // Without the authors, each message is attributed to its occupant address in the room.
+        final List<JID> authors = new ArrayList<>();
+        for (final Message message : messages) {
+            authors.add(message.getFrom());
+        }
+        room.mergeFederatedHistory(messages, authors);
+    }
+
+    @Override
+    public void mergeHistory(List<Message> messages, List<JID> authors) {
+        room.mergeFederatedHistory(messages, authors);
     }
 
     @Override

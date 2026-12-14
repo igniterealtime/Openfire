@@ -186,10 +186,13 @@ public class FMUCStanzasTest
 
     @Test
     @Tag("fmuc-R62")
-    public void testJoinRequestWithoutSinceAsksForAllHistory() {
+    public void testJoinRequestWithoutSinceCarriesNoSince() {
         final Presence request = buildJoinRequest(null, true);
 
-        assertNull(request.getChildElement("x", MUC_NS).element("history"), "a join request without a 'since' time must not limit the history");
+        // R7 has every request carry a 'history' element with 'maxstanzas', which the handler knows and this builder's
+        // signature does not, so only the absence of 'since' is asserted here (see FMUCHandlerTest for 'maxstanzas').
+        final Element history = request.getChildElement("x", MUC_NS).element("history");
+        assertTrue(history == null || history.attribute("since") == null, "a join request without a 'since' time must not carry 'since'");
     }
 
     @Test

@@ -845,7 +845,7 @@ public class FMUCHandlerTest
 
         @Test
         @Tag("fmuc-R79")
-        public void testPendingAnswerWithMoreHistoryThanTheRoomKeepsFailsTheJoin() {
+        public void testPendingAnswerWithMoreHistoryThanTheRoomKeepsTrimsTheOldestAndCompletesTheJoin() {
             // Arrange
             h.room.historyLimit = 25;
             h.localJoins("Ada");
@@ -858,9 +858,17 @@ public class FMUCHandlerTest
             h.receive(h.joinSubject(NORTH, "", START.minusSeconds(7200)));
 
             // Assert
+            final List<String> newest = new ArrayList<>();
+            for (int i = 1; i < 26; i++) {
+                newest.add("history " + i);
+            }
+            final List<String> given = bodiesGivenToRoom();
             assertAll(
-                () -> assertEquals(Phase.WAITING, afterTooMany, "a pending answer that holds more messages than the room's history keeps is discarded and the join has failed"),
-                () -> assertTrue(h.room.given.isEmpty(), "nothing of a discarded answer may reach the room, also when its subject arrives afterwards: " + h.room.events));
+                () -> assertNotEquals(Phase.WAITING, afterTooMany, "history beyond what the room keeps does not fail the join"),
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "the join completes on the subject of an answer that held more history than the room keeps"),
+                () -> assertEquals(25, given.size(), "the room is given no more history than it keeps: " + given),
+                () -> assertFalse(given.contains("history 0"), "the oldest message beyond what the room keeps is discarded: " + given),
+                () -> assertTrue(given.containsAll(newest), "the newest messages, as many as the room keeps, are given to the room: " + given));
         }
 
         @Test
@@ -4132,15 +4140,53 @@ public class FMUCHandlerTest
             return joinRequest.getChildElement("x", MUC_NS).element("history");
         }
 
+        private String sinceOf(Presence joinRequest) {
+            final Element history = historyOf(joinRequest);
+            return history == null ? null : history.attributeValue("since");
+        }
+
         @Test
         @Tag("fmuc-R62")
-        public void testFirstJoinAsksForAllHistory() {
+        @Tag("fmuc-R7")
+        public void testFirstJoinAsksForAsMuchHistoryAsTheRoomKeepsWithoutSince() {
             h.room.outboundPeer = NORTH;
 
             h.localJoins("Ada");
 
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: a join request must be sent");
-            assertNull(historyOf(h.joinRequestsTo(NORTH).get(0)), "a room that has not joined that node before sends no 'history' element: the peer sends the history it holds");
+            final Element history = historyOf(h.joinRequestsTo(NORTH).get(0));
+            assertNotNull(history, "every join request carries a 'history' element");
+            assertAll(
+                () -> assertEquals("25", history.attributeValue("maxstanzas"), "'maxstanzas' is the number of messages the room's history keeps"),
+                () -> assertNull(history.attributeValue("since"), "a room that has not joined that node before sends no 'since'"));
+        }
+
+        @Test
+        @Tag("fmuc-R7")
+        public void testJoinRequestOfARoomThatKeepsAllHistoryAsksForAThousandMessages() {
+            h.room.historyLimit = Integer.MAX_VALUE;
+            h.room.outboundPeer = NORTH;
+
+            h.localJoins("Ada");
+
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: a join request must be sent");
+            final Element history = historyOf(h.joinRequestsTo(NORTH).get(0));
+            assertNotNull(history, "every join request carries a 'history' element");
+            assertEquals("1000", history.attributeValue("maxstanzas"), "a room whose history keeps all messages asks for 1000");
+        }
+
+        @Test
+        @Tag("fmuc-R7")
+        public void testJoinRequestOfARoomThatKeepsNoHistoryAsksForNone() {
+            h.room.historyLimit = 0;
+            h.room.outboundPeer = NORTH;
+
+            h.localJoins("Ada");
+
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: a join request must be sent");
+            final Element history = historyOf(h.joinRequestsTo(NORTH).get(0));
+            assertNotNull(history, "every join request carries a 'history' element");
+            assertEquals("0", history.attributeValue("maxstanzas"), "a room whose history keeps no messages asks for none");
         }
 
         @Test
@@ -4188,7 +4234,11 @@ public class FMUCHandlerTest
 
             // Assert
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sentTo(NORTH)));
-            assertNull(historyOf(h.joinRequestsTo(NORTH).get(0)), "with no timestamp received from the peer the 'history' element is omitted, and the peer sends the history it holds");
+            final Element history = historyOf(h.joinRequestsTo(NORTH).get(0));
+            assertNotNull(history, "every join request carries a 'history' element");
+            assertAll(
+                () -> assertNull(history.attributeValue("since"), "with no timestamp received from the peer 'since' is omitted"),
+                () -> assertEquals("25", history.attributeValue("maxstanzas"), "'maxstanzas' is the number of messages the room's history keeps"));
         }
 
         @Test
@@ -4295,7 +4345,8 @@ public class FMUCHandlerTest
             assertEquals(1, h.joinRequestsTo(NORTH).size(), "it joins when its first user returns: " + describe(h.sent()));
             assertAll(
                 () -> assertEquals("true", fmucAttribute(h.joinRequestsTo(NORTH).get(0), "initial"), "the request carries the first-join marker"),
-                () -> assertNull(historyOf(h.joinRequestsTo(NORTH).get(0)), "federation state is not kept across a restart, so the request carries no 'since'"));
+                () -> assertNotNull(historyOf(h.joinRequestsTo(NORTH).get(0)), "every join request carries a 'history' element"),
+                () -> assertNull(sinceOf(h.joinRequestsTo(NORTH).get(0)), "federation state is not kept across a restart, so the request carries no 'since'"));
         }
 
         @Test

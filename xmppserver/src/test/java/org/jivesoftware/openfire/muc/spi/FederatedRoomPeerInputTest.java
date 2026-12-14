@@ -139,8 +139,13 @@ public class FederatedRoomPeerInputTest
         for (int i = 0; i <= FMUCHandler.MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT; i++) {
             h.receive(h.peerHistory(NORTH, "Ben", "ben@north.example/desk", "old-" + i, "history " + i, UUID.randomUUID().toString(), START.minusSeconds(7200 - i)));
         }
+        h.receive(h.joinSubject(NORTH, "", START.minusSeconds(9000)));
 
         // Assert
-        assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "an answer that holds more history than the cap fails the join, also when the room keeps all its history");
+        final java.util.List<String> given = h.room.given.stream().map(g -> g.message().getBody()).collect(java.util.stream.Collectors.toList());
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "history beyond the cap does not fail the join (R79)"),
+            () -> assertEquals(FMUCHandler.MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT, given.size(), "an answer makes a room that keeps all its history hold no more than the cap"),
+            () -> assertFalse(given.contains("history 0"), "the oldest message beyond the cap is the one discarded"));
     }
 }

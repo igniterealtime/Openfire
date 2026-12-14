@@ -161,6 +161,11 @@ final class FMUCFederation implements Serializable
     private Instant latestStamp;
 
     /**
+     * When the local room first asked to join the peer (joining side), or null when it never did.
+     */
+    private Instant firstAttempt;
+
+    /**
      * When the join that is in progress times out (joining side, Joining only).
      */
     private Instant joinDeadline;
@@ -301,6 +306,15 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Returns the time at which the local room first asked to join the peer (R63).
+     *
+     * @return the time, or null when it never did.
+     */
+    Instant getFirstAttempt() {
+        return firstAttempt;
+    }
+
+    /**
      * Returns the time at which the next join request is due.
      *
      * @return the time, or null when no attempt is scheduled.
@@ -364,6 +378,9 @@ final class FMUCFederation implements Serializable
      * @param s the settings.
      */
     void joinRequested(Instant now, FMUCSettings s) {
+        if (firstAttempt == null) {
+            firstAttempt = now;
+        }
         phase = Phase.JOINING;
         joinDeadline = now.plus(s.joinTimeout());
         nextAttempt = null;

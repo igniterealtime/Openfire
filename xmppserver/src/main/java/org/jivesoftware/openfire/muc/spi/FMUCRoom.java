@@ -179,6 +179,15 @@ interface FMUCRoom
     boolean applyFederatedSubject(Message subject, Instant stamp);
 
     /**
+     * Records a new time for the subject that the room holds, without changing it and without showing anything to the
+     * occupants (R34, R61). The default does nothing.
+     *
+     * @param setAt the time at which the subject was set.
+     */
+    default void restampSubject(Instant setAt) {
+    }
+
+    /**
      * Returns the stanza that holds the current subject of the room.
      *
      * @return the subject stanza, or null when the room has no subject.
@@ -206,6 +215,20 @@ interface FMUCRoom
      * @param messages the messages to add.
      */
     void mergeHistory(List<Message> messages);
+
+    /**
+     * Merges history that was accepted from another node (R36): adds the messages to the history of the room in order
+     * of their original time, writes them to the conversation log, announces them to the listeners for room events and
+     * delivers them to the local occupants as delayed messages. The default only adds them, as
+     * {@link #mergeHistory(List)} does.
+     *
+     * @param messages the messages, without 'fmuc' element, each with a delayed-delivery element that states its
+     * original time, in order of that time.
+     * @param authors the real address of the author of each message, in the same order.
+     */
+    default void mergeHistory(List<Message> messages, List<JID> authors) {
+        mergeHistory(messages);
+    }
 
     /**
      * Returns the number of messages that the history of the room keeps. A room that keeps no history returns zero,

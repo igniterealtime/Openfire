@@ -818,4 +818,207 @@ public class FederatedRoomRemoteKickTest
         // Assert
         assertEquals(org.xmpp.packet.IQ.Type.result, onlyAnswer().getType(), "a request that relayed no kick is answered as soon as it has been handled");
     }
+
+    // --- R88: which report settles a relayed kick ---------------------------------------------------------------------
+
+    /** A change of nickname of an occupant of WEST, as WEST announces it: the unavailable presence with status 303. */
+    private String nicknameChange(final String from, final String user, final String newNickname) {
+        return "<presence type='unavailable' from='" + WEST + "/" + from + "' to='" + ROOM + "/" + from + "'>" + h.fmucElement(user)
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='participant' nick='" + newNickname + "'/><status code='303'/></x></presence>";
+    }
+
+    /** WEST announces a second session of Cy, under the same nickname; returns both sessions, the phone first. */
+    private List<MUCOccupant> cyWithTwoSessions(final String tablet) {
+        h.receive(h.peerPresence(WEST, "Cy", tablet, ""));
+        final List<MUCOccupant> sessions = h.room.getOccupants().stream().filter(occupant -> "Cy".equals(occupant.getNickname()))
+            .sorted(java.util.Comparator.comparing(occupant -> occupant.getUserAddress().equals(new JID(CY)) ? 0 : 1)).collect(Collectors.toList());
+        assertEquals(2, sessions.size(), "scenario: Cy must be known here with two sessions");
+        return sessions;
+    }
+
+    private org.xmpp.packet.PacketError.Condition onlyAnswersCondition() {
+        final org.xmpp.packet.IQ answer = onlyAnswer();
+        return answer.getError() == null ? null : answer.getError().getCondition();
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickIsNotConfirmedByTheLeaveOfAnotherUserUnderTheKickedOccupantsOldNickname() {
+        // Arrange: Ada kicks Cy; before WEST handles the kick, Cy is renamed Cyrus there, and another user of WEST takes the nickname Cy.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        adaKicksCyWithARequest(ada);
+        h.receive(nicknameChange("Cy", CY, "Cyrus"));
+        h.receive(h.peerPresence(WEST, "Cyrus", CY, ""));
+        h.receive(h.peerPresence(WEST, "Cy", "dan@west.example/pad", ""));
+        assertNotNull(h.room.occupant("Cyrus"), "scenario: Cy must be renamed: " + h.room.events);
+        assertNotNull(h.room.occupant("Cy"), "scenario: another user must hold the nickname Cy: " + h.room.events);
+
+        // Act: the other user leaves under the nickname Cy; then the kicked user leaves.
+        h.receive(h.peerLeave(WEST, "Cy", "dan@west.example/pad"));
+        final List<org.xmpp.packet.Packet> afterTheOtherLeft = List.copyOf(answered);
+        h.receive(kickNotice(WEST, "Cyrus", CY, actorNick("Ada")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(afterTheOtherLeft.isEmpty(), "the kick is not confirmed by the leave of a user whom it did not name: " + FMUCTestHarness.describe(afterTheOtherLeft)),
+            () -> assertEquals(org.xmpp.packet.IQ.Type.result, onlyAnswer().getType(), "it is confirmed when the kicked user leaves, under its new nickname"));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickOfOneSessionIsConfirmedWhenThatSessionLeavesAlthoughAnotherKeepsTheNickname() {
+        // Arrange: a moderator kicks one session of Cy, by its full address.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        final List<MUCOccupant> sessions = cyWithTwoSessions("cy@west.example/tablet");
+        final FMUCKickAnswer answer = requestAnswer();
+        h.handler.kickRemoteOccupant(sessions.get(0), ada, "Out", answer);
+        answer.release();
+
+        // Act: WEST reports the kicked session gone.
+        h.receive(kickNotice(WEST, "Cy", CY, actorNick("Ada")));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(org.xmpp.packet.IQ.Type.result, onlyAnswer().getType(), "the request is answered with success once the session that it kicked has left"),
+            () -> assertNotNull(h.room.occupant("Cy"), "the other session stays"));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickWhoseOccupantIsRemovedWithItsLinkIsNotReportedAsCarriedOut() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        adaKicksCyWithARequest(ada);
+
+        // Act: WEST ends the federation, so that its occupants are removed without WEST reporting the kick.
+        h.receive(FMUCTestHarness.endNotice(WEST, "<left/>"));
+        h.elapse(Duration.ofSeconds(2));
+
+        // Assert
+        assertAll(
+            () -> assertNull(h.room.occupant("Cy"), "scenario: the occupant must be gone with its link: " + h.room.events),
+            () -> assertEquals(org.xmpp.packet.PacketError.Condition.not_allowed, onlyAnswersCondition(),
+                "a kick that the occupant's room never confirmed is answered with 'not-allowed'"));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    @Tag("fmuc-R81")
+    public void testKickIsAnsweredWhenClusteringStopsTheRoomFederating() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        adaKicksCyWithARequest(ada);
+
+        // Act
+        h.room.clusteringConfiguredOrStarted = true;
+        h.handler.applyConfigurationChanges();
+        h.elapse(linkTimeout().plusSeconds(2));
+
+        // Assert
+        assertEquals(org.xmpp.packet.PacketError.Condition.not_allowed, onlyAnswersCondition(),
+            "a kick that can no longer be confirmed, because clustering stopped the room federating, answers its request with 'not-allowed', once");
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testRefusalOfTheKickOfTheSecondSessionIsRecognised() {
+        // Arrange: one request kicks both sessions of Cy.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        final String tablet = "cy@west.example/tablet";
+        final List<MUCOccupant> sessions = cyWithTwoSessions(tablet);
+        final FMUCKickAnswer answer = requestAnswer();
+        sessions.forEach(session -> h.handler.kickRemoteOccupant(session, ada, "Out", answer));
+        answer.release();
+        final Presence second = h.presencesTo(WEST).stream().filter(presence -> isLeaveOf(presence, "Cy") && tablet.equals(FMUCTestHarness.fmucAttribute(presence, "from"))).findFirst().orElseThrow();
+
+        // Act: WEST refuses the kick of the second session only.
+        h.receiveError(refusalOf(second));
+
+        // Assert
+        assertEquals(org.xmpp.packet.PacketError.Condition.not_allowed, onlyAnswersCondition(), "the request is refused at once");
+    }
+
+    @ParameterizedTest(name = "target {0}, {1}")
+    @CsvSource({"participant, none", "visitor, none", "moderator, member", "moderator, owner"})
+    @Tag("fmuc-R88")
+    public void testKickOfARemoteOccupantIsRelayedAndConfirmedWhateverItsRole(final String role, final String affiliation) {
+        // Arrange: WEST announces Wes with the role and affiliation that it has there.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.receive(h.peerPresence(WEST, "Wes", "wes@west.example/desk", "", role, affiliation));
+        final FMUCKickAnswer answer = requestAnswer();
+
+        // Act
+        final boolean relayed = h.handler.kickRemoteOccupant(h.room.occupant("Wes"), ada, "Out", answer);
+        answer.release();
+        h.receive(kickNotice(WEST, "Wes", "wes@west.example/desk", actorNick("Ada")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(relayed, "the kick is relayed: the occupant's own room decides by the affiliation it holds"),
+            () -> assertEquals(org.xmpp.packet.IQ.Type.result, onlyAnswer().getType(), "and answered with success once the occupant has left"));
+    }
+
+    // --- R87 and R88: a kick passed along a chain, and a kick that crosses a change of nickname -----------------------
+
+    @Test
+    @Tag("fmuc-R87")
+    @Tag("fmuc-R88")
+    public void testRefusalOfAKickPassedToAThirdRoomIsReturnedToTheKickingRoom() {
+        // Arrange: Dee is known through EAST; Mo of WEST kicks Dee, and the kick is passed to EAST.
+        adaWithModeratorMoOfWest();
+        final String dee = h.acceptJoinFrom(EAST, "Dee");
+        final String id = FMUCHandler.KICK_ID_PREFIX + "from-west";
+        h.receive(kickNotice(WEST, "Dee", dee, actorNick("Mo")).replaceFirst("<presence ", "<presence id='" + id + "' "));
+        final Presence passed = kickSentTo(EAST, "Dee");
+        h.forget();
+
+        // Act: EAST refuses it.
+        h.receiveError(refusalOf(passed));
+
+        // Assert
+        final List<Presence> refusals = h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.error).collect(Collectors.toList());
+        assertEquals(1, refusals.size(), "the refusal is returned to the room that sent the kick: " + FMUCTestHarness.describe(h.sentTo(WEST)));
+        assertAll(
+            () -> assertEquals(id, refusals.get(0).getID(), "with the id of that room's kick"),
+            () -> assertEquals(new JID(WEST + "/Dee"), refusals.get(0).getTo(), "to the address that its kick came from"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.inbound(EAST).getPhase(), "a refusal is not a failure of the link"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    @Tag("fmuc-R88")
+    public void testKickForAThirdRoomThatCannotBeReachedIsRefusedToTheKickingRoom() {
+        // Arrange: Dee is known through EAST, whose link has failed.
+        adaWithModeratorMoOfWest();
+        final String dee = h.acceptJoinFrom(EAST, "Dee");
+        h.inbound(EAST).failure(FMUCCause.PROBE_TIMEOUT, h.now(), FMUCSettings.defaults());
+        final String id = FMUCHandler.KICK_ID_PREFIX + "from-west";
+
+        // Act
+        h.receive(kickNotice(WEST, "Dee", dee, actorNick("Mo")).replaceFirst("<presence ", "<presence id='" + id + "' "));
+
+        // Assert
+        final List<Presence> refusals = h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.error && id.equals(presence.getID())).collect(Collectors.toList());
+        assertEquals(1, refusals.size(), "the kick is refused at once to the room that sent it: " + FMUCTestHarness.describe(h.sentTo(WEST)));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    @Tag("fmuc-R88")
+    public void testKickThatCrossesTheChangeOfNicknameOfALocalOccupantIsRefused() {
+        // Arrange: Ada is renamed Ava while WEST's kick of Ada is on its way.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.localRenames(ada, "Ava");
+        h.forget();
+        final String id = FMUCHandler.KICK_ID_PREFIX + "crossing";
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")).replaceFirst("<presence ", "<presence id='" + id + "' "));
+
+        // Assert
+        final List<Presence> refusals = h.presencesTo(WEST).stream().filter(presence -> presence.getType() == Presence.Type.error && id.equals(presence.getID())).collect(Collectors.toList());
+        assertAll(
+            () -> assertEquals(1, refusals.size(), "the kick is refused at once, so that its moderator does not wait for the link timeout: " + FMUCTestHarness.describe(h.sentTo(WEST))),
+            () -> assertNotNull(h.room.occupant("Ava"), "the occupant stays"));
+    }
 }

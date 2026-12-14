@@ -230,6 +230,8 @@ public class MUCServiceFederationServlet extends HttpServlet
         request.setAttribute("mucname", service);
         request.setAttribute("mucnameEncoded", URLEncoder.encode(service, StandardCharsets.UTF_8));
         request.setAttribute("fmucEnabled", FMUCServiceCoordinator.FMUC_ENABLED.getValue());
+        // R81: with FMUC on, the page says that clustering keeps every room of the service from federating.
+        request.setAttribute("clusteringKeepsFmucOff", FMUCServiceCoordinator.FMUC_ENABLED.getValue() && FMUCServiceCoordinator.isClusteringConfiguredOrStarted());
         request.setAttribute("timings", TimingRow.all(settings.getServiceDefaults()));
         request.setAttribute("serviceForm", serviceForm);
         request.setAttribute("strip", strip);

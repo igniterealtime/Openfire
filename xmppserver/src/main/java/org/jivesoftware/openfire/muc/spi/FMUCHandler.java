@@ -1272,8 +1272,8 @@ class FMUCHandler
 
     /**
      * Returns why the room does not federate although federation is switched on for the server and the room, for the
-     * admin console to show in place of the state of its federations: while clustering is started on this server, a
-     * text that says so (R81).
+     * admin console to show in place of the state of its federations: while clustering is enabled or started on this
+     * server, a text that says so (R81).
      *
      * @return the reason, in the language of the server, or null when nothing stops the room federating.
      */
@@ -3592,11 +3592,11 @@ class FMUCHandler
             local.clusteringWarned = false;
             return false;
         }
-        if ( room.isClusteringStarted() ) {
-            // R81: FMUC keeps its state on one server, so it stays off while clustering is started.
+        if ( room.isClusteringConfiguredOrStarted() ) {
+            // R81: FMUC keeps its state on one server, so it stays off while clustering is enabled or started.
             if ( !local.clusteringWarned ) {
                 local.clusteringWarned = true;
-                Log.warn( "(room: '{}'): Federation is switched on for this room, but stays off while clustering is started on this server: federated group chat (FMUC) does not support clustering.", room.getJID() );
+                Log.warn( "(room: '{}'): Federation is switched on for this room, but stays off while clustering is enabled on this server: federated group chat (FMUC) does not support clustering.", room.getJID() );
             }
             return false;
         }
@@ -3650,13 +3650,13 @@ class FMUCHandler
 
     /**
      * Returns whether federation is switched on for the server and the room, and kept off only because clustering is
-     * started on this server (R81).
+     * enabled or started on this server (R81).
      *
      * @return true when clustering alone stops the room federating.
      */
     private boolean isStoppedByClustering()
     {
-        return room.isFederationEnabled() && FMUCServiceCoordinator.FMUC_ENABLED.getValue() && room.isClusteringStarted();
+        return room.isFederationEnabled() && FMUCServiceCoordinator.FMUC_ENABLED.getValue() && room.isClusteringConfiguredOrStarted();
     }
 
     /**

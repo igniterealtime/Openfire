@@ -193,7 +193,7 @@ We will build FMUC as follows; the profile states each as rules, and the design 
 6. **Message identity**: option 6d. `origin_id`, a memory of 1000 messages, and a cut-off time.
 7. **Trust**: option 7c. A permitted peer speaks for its own occupants only.
 
-Primary-replica mode is removed from the code (the enum constant `FMUCMode.MasterSlave` stays), and FMUC stays off while clustering is started.
+Primary-replica mode is removed from the code (the enum constant `FMUCMode.MasterSlave` stays), and FMUC stays off while clustering is enabled in the configuration or started; a node that joins a cluster ends its federations before its rooms are merged into the cluster's copies.
 
 ## Rationale
 

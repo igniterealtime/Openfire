@@ -3466,6 +3466,12 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
 
         // The local node joined a cluster.
 
+        // Federation stays off while clustering is enabled or started, since FMUC state is held on one node only. The
+        // rooms of this node end their federations before they are merged into the cluster's copies, so that no
+        // occupant known through a federation is merged or announced to other nodes. This changes only this node's
+        // copies: the cluster's copy of a room, with the occupants of other nodes, must not be replaced by them.
+        fmucCoordinator.joiningCluster();
+
         // Upon joining a cluster, clustered caches are reset to their clustered equivalent (by the swap from the local
         // cache implementation to the clustered cache implementation that's done in the implementation of
         // org.jivesoftware.util.cache.CacheFactory.joinedCluster). This means that they now hold data that's
@@ -3480,10 +3486,6 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             CacheFactory.doClusterTask(new SyncLocalOccupantsAndSendJoinPresenceTask(this.chatServiceName, occupantsToSync));
         }
         // TODO does this work properly when the rooms are not known on the other nodes?
-
-        // Federation stays off while clustering is started, since FMUC state is held on one node only; the rooms of this
-        // node end their federations.
-        fmucCoordinator.clusteringChanged();
     }
 
     @Override
@@ -3528,7 +3530,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         // Send presence 'leave' for all of these users to the users that remain in the chatroom (on this node)
         makeOccupantsOnDisconnectedClusterNodesLeave(occupantsOnRemovedNodes, null);
 
-        // With clustering stopped, the federation settings of the rooms apply again.
+        // The rooms apply their federation settings again: they federate once clustering is no longer enabled, and stay
+        // off on a node that left a cluster while clustering stays enabled.
         fmucCoordinator.clusteringChanged();
     }
 

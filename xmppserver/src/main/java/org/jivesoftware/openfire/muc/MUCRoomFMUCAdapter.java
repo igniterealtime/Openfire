@@ -16,10 +16,10 @@
 package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
-import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.muc.spi.FMUCMode;
 import org.jivesoftware.openfire.muc.spi.FMUCRoom;
+import org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
@@ -80,8 +80,8 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
-    public boolean isClusteringStarted() {
-        return ClusterManager.isClusteringStarted();
+    public boolean isClusteringConfiguredOrStarted() {
+        return FMUCServiceCoordinator.isClusteringConfiguredOrStarted();
     }
 
     @Override

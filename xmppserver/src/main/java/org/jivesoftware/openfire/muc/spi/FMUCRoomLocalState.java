@@ -54,7 +54,7 @@ final class FMUCRoomLocalState
     volatile boolean primaryReplicaLogged;
 
     /**
-     * Whether it has been logged, since clustering last started to keep the room from federating, that it does (R81).
+     * Whether it has been logged, since clustering last began to keep the room from federating, that it does (R81).
      * Cleared whenever the room is seen not to be kept off by clustering, so that the warning is logged once each time
      * this takes effect.
      */

@@ -31,7 +31,7 @@
             <li><a href="#both-servers">Both servers must run FMUC</a>.</li>
             <li>A room joins at most one other room (its outbound peer) and can be joined by any number of rooms that you permit. Rooms form a tree: a room in the middle of a chain is joined by one room and joins another. Federations must not form a loop.</li>
             <li>Only the mode in which both rooms accept messages (primary-primary) is supported.</li>
-            <li>FMUC is not yet supported in a cluster. While clustering is on, every room behaves as if FMUC were off, and the Federation page of each room says so. Federations that exist when clustering starts are ended; the room settings apply again when clustering stops.</li>
+            <li>FMUC is not yet supported in a cluster. While clustering is enabled (<code>clustering.enabled</code> in <code>openfire.xml</code>, which is set when you switch clustering on), every room behaves as if FMUC were off, also before the clustering plugin has started clustering and after a node leaves a cluster. The service's Federation Settings page and the Federation page of each room say so. Switching clustering on or off takes effect at once, also when clustering then fails to start. Federations that exist when clustering takes effect are ended; when a server joins a cluster they are ended before its rooms are merged with the cluster's, so the occupants of the other cluster nodes stay in each room. The room settings apply again when clustering is switched off. A single server with <code>clustering.enabled</code> set and no clustering plugin installed keeps FMUC off too: switch clustering off on that server if it is not meant to be clustered.</li>
         </ul>
 
     </section>
@@ -307,7 +307,7 @@
         <h2>Known limitations</h2>
 
         <ul>
-            <li><strong>Not yet supported in a cluster.</strong> FMUC stays off while clustering is on, and the admin console says why.</li>
+            <li><strong>Not yet supported in a cluster.</strong> FMUC stays off while clustering is enabled, and the admin console says why.</li>
             <li><strong>Both servers must run FMUC.</strong> See <a href="#both-servers">Both servers must run FMUC</a>.</li>
             <li><strong>Live messages wait during a repair.</strong> See <a href="#tuning-order">Live messages wait behind a repair</a>.</li>
             <li><strong>Little margin for a repair on a very slow link.</strong> See <a href="#tuning-slow">Slow links</a>.</li>

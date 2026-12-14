@@ -15,8 +15,15 @@
  */
 package org.jivesoftware.admin.servlet;
 
+import org.awaitility.Awaitility;
+import org.jivesoftware.Fixtures;
+import org.jivesoftware.openfire.cluster.ClusterManager;
+import org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator;
 import org.jivesoftware.openfire.muc.spi.FMUCServiceSettings;
 import org.jivesoftware.openfire.muc.spi.FMUCServiceSettings.Timing;
+import org.jivesoftware.util.JiveGlobals;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -44,12 +52,74 @@ import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link MUCServiceFederationServlet}, the FMUC settings page of a group chat service: what it accepts
- * as a duration and a peer domain, and that it changes nothing without the page's CSRF token.
+ * as a duration and a peer domain, that it changes nothing without the page's CSRF token, and that it says when
+ * clustering keeps the rooms of the service from federating.
  *
  * @author Matthew Vivian
  */
 public class MUCServiceFederationServletTest
 {
+    /** A Jive property that the cluster manager's reload of the Jive properties removes, which tells that it is done. */
+    private static final String RELOAD_SENTINEL = "fmuc.test.properties-not-reloaded";
+
+    @BeforeAll
+    public static void configureProperties() throws Exception {
+        Fixtures.reconfigureOpenfireHome();
+        Fixtures.disableDatabasePersistence();
+    }
+
+    @AfterAll
+    public static void clearProperties() {
+        Fixtures.clearExistingProperties();
+    }
+
+    /**
+     * The page as a GET of the given service shows it, with FMUC switched on for the server, and the value it is given
+     * for the notice that clustering keeps the service's rooms from federating.
+     */
+    private static Object clusteringNoticeShownOnGet() throws Exception {
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
+        try {
+            final FMUCServiceSettings settings = mock(FMUCServiceSettings.class);
+            when(settings.getServiceDefaults()).thenReturn(Map.of());
+            when(settings.getPeerOverrides()).thenReturn(new java.util.TreeMap<>());
+            when(settings.getStrippedPresenceExtensions()).thenReturn("");
+            final HttpServletRequest request = mock(HttpServletRequest.class);
+            when(request.getParameter("mucname")).thenReturn("conference");
+            when(request.getRequestDispatcher(anyString())).thenReturn(mock(RequestDispatcher.class));
+            final Map<String, Object> attributes = new HashMap<>();
+            doAnswer(invocation -> attributes.put(invocation.getArgument(0), invocation.getArgument(1)))
+                .when(request).setAttribute(anyString(), any());
+
+            new MUCServiceFederationServlet(name -> true, name -> settings).doGet(request, mock(HttpServletResponse.class));
+            return attributes.get("clusteringKeepsFmucOff");
+        } finally {
+            FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
+        }
+    }
+
+    @Test
+    @Tag("fmuc-R81")
+    public void pageSaysThatFederationIsOffWhileClusteringIsEnabled() throws Exception {
+        // Arrange: clustering enabled in the configuration, not started (no clustering plugin is installed). The
+        // cluster manager reloads the Jive properties when the property is set; the test waits for that to finish.
+        assertEquals(Boolean.FALSE, clusteringNoticeShownOnGet(), "scenario: without clustering, the page must not show the clustering notice");
+        JiveGlobals.setProperty(RELOAD_SENTINEL, "true");
+        JiveGlobals.setXMLProperty(ClusterManager.CLUSTER_PROPERTY_NAME, "true");
+        try {
+            Awaitility.await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(10))
+                .until(() -> JiveGlobals.getProperty(RELOAD_SENTINEL) == null);
+
+            // Act
+            final Object shown = clusteringNoticeShownOnGet();
+
+            // Assert
+            assertEquals(Boolean.TRUE, shown, "with FMUC switched on and clustering enabled, the page shows that no room of the service federates");
+        } finally {
+            JiveGlobals.deleteXMLProperty(ClusterManager.CLUSTER_PROPERTY_NAME);
+        }
+    }
+
     private static MUCServiceFederationServlet.TimingForm timings(final Map<String, String> parameters) {
         return MUCServiceFederationServlet.TimingForm.fromRequest(MUCServiceFederationServlet.SERVICE_PREFIX, parameters::get);
     }

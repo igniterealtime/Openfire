@@ -18,6 +18,7 @@ package org.jivesoftware.openfire.entitycaps;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.HashMultimap;
+import com.google.common.collect.Multimaps;
 import com.google.common.collect.SetMultimap;
 import org.dom4j.Element;
 import org.dom4j.QName;
@@ -41,6 +42,7 @@ import org.xmpp.packet.Presence;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
@@ -120,7 +122,9 @@ public class EntityCapabilitiesManager extends BasicModule implements IQResultLi
      * and new capabilities, after the new 'ver' value has been looked up.
      *
      * Operations on this map should be guarded by a lock using a bare JID on
-     * {@link #entityCapabilitiesUserMap}
+     * {@link #entityCapabilitiesUserMap}. As that lock does not prevent the
+     * entries of different users from being modified at the same time, this
+     * map must be thread-safe.
      */
     private Map<JID, String> capabilitiesBeingUpdated;
 
@@ -136,6 +140,10 @@ public class EntityCapabilitiesManager extends BasicModule implements IQResultLi
      * method can be sure it is comparing its generated 'ver' hash to the
      * correct 'ver' hash in the map, that was previously encountered in the
      * caps packet.
+     *
+     * This map is accessed without holding a lock, by the threads that process
+     * caps packets as well as by those that process the answers to our
+     * disco#info requests (or their timeouts). It must be thread-safe.
      * 
      * Key:   Packet ID of our disco#info request.
      * Value: The 'ver' hash string from the original caps packet.
@@ -165,8 +173,11 @@ public class EntityCapabilitiesManager extends BasicModule implements IQResultLi
 
     /**
      * Listeners that are invoked when new or changed capabilities for a specific entity are detected.
+     *
+     * Listeners can be added and removed while events are being dispatched. Collection views of this multimap (such as
+     * the result of {@link SetMultimap#get(Object)}) must only be iterated over while synchronizing on the multimap.
      */
-    private final SetMultimap<JID, EntityCapabilitiesListener> userSpecificCapabilitiesListener = HashMultimap.create();
+    private final SetMultimap<JID, EntityCapabilitiesListener> userSpecificCapabilitiesListener = Multimaps.synchronizedSetMultimap(HashMultimap.create());
 
     public EntityCapabilitiesManager() {
         super( "Entity Capabilities Manager" );
@@ -178,8 +189,8 @@ public class EntityCapabilitiesManager extends BasicModule implements IQResultLi
         super.initialize( server );
         entityCapabilitiesMap = CacheFactory.createLocalCache("Entity Capabilities");
         entityCapabilitiesUserMap = CacheFactory.createLocalCache("Entity Capabilities Users");
-        capabilitiesBeingUpdated = new HashMap<>();
-        verAttributes = new HashMap<>();
+        capabilitiesBeingUpdated = new ConcurrentHashMap<>();
+        verAttributes = new ConcurrentHashMap<>();
         UserEventDispatcher.addListener( this );
     }
 
@@ -875,7 +886,10 @@ public class EntityCapabilitiesManager extends BasicModule implements IQResultLi
                 Log.warn( "An exception occurred while dispatching entity capabilities changed event for entity '{}' to listener '{}'.", entity, listener, e );
             }
         }
-        final Set<EntityCapabilitiesListener> userSpecificListeners = userSpecificCapabilitiesListener.get(entity);
+        final Set<EntityCapabilitiesListener> userSpecificListeners;
+        synchronized (userSpecificCapabilitiesListener) {
+            userSpecificListeners = new HashSet<>(userSpecificCapabilitiesListener.get(entity));
+        }
         for (final EntityCapabilitiesListener listener : userSpecificListeners) {
             try {
                 listener.entityCapabilitiesChanged(entity, updatedEntityCapabilities, featuresAdded, featuresRemoved, identitiesAdded, identitiesRemoved);

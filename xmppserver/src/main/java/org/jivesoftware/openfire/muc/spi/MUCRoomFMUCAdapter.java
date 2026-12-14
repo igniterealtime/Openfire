@@ -97,6 +97,21 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public String getPrivateMessagePolicy() {
+        return room.canSendPrivateMessage();
+    }
+
+    @Override
+    public boolean isNicknameReserved(String nickname) {
+        return nickname != null && room.getMemberForReservedNickname(nickname) != null;
+    }
+
+    @Override
+    public JID getMemberForReservedNickname(String nickname) {
+        return nickname == null ? null : room.getMemberForReservedNickname(nickname);
+    }
+
+    @Override
     public Collection<MUCOccupant> getOccupants() {
         return room.getOccupants();
     }
@@ -123,7 +138,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void removeLocalOccupantForConflict(MUCOccupant occupant) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.removeLocalOccupantForConflict(occupant);
     }
 
     @Override

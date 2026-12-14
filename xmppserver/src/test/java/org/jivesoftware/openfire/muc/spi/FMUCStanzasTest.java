@@ -686,6 +686,24 @@ public class FMUCStanzasTest
     }
 
     @Test
+    @Tag("fmuc-R33")
+    public void testReadsTimesToTheMillisecondThatTheRoomStores() {
+        // Arrange
+        final String micros = "2026-11-28T10:23:00.123456Z";
+
+        // Act
+        final FMUCStanzas.Parsed parsed = parse("<message from='harbour@talk.south.example/Ada' to='orchard@rooms.north.example' type='groupchat'>"
+            + "<subject>Site link trials, week 2</subject><delay xmlns='" + DELAY_NS + "' from='harbour@talk.south.example' stamp='" + micros + "'/>"
+            + "<fmuc xmlns='" + FMUC_NS + "' from='ada@south.example/laptop' sync_stamp='" + micros + "'/></message>");
+
+        // Assert: the room stores a time to the millisecond, so a subject sent again with the same finer time must
+        // compare as equal to the one it holds, not as later.
+        assertAll(
+            () -> assertEquals(Instant.parse("2026-11-28T10:23:00.123Z"), parsed.stamp(), "'sync_stamp' must be read to the millisecond"),
+            () -> assertEquals(Instant.parse("2026-11-28T10:23:00.123Z"), parsed.delayStamp(), "a delay stamp must be read to the millisecond"));
+    }
+
+    @Test
     @Tag("fmuc-R10")
     public void testParsesTheSubjectThatCompletesAJoin() {
         final FMUCStanzas.Parsed parsed = parse("<message from='orchard@rooms.north.example' to='harbour@talk.south.example' type='groupchat'><subject>Site link trials</subject>"

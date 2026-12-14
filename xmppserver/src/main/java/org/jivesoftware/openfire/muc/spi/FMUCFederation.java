@@ -546,7 +546,10 @@ final class FMUCFederation implements Serializable
      */
     void received(Instant now, Instant stampOrNull) {
         lastReceived = now;
-        if (stampOrNull != null && (latestStamp == null || stampOrNull.isAfter(latestStamp))) {
+        // A timestamp more than the minute of R49 ahead of this server's clock is not kept: it would stay the latest for
+        // good, and every later join would ask for history since a time that has not come (R62).
+        if (stampOrNull != null && !stampOrNull.isAfter(now.plus(FMUCHandler.MAX_CLOCK_AHEAD))
+            && (latestStamp == null || stampOrNull.isAfter(latestStamp))) {
             latestStamp = stampOrNull;
         }
     }

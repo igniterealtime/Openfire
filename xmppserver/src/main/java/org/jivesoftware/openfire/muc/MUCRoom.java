@@ -1448,6 +1448,44 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Removes from the room a local occupant whose nickname another node of a federated room (XEP-0289) refused,
+     * because a different user holds it there. The user is sent its leave and the presence error with the 'conflict'
+     * condition that XEP-0045 uses for a nickname that is taken; the other occupants of the room are shown the leave.
+     *
+     * Only FMUC calls this, and only for a local occupant. FMUC sends the leave to the other nodes itself, so it is not
+     * propagated from here. As with an occupant of another node that is removed, an empty room is not destroyed here.
+     *
+     * @param occupant the local occupant (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is known through another node.
+     */
+    public void removeLocalOccupantForConflict(@Nonnull final MUCOccupant occupant)
+    {
+        if (occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only a local occupant can be removed for a nickname that another FMUC node refused: " + occupant);
+        }
+        final Presence leave = createLeavePresence(occupant, null);
+        final boolean multiSession = getOccupants().stream().filter(other -> occupant.getNickname().equalsIgnoreCase(other.getNickname())).count() > 1;
+
+        // The user is told that it is no longer in the room, and why: XEP-0045 7.2.9 answers a nickname that is taken
+        // with a presence error carrying 'conflict'.
+        occupant.send(createSelfPresenceCopy(leave, false));
+        final Presence conflict = new Presence(Presence.Type.error);
+        conflict.setFrom(occupant.getOccupantJID());
+        conflict.setTo(occupant.getUserAddress());
+        conflict.addChildElement("x", "http://jabber.org/protocol/muc");
+        conflict.setError(new PacketError(PacketError.Condition.conflict, PacketError.Type.cancel));
+        occupant.send(conflict);
+
+        removeOccupant(occupant);
+
+        // The other occupants are shown the leave, as for any occupant that leaves; 'broadcast' reaches local occupants
+        // only, so nothing is sent to another node from here.
+        if (JOIN_PRESENCE_ENABLE.getValue() && canBroadcastPresence(occupant.getRole()) && !multiSession) {
+            broadcast(leave, false);
+        }
+    }
+
+    /**
      * Renames an occupant that is known through another node of a federated room (XEP-0289), as that node announced,
      * and shows the change to the occupants of the room as the two presences of XEP-0045 7.6.
      *
@@ -3635,6 +3673,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         if (membersOnly && !this.membersOnly) {
             Log.debug("Room '{}' was not members-only, but now is. Kick occupants that aren't a member.", getJID());
             final Set<JID> userAddressesToKick = getOccupants().stream()
+                // An occupant known through another node of a federated room (XEP-0289) is governed by that node and is not
+                // removed from here (R40); the setting applies to the users who join this room directly.
+                .filter(mucOccupant -> !mucOccupant.isRemoteFmuc())
                 .filter(mucOccupant -> mucOccupant.getAffiliation().equals(Affiliation.none) || mucOccupant.getAffiliation().equals(Affiliation.outcast))
                 .map(MUCOccupant::getUserAddress)
                 .collect(Collectors.toSet());

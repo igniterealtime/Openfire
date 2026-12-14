@@ -512,6 +512,9 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
      * @param pepService the PEP service of the owner.
      * @param subscriber the JID of the entity that is subscribing to the PEP service.
      * @param owner      the JID of the owner of the PEP service.
+     * @return the subscription that is in effect for this subscriber after processing the request (either newly
+     *         created, or a pre-existing subscription of type 'items' that the request turned out to duplicate),
+     *         or {@code null} if no such subscription exists.
      */
     private NodeSubscription createSubscriptionToPEPService(PEPService pepService, JID subscriber, JID owner) {
         // If `owner` has a PEP service, generate and process a pubsub subscription packet
@@ -589,20 +592,35 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
 
         pepServiceManager.process(pepService, subscriptionPacket);
 
-        final Collection<NodeSubscription> newSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber).stream()
+        final Collection<NodeSubscription> currentSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
+        final Collection<NodeSubscription> newSubscriptions = currentSubscriptions.stream()
             .filter(subscription -> !preExistingSubscriptionIDs.contains(subscription.getID()))
             .collect(Collectors.toList());
-        final NodeSubscription newSubscription = newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
-        if (newSubscription != null && !newSubscription.isPresenceBased()) {
+        NodeSubscription effectiveSubscription = newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
+        if (effectiveSubscription != null && !effectiveSubscription.isPresenceBased()) {
             // Defensive fallback: the subscription was not recognized as presence-based when it was created
             // (for example, when it was created asynchronously, after this method already returned). Mark it as
             // such now, which, if it was already saved to the database, also removes it from there again.
-            newSubscription.markPresenceBased();
+            effectiveSubscription.markPresenceBased();
         }
 
-        // Return the subscription that was just created, so that callers that need to act on it (eg: to send a
-        // notification based on this specific, new subscription) don't need to re-derive its filtering properties.
-        return newSubscription;
+        if (effectiveSubscription == null) {
+            // No new subscription was created. This happens when the subscription request above was treated as a
+            // duplicate of an already existing subscription of type 'items' (eg: because multiple subscriptions
+            // are disabled for the root node, per XEP-0060 section 6.1.6). In that case, the pre-existing
+            // subscription remains in effect and should be treated as the 'effective' subscription by callers of
+            // this method (eg: so that it does not get needlessly cancelled by subsequent reconciliation logic).
+            effectiveSubscription = currentSubscriptions.stream()
+                .filter(subscription -> preExistingSubscriptionIDs.contains(subscription.getID()))
+                .filter(subscription -> subscription.getType() == NodeSubscription.Type.items)
+                .findFirst()
+                .orElse(null);
+        }
+
+        // Return the subscription that is now in effect for this subscriber, so that callers that need to act on
+        // it (eg: to send a notification based on this specific subscription) don't need to re-derive its
+        // filtering properties.
+        return effectiveSubscription;
     }
 
     /**

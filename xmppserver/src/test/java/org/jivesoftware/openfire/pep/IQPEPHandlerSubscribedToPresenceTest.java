@@ -159,6 +159,42 @@ public class IQPEPHandlerSubscribedToPresenceTest
     }
 
     /**
+     * Verifies that a pre-existing, explicit subscription of type 'items' to the root collection node is retained
+     * (not cancelled) when a presence subscription is established for the same JID, as the subscription request
+     * made on behalf of the new, implicit subscription is treated as a duplicate of the pre-existing one (since
+     * multi-subscribe is disabled by default), rather than resulting in the creation of a distinct, new subscription.
+     */
+    @Test
+    public void testSubscribedToPresenceRetainsPreExistingItemsRootSubscriptionOnDuplicate() throws Exception
+    {
+        // Setup fixture: an explicit subscription of type 'items' to the root node already exists for 'subscriber'
+        // (e.g. it previously performed an explicit PubSub 'subscribe' request to the root node, requesting items).
+        final CollectionNode rootNode = pepService.getRootCollectionNode();
+        final NodeSubscription explicitItemsRoot = new NodeSubscription(rootNode, subscriber.asBareJID(), subscriber, NodeSubscription.State.subscribed, "explicit-items-root-subscription");
+        final org.dom4j.Element xElement = org.dom4j.DocumentHelper.createElement(org.dom4j.QName.get("x", "jabber:x:data"));
+        final org.xmpp.forms.DataForm typeForm = new org.xmpp.forms.DataForm(xElement);
+        final org.xmpp.forms.FormField typeField = typeForm.addField();
+        typeField.setVariable("pubsub#subscription_type");
+        typeField.addValue("items");
+        explicitItemsRoot.configure(null, typeForm);
+        rootNode.addSubscription(explicitItemsRoot);
+        assertEquals(1, rootNode.getSubscriptionsByJID(subscriber).size(), "Precondition failed: the explicit, items-type root subscription should have been registered.");
+
+        // Execute system under test: a presence subscription is established. The resulting subscription request
+        // duplicates the pre-existing 'items' subscription, so no new subscription is created.
+        handler.subscribedToPresence(subscriber, owner);
+
+        // Verify result: the pre-existing 'items' subscription must still be present, and must not have been
+        // cancelled by the reconciliation logic that runs after the (duplicate) subscription request.
+        Awaitility.await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
+            final java.util.Collection<NodeSubscription> subscriptions = rootNode.getSubscriptionsByJID(subscriber);
+            assertEquals(1, subscriptions.size(), "Expected the pre-existing, items-type root subscription to have been retained, as the subscription request duplicated it.");
+            final NodeSubscription remaining = subscriptions.iterator().next();
+            assertEquals(explicitItemsRoot.getID(), remaining.getID(), "The remaining subscription should be the pre-existing, items-type subscription, not a new one.");
+        });
+    }
+
+    /**
      * Verifies that a pre-existing explicit subscription to a leaf (non-root) node is cancelled when a new,
      * implicit (presence-based) subscription to the root node is created for the same JID. This is the
      * counterpart of {@link #testSubscribedToPresenceCancelsPreExistingExplicitRootSubscription()}: this scenario

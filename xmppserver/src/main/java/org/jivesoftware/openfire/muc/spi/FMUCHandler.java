@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2020-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2020-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,9 +29,12 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.Serializable;
 import java.text.ParseException;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.Lock;
+import java.util.function.Supplier;
 
 // TODO: monitor health of s2s connection, somehow?
 public class FMUCHandler
@@ -64,42 +67,125 @@ public class FMUCHandler
     /**
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
-    public static final QName FMUC = QName.get("fmuc", "http://isode.com/protocol/fmuc");
+    public static final QName FMUC = FMUCStanzas.FMUC;
+
+    /**
+     * Sends stanzas through the packet router of the server.
+     */
+    private static final FMUCOutbox ROUTER_OUTBOX = stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza);
 
     /**
      * The room for which this handler operates.
      */
-    private final MUCRoom room;
+    private final FMUCRoom room;
 
     /**
-     * Indicates if FMUC functionality has been started.
+     * Sends stanzas to other FMUC nodes.
      */
-    private boolean isStarted;
+    private final FMUCOutbox outbox;
 
     /**
-     * State that indicates if the local room has been configured to actively start joining a remote room.
+     * The source of the current time.
      */
-    private OutboundJoinConfiguration outboundJoinConfiguration;
+    private final Clock clock;
 
     /**
-     * Tracks state while the outbound join is being set up.
+     * The source of the durations and limits that govern federations.
      */
-    private OutboundJoinProgress outboundJoinProgress;
+    private final Supplier<FMUCSettings> settings;
 
     /**
-     * The address of the remote rooms that the local room has connected to (in which the remote room has taken the
-     * role of 'joined FMUC node' while the local room has taken the role of the 'joining FMUC node').
+     * Runs the task that sends queued stanzas.
      */
-    private OutboundJoin outboundJoin;
+    private final Executor executor;
 
     /**
-     * The addresses of the remote rooms that have connected to the local room (in which the remote rooms have taken the
-     * role of 'joining FMUC nodes' while the local room has taken the role of the 'joined FMUC node').
+     * Everything that FMUC remembers for the room.
      */
-    private Map<JID, InboundJoin> inboundJoins = new HashMap<>();
+    private final FMUCState state = new FMUCState();
 
     public FMUCHandler(@Nonnull MUCRoom chatroom) {
-        this.room = chatroom;
+        this.room = new MUCRoomFMUCAdapter(chatroom);
+        this.outbox = ROUTER_OUTBOX;
+        this.clock = Clock.systemUTC();
+        this.settings = FMUCSettings::defaults;
+        this.executor = Runnable::run;
+    }
+
+    /**
+     * Creates a handler that operates on an abstraction of a room, sends through the given outbox and reads the given
+     * clock, which allows it to be used without a running server.
+     *
+     * @param room what the handler needs from the room for which it operates.
+     * @param outbox sends stanzas to other FMUC nodes.
+     * @param clock the source of the current time.
+     * @param settings the source of the durations and limits that govern federations.
+     * @param executor runs the task that sends queued stanzas.
+     */
+    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull Executor executor) {
+        this.room = room;
+        this.outbox = outbox;
+        this.clock = clock;
+        this.settings = settings;
+        this.executor = executor;
+    }
+
+    /**
+     * Acts on every deadline of the federations of the room that has passed. To be invoked periodically, while
+     * holding the lock of the room.
+     *
+     * @param now the current time.
+     */
+    void tick(@Nonnull Instant now) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Processes an error stanza that was returned by, or on behalf of, a room with which the local room is federated
+     * or federating.
+     *
+     * @param stanza the error stanza.
+     */
+    void processPeerError(@Nonnull Packet stanza) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Processes the answer to a probe that the local room sent to a room with which it is federated.
+     *
+     * @param answer the answer (a result or an error).
+     */
+    void processProbeAnswer(@Nonnull IQ answer) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Informs the handler that a ping addressed to the local room was received from the bare address of another room.
+     *
+     * @param from the address that sent the ping.
+     */
+    void probeReceived(@Nonnull JID from) {
+        throw new UnsupportedOperationException("Not implemented yet.");
+    }
+
+    /**
+     * Returns the federation in which the local room is the joining node.
+     *
+     * @return the outbound federation, or null when there is none.
+     */
+    @Nullable
+    FMUCFederation getOutboundFederation() {
+        return state.getOutbound();
+    }
+
+    /**
+     * Returns the federations in which the local room is the joined node.
+     *
+     * @return an unmodifiable view of the inbound federations.
+     */
+    @Nonnull
+    Collection<FMUCFederation> getInboundFederations() {
+        return state.getInbound();
     }
 
     /**
@@ -145,7 +231,7 @@ public class FMUCHandler
         Log.trace( "(room: '{}'): Done disconnecting inbound and outbound nodes from the node set. Now removing all their ({}) occupants from the room.", room.getJID(), removedRemoteOccupants.size() );
         makeRemoteOccupantLeaveRoom( removedRemoteOccupants );
 
-        isStarted = false;
+        state.isStarted = false;
         Log.debug( "(room: '{}'): Finished stopping FMUC federation.", room.getJID() );
     }
 
@@ -215,10 +301,10 @@ public class FMUCHandler
         }
 
         final Set<JID> result = new HashSet<>();
-        if ( inboundJoins.isEmpty() ) {
+        if ( state.inboundJoins.isEmpty() ) {
             Log.trace( "(room: '{}'): No remote MUC joining us. No need to inform joining nodes that they have now left.", room.getJID() );
         } else {
-            final Iterator<Map.Entry<JID, InboundJoin>> iterator = inboundJoins.entrySet().iterator();
+            final Iterator<Map.Entry<JID, InboundJoin>> iterator = state.inboundJoins.entrySet().iterator();
             while ( iterator.hasNext() )
             {
                 final InboundJoin inboundJoin = iterator.next().getValue();
@@ -233,11 +319,8 @@ public class FMUCHandler
                 try
                 {
                     Log.trace("(room: '{}'): Informing joining node '{}' that it is leaving the FMUC node set.", room.getJID(), inboundJoin.getPeer());
-                    final Presence left = new Presence();
-                    left.setFrom(room.getJID());
-                    left.setTo(inboundJoin.getPeer());
-                    left.getElement().addElement(FMUC).addElement("left");
-                    XMPPServer.getInstance().getPacketRouter().route(left);
+                    final Presence left = FMUCStanzas.left(room.getJID(), inboundJoin.getPeer(), false);
+                    outbox.send(left);
                 }
                 catch ( Exception e )
                 {
@@ -283,25 +366,25 @@ public class FMUCHandler
         Log.debug("(room: '{}'): Stopping federation with remote node that we joined (if any).", room.getJID());
         final Set<JID> result = new HashSet<>();
 
-        if ( outboundJoinProgress == null ) {
+        if ( state.outboundJoinProgress == null ) {
             Log.trace("(room: '{}'): We are not in progress of joining a remote node. No need to abort such an effort.", room.getJID());
         } else {
-            Log.trace("(room: '{}'): Aborting the ongoing effort of joining remote node '{}'.", room.getJID(), outboundJoinProgress.getPeer());
+            Log.trace("(room: '{}'): Aborting the ongoing effort of joining remote node '{}'.", room.getJID(), state.outboundJoinProgress.getPeer());
             abortOutboundJoinProgress();
         }
 
-        if ( outboundJoin == null) {
+        if ( state.outboundJoin == null) {
             Log.trace("(room: '{}'): We did not join a remote node. No need to inform one that we have left.", room.getJID());
         } else {
-            Log.trace("(room: '{}'): Informing joined node '{}' that we are leaving the FMUC node set.", room.getJID(), outboundJoin.getPeer());
+            Log.trace("(room: '{}'): Informing joined node '{}' that we are leaving the FMUC node set.", room.getJID(), state.outboundJoin.getPeer());
 
             // Remove outboundJoin so that it's no longer send stanzas, and incoming stanzas are being treated as if from an unconnected entity.
             // We'll need to store some state to be able to process things later though.
-            final JID peer = outboundJoin.getPeer();
-            final Set<PendingCallback> pendingEcho = outboundJoin.pendingEcho;
-            final Set<JID> theirOccupants = outboundJoin.occupants;
+            final JID peer = state.outboundJoin.getPeer();
+            final Set<PendingCallback> pendingEcho = state.outboundJoin.pendingEcho;
+            final Set<JID> theirOccupants = state.outboundJoin.occupants;
 
-            outboundJoin = null;
+            state.outboundJoin = null;
 
             result.addAll( theirOccupants );
 
@@ -331,27 +414,9 @@ public class FMUCHandler
                 {
                     Log.trace("(room: '{}'): Informing joined node '{}' that occupant '{}' left the MUC.", room.getJID(), peer, occupantToLeave.getUserAddress());
 
-                    final Presence leave = occupantToLeave.getPresence(); // This returns a copy. Modifications will not be applied to the original.
-                    leave.setType(Presence.Type.unavailable);
-                    leave.setTo(new JID(peer.getNode(), peer.getDomain(), occupantToLeave.getNickname()));
-                    leave.setFrom(occupantToLeave.getOccupantJID());
+                    final Presence enriched = FMUCStanzas.generateLeaveStanza(occupantToLeave, peer);
 
-                    // Change (or add) presence information about roles and affiliations
-                    Element childElement = leave.getChildElement("x", "http://jabber.org/protocol/muc#user");
-                    if ( childElement == null )
-                    {
-                        childElement = leave.addChildElement("x", "http://jabber.org/protocol/muc#user");
-                    }
-                    Element item = childElement.element("item");
-                    if ( item == null )
-                    {
-                        item = childElement.addElement("item");
-                    }
-                    item.addAttribute("role", "none");
-
-                    final Presence enriched = enrichWithFMUCElement(leave, occupantToLeave.getReportedFmucAddress() != null ? occupantToLeave.getReportedFmucAddress() : occupantToLeave.getUserAddress());
-
-                    XMPPServer.getInstance().getPacketRouter().route(enriched);
+                    outbox.send(enriched);
                 } catch ( Exception e ) {
                     Log.warn("(room: '{}'): An exception occurred while informing joined node '{}' that occupant '{}' left the MUC.", room.getJID(), peer, occupantToLeave.getUserAddress(), e);
                 }
@@ -367,9 +432,9 @@ public class FMUCHandler
      */
     public synchronized void applyConfigurationChanges()
     {
-        if ( isStarted != (room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
-            Log.debug( "(room: '{}'): Changing availability of FMUC functionality to {}.", room.getJID(), (room.isFmucEnabled() && FMUC_ENABLED.getValue()) );
-            if ((room.isFmucEnabled() && FMUC_ENABLED.getValue())) {
+        if ( state.isStarted != (room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
+            Log.debug( "(room: '{}'): Changing availability of FMUC functionality to {}.", room.getJID(), (room.isFederationEnabled() && FMUC_ENABLED.getValue()) );
+            if ((room.isFederationEnabled() && FMUC_ENABLED.getValue())) {
                 startOutbound();
             } else {
                 stop();
@@ -378,18 +443,18 @@ public class FMUCHandler
         }
 
         final OutboundJoinConfiguration desiredConfig;
-        if ( room.getFmucOutboundNode() != null ) {
-            desiredConfig = new OutboundJoinConfiguration( room.getFmucOutboundNode(), room.getFmucOutboundMode() );
+        if ( room.getOutboundPeer() != null ) {
+            desiredConfig = new OutboundJoinConfiguration( room.getOutboundPeer(), room.getOutboundMode() );
         } else {
             desiredConfig = null;
         }
-        Log.debug("(room: '{}'): Changing outbound join configuration. Existing: {}, New: {}", room.getJID(), this.outboundJoinConfiguration, desiredConfig );
+        Log.debug("(room: '{}'): Changing outbound join configuration. Existing: {}, New: {}", room.getJID(), state.outboundJoinConfiguration, desiredConfig );
 
-        if ( this.outboundJoinProgress != null ) {
+        if ( state.outboundJoinProgress != null ) {
             if (desiredConfig == null) {
                 Log.trace( "(room: '{}'): Had, but now no longer has, outbound join configuration. Aborting ongoing federation attempt...", room.getJID() );
                 abortOutboundJoinProgress();
-            } else if ( this.outboundJoinProgress.getPeer().equals( desiredConfig.getPeer() ) ) {
+            } else if ( state.outboundJoinProgress.getPeer().equals( desiredConfig.getPeer() ) ) {
                 Log.trace( "(room: '{}'): New configuration matches peer that ongoing federation attempt is made with. Allowing attempt to continue.", room.getJID() );
             } else {
                 Log.trace( "(room: '{}'): New configuration targets a different peer that ongoing federation attempt is made with. Aborting attempt.", room.getJID() );
@@ -397,35 +462,35 @@ public class FMUCHandler
             }
         }
 
-        if ( this.outboundJoinConfiguration == null && desiredConfig != null ) {
+        if ( state.outboundJoinConfiguration == null && desiredConfig != null ) {
             Log.trace( "(room: '{}'): Did not, but now has, outbound join configuration. Starting federation...", room.getJID() );
-            this.outboundJoinConfiguration = desiredConfig;
+            state.outboundJoinConfiguration = desiredConfig;
             startOutbound();
-        } else if ( this.outboundJoinConfiguration != null && desiredConfig == null ) {
+        } else if ( state.outboundJoinConfiguration != null && desiredConfig == null ) {
             Log.trace( "(room: '{}'): Had, but now no longer has, outbound join configuration. Stopping federation...", room.getJID() );
-            this.outboundJoinConfiguration = desiredConfig;
+            state.outboundJoinConfiguration = desiredConfig;
             stopOutbound();
-        } else if ( this.outboundJoinConfiguration != null && desiredConfig != null ) {
-            if ( outboundJoin == null ) {
-                if ( this.outboundJoinConfiguration.equals(desiredConfig ) ) {
+        } else if ( state.outboundJoinConfiguration != null && desiredConfig != null ) {
+            if ( state.outboundJoin == null ) {
+                if ( state.outboundJoinConfiguration.equals(desiredConfig ) ) {
                     // no change
                 } else {
                     Log.trace( "(room: '{}'): Applying new configuration.", room.getJID() );
-                    this.outboundJoinConfiguration = desiredConfig;
+                    state.outboundJoinConfiguration = desiredConfig;
                     startOutbound();
                 }
             } else {
-                if ( outboundJoin.getConfiguration().equals( desiredConfig ) ) {
+                if ( state.outboundJoin.getConfiguration().equals( desiredConfig ) ) {
                     Log.trace( "(room: '{}'): New configuration matches configuration of established federation. Not applying any change.", room.getJID() );
                 } else {
                     Log.trace( "(room: '{}'): Already had outbound join configuration, now got a different config. Restarting federation...", room.getJID() );
                     stopOutbound();
-                    this.outboundJoinConfiguration = desiredConfig;
+                    state.outboundJoinConfiguration = desiredConfig;
                     startOutbound();
                 }
             }
         }
-        isStarted = true;
+        state.isStarted = true;
     }
 
     /**
@@ -444,7 +509,7 @@ public class FMUCHandler
      */
     public synchronized CompletableFuture<?> propagate( @Nonnull Packet stanza, @Nonnull MUCOccupant sender )
     {
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping FMUC propagation.", room.getJID() );
             return CompletableFuture.completedFuture(null);
         }
@@ -493,7 +558,7 @@ public class FMUCHandler
 
     protected synchronized Future<?> join(@Nonnull MUCOccupant occupantData, final boolean includeInbound, final boolean includeOutbound )
     {
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping FMUC join.", room.getJID() );
             return CompletableFuture.completedFuture(null);
         }
@@ -506,21 +571,21 @@ public class FMUCHandler
             propagateToOutbound = CompletableFuture.completedFuture(null);
         } else {
             // Do we need to initiate a new outbound federation (are we configured to have an outbound federation, but has one not been started yet?
-            if ( outboundJoinConfiguration != null) {
-                if ( outboundJoin == null ) {
-                    if ( outboundJoinProgress == null ) {
-                        Log.trace("(room: '{}'): FMUC configuration contains configuration for a remote MUC that needs to be joined: {}", room.getJID(), outboundJoinConfiguration.getPeer() );
+            if ( state.outboundJoinConfiguration != null) {
+                if ( state.outboundJoin == null ) {
+                    if ( state.outboundJoinProgress == null ) {
+                        Log.trace("(room: '{}'): FMUC configuration contains configuration for a remote MUC that needs to be joined: {}", room.getJID(), state.outboundJoinConfiguration.getPeer() );
                         // When a new federation is established, there's no need to explicitly propagate the join too - that's implicitly done as part of the initialization of the new federation.
                         propagateToOutbound = initiateFederationOutbound( occupantData );
                     } else {
-                        Log.debug("(room: '{}'): Received a FMUC 'join' request for a remote MUC that we're already in process of joining: {}", room.getJID(), outboundJoinConfiguration.getPeer() );
-                        return outboundJoinProgress.addToQueue( generateJoinStanza( occupantData ), occupantData ); // queue a new join stanza to be sent after the ongoing join completes.
+                        Log.debug("(room: '{}'): Received a FMUC 'join' request for a remote MUC that we're already in process of joining: {}", room.getJID(), state.outboundJoinConfiguration.getPeer() );
+                        return state.outboundJoinProgress.addToQueue( generateJoinStanza( occupantData ), occupantData ); // queue a new join stanza to be sent after the ongoing join completes.
                     }
                 }
                 else
                 {
                     // TODO Doesn't this imply some kind of problem - why would we be joining a MUC that we've already joined?
-                    Log.warn("(room: '{}'): FMUC configuration contains configuration for a remote MUC: {}. Federation with this MUC has already been established.", room.getJID(), outboundJoin.getPeer() );
+                    Log.warn("(room: '{}'): FMUC configuration contains configuration for a remote MUC: {}. Federation with this MUC has already been established.", room.getJID(), state.outboundJoin.getPeer() );
                     // propagate to existing the existing joined FMUC node (be blocking if master/slave mode!)
                     propagateToOutbound = propagateOutbound( generateJoinStanza( occupantData ), occupantData );
                 }
@@ -558,15 +623,15 @@ public class FMUCHandler
      */
     private CompletableFuture<?> initiateFederationOutbound( @Nonnull MUCOccupant occupantData )
     {
-        Log.debug("(room: '{}'): Attempting to establish federation by joining '{}', triggered by user '{}' (as '{}').", room.getJID(), outboundJoinConfiguration.getPeer(), occupantData.getUserAddress(), occupantData.getOccupantJID() );
+        Log.debug("(room: '{}'): Attempting to establish federation by joining '{}', triggered by user '{}' (as '{}').", room.getJID(), state.outboundJoinConfiguration.getPeer(), occupantData.getUserAddress(), occupantData.getOccupantJID() );
 
         final Presence joinStanza = enrichWithFMUCElement( generateJoinStanza( occupantData ), occupantData );
-        joinStanza.setFrom( new JID(room.getName(), room.getMUCService().getServiceDomain(), occupantData.getNickname() ) );
-        joinStanza.setTo( new JID(outboundJoinConfiguration.getPeer().getNode(), outboundJoinConfiguration.getPeer().getDomain(), occupantData.getNickname() ) );
+        joinStanza.setFrom( new JID(room.getName(), room.getServiceDomain(), occupantData.getNickname() ) );
+        joinStanza.setTo( new JID(state.outboundJoinConfiguration.getPeer().getNode(), state.outboundJoinConfiguration.getPeer().getDomain(), occupantData.getNickname() ) );
 
-        Log.trace("(room: '{}'): Registering a callback to be used when the federation request to '{}' has completed.", room.getJID(), outboundJoinConfiguration.getPeer() );
+        Log.trace("(room: '{}'): Registering a callback to be used when the federation request to '{}' has completed.", room.getJID(), state.outboundJoinConfiguration.getPeer() );
         final CompletableFuture<List<Packet>> result = new CompletableFuture<>();
-        final boolean mustBlock = outboundJoinConfiguration.getMode() == FMUCMode.MasterSlave;
+        final boolean mustBlock = state.outboundJoinConfiguration.getMode() == FMUCMode.MasterSlave;
         if ( !mustBlock ) {
             Log.trace("(room: '{}'): No need to wait for federation to complete before allowing the local user to join the room.", room.getJID() );
             result.complete( null );
@@ -574,10 +639,10 @@ public class FMUCHandler
             Log.trace("(room: '{}'): Federation needs to have been completed before allowing the local user to join the room.", room.getJID() );
         }
 
-        outboundJoinProgress = new OutboundJoinProgress(outboundJoinConfiguration.getPeer(), result );
+        state.outboundJoinProgress = new OutboundJoinProgress(state.outboundJoinConfiguration.getPeer(), result );
 
         Log.trace( "(room: '{}'): Sending FMUC join request: {}", room.getJID(), joinStanza.toXML() );
-        XMPPServer.getInstance().getPacketRouter().route(joinStanza);
+        outbox.send(joinStanza);
 
         return result;
     }
@@ -598,11 +663,11 @@ public class FMUCHandler
     {
         Log.trace("(room: '{}'): Propagate outbound, stanza: {}, sender: {}", room.getJID(), stanza, sender);
 
-        if ( outboundJoin == null )
+        if ( state.outboundJoin == null )
         {
-            if ( outboundJoinProgress != null ) {
+            if ( state.outboundJoinProgress != null ) {
                 Log.trace("(room: '{}'): Remote MUC joining in progress. Queuing outbound propagation until after the join has been established.", room.getJID());
-                return outboundJoinProgress.addToQueue( stanza, sender );
+                return state.outboundJoinProgress.addToQueue( stanza, sender );
             }
             else
             {
@@ -611,8 +676,8 @@ public class FMUCHandler
             }
         }
 
-        if ( !outboundJoin.wantsStanzasSentBy( sender ) ) {
-            Log.trace("(room: '{}'): Skipping outbound propagation to peer '{}', as this peer needs not be sent stanzas sent by '{}' (potentially because it's a master-master mode joined FMUC and the sender originates on that node).", room.getJID(), outboundJoin.getPeer(), sender );
+        if ( !state.outboundJoin.wantsStanzasSentBy( sender ) ) {
+            Log.trace("(room: '{}'): Skipping outbound propagation to peer '{}', as this peer needs not be sent stanzas sent by '{}' (potentially because it's a master-master mode joined FMUC and the sender originates on that node).", room.getJID(), state.outboundJoin.getPeer(), sender );
             return CompletableFuture.completedFuture(null);
         }
 
@@ -624,27 +689,27 @@ public class FMUCHandler
 
     private void doPropagateOutbound(@Nonnull Packet stanza, @Nonnull MUCOccupant sender, @Nonnull CompletableFuture<?> result )
     {
-        Log.debug("(room: '{}'): Propagating a stanza (type '{}') from user '{}' (as '{}') to the joined FMUC node {}.", room.getJID(), stanza.getClass().getSimpleName(), sender.getUserAddress(), sender.getOccupantJID(), outboundJoin.getPeer() );
+        Log.debug("(room: '{}'): Propagating a stanza (type '{}') from user '{}' (as '{}') to the joined FMUC node {}.", room.getJID(), stanza.getClass().getSimpleName(), sender.getUserAddress(), sender.getOccupantJID(), state.outboundJoin.getPeer() );
 
         final Packet enriched = enrichWithFMUCElement( stanza, sender );
-        enriched.setFrom( new JID(room.getName(), room.getMUCService().getServiceDomain(), sender.getNickname() ) );
-        enriched.setTo( new JID(outboundJoin.getPeer().getNode(), outboundJoin.getPeer().getDomain(), sender.getNickname() ) );
+        enriched.setFrom( new JID(room.getName(), room.getServiceDomain(), sender.getNickname() ) );
+        enriched.setTo( new JID(state.outboundJoin.getPeer().getNode(), state.outboundJoin.getPeer().getDomain(), sender.getNickname() ) );
 
         // When we're in a master-slave mode with the remote FMUC node that we're joining to, we must wait for it
         // to echo back the presence data, before we can distribute it in the local room.
-        final boolean mustBlock = outboundJoin.getMode() == FMUCMode.MasterSlave;
+        final boolean mustBlock = state.outboundJoin.getMode() == FMUCMode.MasterSlave;
         if ( !mustBlock ) {
-            Log.trace("(room: '{}'): No need to wait for an echo back from joined FMUC node {} of the propagation of stanza sent by user '{}' (as '{}').", room.getJID(), outboundJoin.getPeer(), sender.getUserAddress(), sender.getOccupantJID() );
+            Log.trace("(room: '{}'): No need to wait for an echo back from joined FMUC node {} of the propagation of stanza sent by user '{}' (as '{}').", room.getJID(), state.outboundJoin.getPeer(), sender.getUserAddress(), sender.getOccupantJID() );
             result.complete( null );
         } else {
-            Log.debug("(room: '{}'): An echo back from joined FMUC node {} of the propagation of stanza snet by user '{}' (as '{}') needs to be received before the join event can be propagated locally.", room.getJID(), outboundJoin.getPeer(), sender.getUserAddress(), sender.getOccupantJID() );
+            Log.debug("(room: '{}'): An echo back from joined FMUC node {} of the propagation of stanza snet by user '{}' (as '{}') needs to be received before the join event can be propagated locally.", room.getJID(), state.outboundJoin.getPeer(), sender.getUserAddress(), sender.getOccupantJID() );
 
             // register callback to complete this future when echo is received back.
-            outboundJoin.registerEchoCallback( enriched, result );
+            state.outboundJoin.registerEchoCallback( enriched, result );
         }
 
         // Send the outbound stanza.
-        XMPPServer.getInstance().getPacketRouter().route( enriched );
+        outbox.send( enriched );
     }
 
     /**
@@ -660,15 +725,15 @@ public class FMUCHandler
     private CompletableFuture<?> propagateInbound( @Nonnull Packet stanza, @Nonnull MUCOccupant sender )
     {
         Log.trace("(room: '{}'): Propagate inbound, stanza: {}, sender: {}", room.getJID(), stanza, sender);
-        if ( inboundJoins.isEmpty() )
+        if ( state.inboundJoins.isEmpty() )
         {
             Log.trace("(room: '{}'): No remote MUC joining us. No need to propagate inbound.", room.getJID());
             return CompletableFuture.completedFuture(null);
         }
 
-        Log.trace( "(room: '{}'): Propagating a stanza (type '{}') from user '{}' (as '{}') to the all {} joining FMUC nodes.", room.getJID(), stanza.getClass().getSimpleName(), sender.getUserAddress(), sender.getOccupantJID(), inboundJoins.size() );
+        Log.trace( "(room: '{}'): Propagating a stanza (type '{}') from user '{}' (as '{}') to the all {} joining FMUC nodes.", room.getJID(), stanza.getClass().getSimpleName(), sender.getUserAddress(), sender.getOccupantJID(), state.inboundJoins.size() );
 
-        for( final InboundJoin inboundJoin : inboundJoins.values() )
+        for( final InboundJoin inboundJoin : state.inboundJoins.values() )
         {
             if ( !inboundJoin.wantsStanzasSentBy( sender ) ) {
                 Log.trace("(room: '{}'): Skipping inbound propagation to peer '{}', as this peer needs not be sent stanzas sent by '{}' (potentially because it's a master-slave mode joined FMUC and the sender originates on that node).", room.getJID(), inboundJoin.getPeer(), sender );
@@ -679,7 +744,7 @@ public class FMUCHandler
             final Packet enriched = enrichWithFMUCElement( stanza, sender );
             enriched.setFrom( sender.getOccupantJID() );
             enriched.setTo( inboundJoin.getPeer() );
-            XMPPServer.getInstance().getPacketRouter().route( enriched );
+            outbox.send( enriched );
         }
         return CompletableFuture.completedFuture(null);
     }
@@ -696,24 +761,7 @@ public class FMUCHandler
      */
     private static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull MUCOccupant sender )
     {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        final JID from;
-        if ( sender.getOccupantJID().getResource() == null ) {
-            // This role represents the room itself as the sender. Rooms do not have a 'user' address.
-            from = sender.getOccupantJID();
-        } else {
-            from = sender.getUserAddress();
-        }
-        result.getElement().addElement( FMUC ).addAttribute( "from", from.toString() );
-
-        return result;
+        return FMUCStanzas.enrichWithFMUCElement( stanza, sender );
     }
 
     /**
@@ -728,17 +776,7 @@ public class FMUCHandler
      */
     private static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull JID sender )
     {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        result.getElement().addElement( FMUC ).addAttribute( "from", sender.toString() );
-
-        return result;
+        return FMUCStanzas.enrichWithFMUCElement( stanza, sender );
     }
 
     /**
@@ -752,13 +790,7 @@ public class FMUCHandler
      */
     public static <S extends Packet> S createCopyWithoutFMUC( S stanza )
     {
-        final S result = (S) stanza.createCopy();
-        final Iterator<Element> elementIterator = result.getElement().elementIterator(FMUC);
-        while (elementIterator.hasNext()) {
-            elementIterator.next();
-            elementIterator.remove();
-        }
-        return result;
+        return FMUCStanzas.strip( stanza );
     }
 
     /**
@@ -770,34 +802,16 @@ public class FMUCHandler
     private Presence generateJoinStanza( @Nonnull MUCOccupant occupantData )
     {
         Log.debug( "(room: '{}'): Generating a stanza that represents the joining of local user '{}' (as '{}').", room.getJID(), occupantData.getUserAddress(), occupantData.getOccupantJID() );
-        final Presence joinStanza = new Presence();
-        joinStanza.getElement().addElement(QName.get("x", "http://jabber.org/protocol/muc"));
-        final Element mucUser = joinStanza.getElement().addElement(QName.get("x", "http://jabber.org/protocol/muc#user"));
-        final Element mucUserItem = mucUser.addElement("item");
-        mucUserItem.addAttribute("affiliation", occupantData.getAffiliation().toString());
-        mucUserItem.addAttribute("role", occupantData.getRole().toString());
-
-        // Don't include the occupant's JID if the room is semi-anon and the new occupant is not a moderator
-        if (!room.canAnyoneDiscoverJID()) {
-            if (Role.moderator == occupantData.getRole()) {
-                mucUserItem.addAttribute("jid", occupantData.getUserAddress().toString());
-            }
-            else {
-                mucUserItem.addAttribute("jid", null);
-            }
-        }
-
-        return joinStanza;
+        return FMUCStanzas.generateJoinStanza( occupantData, !room.isSemiAnonymous() );
     }
 
     public synchronized void process( @Nonnull final Packet stanza )
     {
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) ) {
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) ) {
             Log.debug( "(room: '{}'): FMUC disabled, skipping processing of stanza: {}", room.getJID(), stanza.toXML() );
             if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
-                final IQ errorResult = IQ.createResultIQ( (IQ) stanza);
-                errorResult.setError(PacketError.Condition.service_unavailable);
-                XMPPServer.getInstance().getPacketRouter().route( errorResult );
+                final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
+                outbox.send( errorResult );
             }
             return;
         }
@@ -813,31 +827,31 @@ public class FMUCHandler
             throw new IllegalArgumentException( "Unable to process stanza that did not originate from a MUC room (the 'from' address has no node-part):" + stanza.toXML() );
         }
 
-        if ( outboundJoinProgress != null && outboundJoinProgress.getPeer().equals( remoteMUC ) && !outboundJoinProgress.isJoinComplete() )
+        if ( state.outboundJoinProgress != null && state.outboundJoinProgress.getPeer().equals( remoteMUC ) && !state.outboundJoinProgress.isJoinComplete() )
         {
             Log.trace("(room: '{}'): Received stanza from '{}' that is identified as outbound FMUC node for which a join is in progress.", room.getJID(), remoteMUC);
 
             Log.trace("(room: '{}'): Queueing stanza from '{}' as partial FMUC join response.", room.getJID(), remoteMUC);
-            outboundJoinProgress.addResponse(stanza);
+            state.outboundJoinProgress.addResponse(stanza);
 
-            if ( outboundJoinProgress.isJoinComplete() )
+            if ( state.outboundJoinProgress.isJoinComplete() )
             {
                 Log.debug("(room: '{}'): Received a complete FMUC join response from '{}'.", room.getJID(), remoteMUC);
                 finishOutboundJoin();
-                outboundJoinProgress = null;
+                state.outboundJoinProgress = null;
             }
         }
-        else if ( outboundJoin != null && outboundJoin.getPeer().equals( remoteMUC ) )
+        else if ( state.outboundJoin != null && state.outboundJoin.getPeer().equals( remoteMUC ) )
         {
             Log.trace("(room: '{}'): Received stanza from '{}' that is identified as outbound FMUC node.", room.getJID(), remoteMUC);
-            if ( stanza instanceof Presence && stanza.getElement().element(FMUC).element("left") != null ) {
+            if ( FMUCStanzas.isFMUCLeft( stanza ) ) {
                 processLeftInstruction( (Presence) stanza );
             } else {
-                outboundJoin.evaluateForCallbackCompletion(stanza);
+                state.outboundJoin.evaluateForCallbackCompletion(stanza);
                 processRegularMUCStanza( stanza );
             }
         }
-        else if ( inboundJoins.get( remoteMUC.asBareJID() ) != null )
+        else if ( state.inboundJoins.get( remoteMUC.asBareJID() ) != null )
         {
             Log.trace("(room: '{}'): Received stanza from '{}' that is identified as inbound FMUC node.", room.getJID(), remoteMUC);
             processRegularMUCStanza( stanza );
@@ -856,9 +870,8 @@ public class FMUCHandler
             } else {
                 Log.debug("(room: '{}'): Unable to process stanza from '{}'. Ignoring: {}", room.getJID(), remoteMUC, stanza.toXML() );
                 if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
-                    final IQ errorResult = IQ.createResultIQ( (IQ) stanza);
-                    errorResult.setError(PacketError.Condition.service_unavailable);
-                    XMPPServer.getInstance().getPacketRouter().route( errorResult );
+                    final IQ errorResult = FMUCStanzas.serviceUnavailable( (IQ) stanza);
+                    outbox.send( errorResult );
                 }
             }
         }
@@ -879,14 +892,14 @@ public class FMUCHandler
             throw new IllegalArgumentException( "Unable to process stanza that does not have FMUC data: " + stanza.toXML() );
         }
 
-        Log.trace("(room: '{}'): FMUC peer '{}' informed us that we left the FMUC set.", room.getJID(), outboundJoin.getPeer() );
+        Log.trace("(room: '{}'): FMUC peer '{}' informed us that we left the FMUC set.", room.getJID(), state.outboundJoin.getPeer() );
 
         // This *should* only occur after all of our local users have left the room. For good measure, send out
         // 'leave' for all occupants from the now disconnected FMUC node anyway.
-        makeRemoteOccupantLeaveRoom( outboundJoin.occupants );
+        makeRemoteOccupantLeaveRoom( state.outboundJoin.occupants );
 
-        outboundJoin = null;
-        outboundJoinProgress = null;
+        state.outboundJoin = null;
+        state.outboundJoinProgress = null;
     }
 
     /**
@@ -913,9 +926,9 @@ public class FMUCHandler
 
         // Distribute. Note that this will distribute both to the local node, as well as to all FMUC nodes in the FMUC set.
         if ( stanza instanceof Presence ) {
-            RemoteFMUCNode remoteFMUCNode = inboundJoins.get(remoteMUC);
-            if ( remoteFMUCNode == null && outboundJoin != null && remoteMUC.equals(outboundJoin.getPeer())) {
-                remoteFMUCNode = outboundJoin;
+            RemoteFMUCNode remoteFMUCNode = state.inboundJoins.get(remoteMUC);
+            if ( remoteFMUCNode == null && state.outboundJoin != null && remoteMUC.equals(state.outboundJoin.getPeer())) {
+                remoteFMUCNode = state.outboundJoin;
             }
             if ( remoteFMUCNode != null )
             {
@@ -932,13 +945,10 @@ public class FMUCHandler
                     // of the joined room to the bare JID of the joining room with an FMUC payload containing an element 'left'.
                     if ( remoteFMUCNode instanceof InboundJoin && remoteFMUCNode.occupants.isEmpty() ) {
                         Log.trace("(room: '{}'): Last occupant that joined on remote FMUC peer '{}' has now left the room. The peer has left the FMUC node set.", room.getJID(), remoteMUC );
-                        final Presence leaveFMUCSet = new Presence();
-                        leaveFMUCSet.setTo( remoteMUC );
-                        leaveFMUCSet.setFrom( room.getJID() );
-                        leaveFMUCSet.getElement().addElement( FMUC ).addElement( "left" );
-                        inboundJoins.remove(remoteMUC);
+                        final Presence leaveFMUCSet = FMUCStanzas.left( room.getJID(), remoteMUC, true );
+                        state.inboundJoins.remove(remoteMUC);
 
-                        XMPPServer.getInstance().getPacketRouter().route( leaveFMUCSet );
+                        outbox.send( leaveFMUCSet );
                     }
                 } else if ( isJoin ) {
                     Log.trace("(room: '{}'): Occupant '{}' joined room on remote FMUC peer '{}'", room.getJID(), author, remoteMUC );
@@ -969,41 +979,41 @@ public class FMUCHandler
 
     private void finishOutboundJoin()
     {
-        if ( outboundJoinProgress == null ) {
+        if ( state.outboundJoinProgress == null ) {
             throw new IllegalStateException( "Cannot finish outbound join from '" + room.getJID() + "' as none is in progress." );
         }
-        Log.trace("(room: '{}'): Finish setting up the outbound FMUC join with '{}'.", room.getJID(), outboundJoinProgress.getPeer() );
-        if ( !outboundJoinProgress.isJoinComplete() ) {
-            throw new IllegalStateException( "Cannot finish outbound join from '" + room.getJID()+"' to '"+ outboundJoinProgress.getPeer()+"', as it is not complete!" );
+        Log.trace("(room: '{}'): Finish setting up the outbound FMUC join with '{}'.", room.getJID(), state.outboundJoinProgress.getPeer() );
+        if ( !state.outboundJoinProgress.isJoinComplete() ) {
+            throw new IllegalStateException( "Cannot finish outbound join from '" + room.getJID()+"' to '"+ state.outboundJoinProgress.getPeer()+"', as it is not complete!" );
         }
 
-        List<OutboundJoinProgress.QueuedStanza> queued = outboundJoinProgress.purgeQueue();
-        if ( outboundJoinProgress.isRejected() )
+        List<OutboundJoinProgress.QueuedStanza> queued = state.outboundJoinProgress.purgeQueue();
+        if ( state.outboundJoinProgress.isRejected() )
         {
-            Log.trace("(room: '{}'): Notifying callback waiting for the complete FMUC join response from '{}' with a rejection.", room.getJID(), outboundJoinProgress.getPeer() );
-            final FMUCException rejection = new FMUCException(outboundJoinProgress.getRejectionMessage());
-            outboundJoinProgress.getCallback().completeExceptionally(rejection);
+            Log.trace("(room: '{}'): Notifying callback waiting for the complete FMUC join response from '{}' with a rejection.", room.getJID(), state.outboundJoinProgress.getPeer() );
+            final FMUCException rejection = new FMUCException(state.outboundJoinProgress.getRejectionMessage());
+            state.outboundJoinProgress.getCallback().completeExceptionally(rejection);
             queued.forEach( queuedStanza -> queuedStanza.future.completeExceptionally(rejection));
         }
         else
         {
-            Log.trace("(room: '{}'): Synchronizing state of local room with joined FMUC node '{}'.", room.getJID(), outboundJoinProgress.getPeer() );
-            outboundJoin = new OutboundJoin(outboundJoinConfiguration);
+            Log.trace("(room: '{}'): Synchronizing state of local room with joined FMUC node '{}'.", room.getJID(), state.outboundJoinProgress.getPeer() );
+            state.outboundJoin = new OutboundJoin(state.outboundJoinConfiguration);
 
             // Before processing the data in context of the local FMUC room, ensure that the FMUC metadata state is up-to-date.
-            for ( final Packet response : outboundJoinProgress.getResponses() ) {
+            for ( final Packet response : state.outboundJoinProgress.getResponses() ) {
                 if ( response instanceof Presence ) {
                     final JID occupantOnJoinedNode = getFMUCFromJID(response);
-                    outboundJoin.addOccupant( occupantOnJoinedNode );
+                    state.outboundJoin.addOccupant( occupantOnJoinedNode );
                 }
             }
 
             // Use a room role that can be used to identify the remote fmuc node (to prevent data from being echo'd back)
-            final MUCOccupant occupantData = MUCOccupant.createRoomSelfRepresentation(room);
-            occupantData.setReportedFmucAddress( outboundJoin.getPeer() );
+            final MUCOccupant occupantData = room.createRoomSelfRepresentation();
+            occupantData.setReportedFmucAddress( state.outboundJoin.getPeer() );
 
             // Use received data to augment state of the local room.
-            for ( final Packet response : outboundJoinProgress.getResponses() ) {
+            for ( final Packet response : state.outboundJoinProgress.getResponses() ) {
                 try
                 {
                     final List<Message> history = new LinkedList<>();
@@ -1021,8 +1031,8 @@ public class FMUCHandler
                 }
             }
 
-            Log.trace("(room: '{}'): Notifying callback waiting for the complete FMUC join response from '{}' with success.", room.getJID(), outboundJoinProgress.getPeer() );
-            outboundJoinProgress.getCallback().complete( null );
+            Log.trace("(room: '{}'): Notifying callback waiting for the complete FMUC join response from '{}' with success.", room.getJID(), state.outboundJoinProgress.getPeer() );
+            state.outboundJoinProgress.getCallback().complete( null );
 
             Log.trace("(room: '{}'): Sending {} stanza(s) that were queued, waiting for the complete FMUC join", room.getJID(), queued );
             for ( final OutboundJoinProgress.QueuedStanza queuedStanza : queued ) {
@@ -1057,24 +1067,11 @@ public class FMUCHandler
                 throw new IllegalArgumentException("Argument 'presence' should be an FMUC presence, but it does not appear to be: it is missing the FMUC child element.");
             }
 
-            Log.trace("(room: '{}'): Received history from joined FMUC node '{}'. Applying it locally.", room.getJID(), outboundJoinProgress.getPeer());
+            Log.trace("(room: '{}'): Received history from joined FMUC node '{}'. Applying it locally.", room.getJID(), state.outboundJoinProgress.getPeer());
 
             final JID userJID = new JID(fmuc.attributeValue("from"));
             final String nickname = message.getFrom().getResource();
-            Date sentDate;
-            final Element delay = message.getChildElement("delay", "urn:xmpp:delay");
-            if (delay != null) {
-                final String stamp = delay.attributeValue("stamp");
-                try {
-                    sentDate = new XMPPDateTimeFormat().parseString(stamp);
-                } catch (ParseException e) {
-                    Log.warn("Cannot parse 'stamp' from delay element in message as received in FMUC join: {}", message, e);
-                    sentDate = null;
-                }
-            } else {
-                sentDate = null;
-                Log.warn("Missing delay element in message received in FMUC join: {}", message);
-            }
+            final Date sentDate = FMUCStanzas.parseDelayStamp(message);
 
             final Message cleanedUpMessage = createCopyWithoutFMUC(message);
             final Message parsed = room.getRoomHistory().parseHistoricMessage(userJID.toString(), nickname, sentDate, cleanedUpMessage.getSubject(), cleanedUpMessage.getBody(), cleanedUpMessage.toXML());
@@ -1097,19 +1094,7 @@ public class FMUCHandler
      */
     public static JID getFMUCFromJID( @Nonnull final Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if ( fmuc == null ) {
-            throw new IllegalArgumentException( "Argument 'stanza' should be an FMUC stanza, but it does not appear to be: it is missing the FMUC child element." );
-        }
-
-        final String fromValue = fmuc.attributeValue( "from" );
-
-        if ( fromValue == null ) {
-            throw new IllegalArgumentException( "Argument 'stanza' should be a valid FMUC stanza, but it does not appear to be: it is missing a 'from' attribute value in the FMUC child element." );
-        }
-
-        final JID userJID = new JID( fromValue );
-        return userJID;
+        return FMUCStanzas.getFMUCFromJID( stanza );
     }
 
     /**
@@ -1127,7 +1112,6 @@ public class FMUCHandler
     private void makeRemoteOccupantJoinRoom( @Nonnull final Presence presence )
     {
         // FIXME: better input validation / better problem handling when remote node sends crappy data!
-        final Element mucUser = presence.getElement().element(QName.get("x","http://jabber.org/protocol/muc#user"));
         final Element fmuc = presence.getElement().element(FMUC);
         if ( fmuc == null ) {
             throw new IllegalArgumentException( "Argument 'presence' should be an FMUC presence, but it does not appear to be: it is missing the FMUC child element." );
@@ -1138,35 +1122,13 @@ public class FMUCHandler
 
         Log.debug( "(room: '{}'): Occupant on remote peer '{}' joins the room with nickname '{}'.", room.getJID(), remoteMUC, nickname );
 
-        Role role;
-        if ( mucUser != null && mucUser.element("item") != null && mucUser.element("item").attributeValue("role") != null ) {
-            try {
-                role = Role.valueOf(mucUser.element("item").attributeValue("role"));
-            } catch ( IllegalArgumentException e ) {
-                Log.info( "Cannot parse role as received in FMUC join, using default role instead: {}", presence, e );
-                role = Role.participant;
-            }
-        } else {
-            Log.info( "Cannot parse role as received in FMUC join, using default role instead: {}", presence );
-            role = Role.participant;
-        }
+        final Role role = FMUCStanzas.parseRole( presence );
 
-        Affiliation affiliation;
-        if ( mucUser != null && mucUser.element("item") != null && mucUser.element("item").attributeValue("affiliation") != null ) {
-            try {
-                affiliation = Affiliation.valueOf(mucUser.element("item").attributeValue("affiliation"));
-            } catch ( IllegalArgumentException e ) {
-                Log.info( "Cannot parse affiliation as received in FMUC join, using default role instead: {}", presence, e );
-                affiliation = Affiliation.none;
-            }
-        } else {
-            Log.info( "Cannot parse affiliation as received in FMUC join, using default role instead: {}", presence );
-            affiliation = Affiliation.none;
-        }
+        final Affiliation affiliation = FMUCStanzas.parseAffiliation( presence );
 
         final JID userJID = getFMUCFromJID( presence );
 
-        final MUCOccupant joinOccupantData = new MUCOccupant(room, nickname, role, affiliation, userJID, createCopyWithoutFMUC(presence));
+        final MUCOccupant joinOccupantData = room.createOccupant(nickname, role, affiliation, userJID, createCopyWithoutFMUC(presence));
 
         joinOccupantData.setReportedFmucAddress( userJID );
 
@@ -1207,12 +1169,7 @@ public class FMUCHandler
                     continue;
                 }
 
-                final Presence leave = new Presence();
-                leave.setType(Presence.Type.unavailable);
-                leave.setTo(occupantData.getOccupantJID());
-                leave.setFrom(occupantData.getUserAddress());
-                leave.setStatus("FMUC node disconnect");
-                final Presence enriched = enrichWithFMUCElement( leave, occupantData.getReportedFmucAddress() );
+                final Presence enriched = FMUCStanzas.generateDisconnectLeaveStanza( occupantData );
 
                 makeRemoteOccupantLeaveRoom( enriched );
             }
@@ -1269,13 +1226,13 @@ public class FMUCHandler
             throw new IllegalArgumentException( "Expected argument 'joiningPeer' to be a bare JID, but it was not: " + joiningPeer );
         }
 
-        if ( !(room.isFmucEnabled() && FMUC_ENABLED.getValue()) )
+        if ( !(room.isFederationEnabled() && FMUC_ENABLED.getValue()) )
         {
             Log.info( "(room: '{}'): Rejecting join request of remote joining peer '{}': FMUC functionality is not enabled.", room.getJID(), joiningPeer );
             throw new FMUCException( "FMUC functionality is not enabled." );
         }
 
-        if ( this.outboundJoinConfiguration != null && joiningPeer.equals(this.outboundJoinConfiguration.getPeer()) ) {
+        if ( state.outboundJoinConfiguration != null && joiningPeer.equals(state.outboundJoinConfiguration.getPeer()) ) {
             Log.info( "(room: '{}'): Rejecting join request of remote joining peer '{}': The local, joined node is set up to federate with the joining node (cannot have circular federation).", room.getJID(), joiningPeer );
             throw new FMUCException( "The joined node is set up to federate with the joining node (cannot have circular federation)." );
         }
@@ -1292,14 +1249,8 @@ public class FMUCHandler
     private void rejectJoiningFMUCNode( @Nonnull final Presence joinRequest, @Nullable final String rejectionMessage )
     {
         Log.trace("(room: '{}'): Rejecting FMUC join request from '{}'.", room.getJID(), joinRequest.getFrom().asBareJID() );
-        final Presence rejection = new Presence();
-        rejection.setTo( joinRequest.getFrom() );
-        rejection.setFrom( this.room.getJID() );
-        final Element rejectEl = rejection.addChildElement( FMUC.getName(), FMUC.getNamespaceURI() ).addElement("reject");
-        if ( rejectionMessage != null && !rejectionMessage.trim().isEmpty() ) {
-            rejectEl.setText( rejectionMessage );
-        }
-        XMPPServer.getInstance().getPacketRouter().route( rejection );
+        final Presence rejection = FMUCStanzas.reject( this.room.getJID(), joinRequest.getFrom(), rejectionMessage );
+        outbox.send( rejection );
     }
 
     /**
@@ -1314,7 +1265,7 @@ public class FMUCHandler
         final InboundJoin inboundJoin = new InboundJoin(joiningPeer);
         final JID occupant = getFMUCFromJID(joinRequest);
         inboundJoin.addOccupant( occupant );
-        inboundJoins.put(joiningPeer, inboundJoin); // TODO make thread safe.
+        state.inboundJoins.put(joiningPeer, inboundJoin); // TODO make thread safe.
         afterJoinSendOccupants( joiningPeer );
         afterJoinSendHistory( joiningPeer );
         afterJoinSendSubject( joiningPeer );
@@ -1335,18 +1286,9 @@ public class FMUCHandler
                 continue;
             }
 
-            // TODO can we use occupant.getPresence() for this?
-            // TODO do we need to worry about who we're exposing data to?
-            final Presence presence = new Presence();
-            presence.setFrom( occupant.getOccupantJID() );
-            presence.setTo( joiningPeer );
-            final Presence enriched = enrichWithFMUCElement( presence, occupant );
-            final Element xitem = enriched.addChildElement( "x", "http://jabber.org/protocol/muc#user" ).addElement( "item" );
-            xitem.addAttribute( "affiliation", occupant.getAffiliation().toString() );
-            xitem.addAttribute( "role", occupant.getRole().toString() );
-            xitem.addAttribute( "jid", occupant.getOccupantJID().toString() );
+            final Presence enriched = FMUCStanzas.generateOccupantPresence( occupant, joiningPeer );
 
-            XMPPServer.getInstance().getPacketRouter().route( enriched );
+            outbox.send( enriched );
         }
     }
 
@@ -1366,16 +1308,9 @@ public class FMUCHandler
             // depend on having a MUCOccupant for it.
             final Message oldMessage = history.next();
 
-            final JID originalAuthorUserAddress = oldMessage.getFrom();
-            final JID originalAuthorRoleAddress = new JID( room.getJID().getNode(), room.getJID().getDomain(), originalAuthorUserAddress.getResource() );
+            final Message enriched = FMUCStanzas.generateStoredMessage( oldMessage, room.getJID(), joiningPeer );
 
-            final Message enriched = enrichWithFMUCElement( oldMessage, originalAuthorUserAddress );
-
-            // Correct the addressing of the stanza.
-            enriched.setFrom( originalAuthorRoleAddress );
-            enriched.setTo( joiningPeer );
-
-            XMPPServer.getInstance().getPacketRouter().route( enriched );
+            outbox.send( enriched );
         }
     }
 
@@ -1390,83 +1325,46 @@ public class FMUCHandler
         // TODO can org.jivesoftware.openfire.muc.spi.MUCRoom.sendRoomSubjectAfterJoin be re-used?
         Message roomSubject = room.getSubjectStanza();
         if (roomSubject == null) {
-            // 7.2.15 If there is no subject set, the room MUST return an empty <subject/> element.
-            roomSubject = new Message();
-            roomSubject.setFrom( room.getJID() );
-            roomSubject.setType( Message.Type.groupchat );
-            roomSubject.setID( UUID.randomUUID().toString() );
-            roomSubject.getElement().addElement( "subject" );
+            roomSubject = FMUCStanzas.generateEmptySubject( room.getJID() );
         }
 
-        final JID originalAuthorUserAddress = roomSubject.getFrom();
-        final JID originalAuthorRoleAddress = new JID( room.getJID().getNode(), room.getJID().getDomain(), originalAuthorUserAddress.getResource() );
+        final Message enriched = FMUCStanzas.generateStoredMessage( roomSubject, room.getJID(), joiningPeer );
 
-        final Message enriched = enrichWithFMUCElement( roomSubject, originalAuthorUserAddress );
-
-        // Correct the addressing of the stanza.
-        enriched.setFrom( originalAuthorRoleAddress );
-        enriched.setTo( joiningPeer );
-
-        XMPPServer.getInstance().getPacketRouter().route( enriched );
+        outbox.send( enriched );
     }
 
     public static boolean isSubject( @Nonnull final Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result = stanza instanceof Message && stanza.getElement().element("subject") != null;
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a MUC subject.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
+        return FMUCStanzas.isSubject( stanza );
     }
 
     public static boolean isFMUCReject( @Nonnull final Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result = stanza instanceof Presence && fmuc.element("reject") != null;
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a FMUC join reject.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
+        return FMUCStanzas.isFMUCReject( stanza );
     }
 
     public static boolean isFMUCJoinRequest( @Nonnull Packet stanza )
     {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result =
-            (stanza instanceof Presence) &&
-                stanza.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc") ) != null &&
-                stanza.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc#user") ) != null;
-
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a FMUC join request.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
+        return FMUCStanzas.isFMUCJoinRequest( stanza );
     }
 
     public OutboundJoin getOutboundJoin() {
-        return outboundJoin;
+        return state.outboundJoin;
     }
 
     public OutboundJoinProgress getOutboundJoinProgress() {
-        return outboundJoinProgress;
+        return state.outboundJoinProgress;
     }
 
     public Collection<InboundJoin> getInboundJoins() {
-        return inboundJoins.values();
+        return state.inboundJoins.values();
     }
 
     public void abortOutboundJoinProgress()
     {
-        if ( outboundJoinProgress != null ) {
-            outboundJoinProgress.abort();
-            outboundJoinProgress = null;
+        if ( state.outboundJoinProgress != null ) {
+            state.outboundJoinProgress.abort();
+            state.outboundJoinProgress = null;
         }
     }
 

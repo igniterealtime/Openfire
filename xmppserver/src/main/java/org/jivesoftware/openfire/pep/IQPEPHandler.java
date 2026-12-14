@@ -670,15 +670,23 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         if (pepService != null) {
             final NodeSubscription newSubscription = createSubscriptionToPEPService(pepService, subscriberJID, authorizerJID);
 
-            // Delete any leaf node subscriptions the subscriber may have already
-            // had (since a subscription to the PEP service, and thus its leaf PEP
-            // nodes, would be duplicating publish notifications from previous leaf
-            // node subscriptions).
+            // Delete any root node or leaf node subscriptions the subscriber may already have had (other than the
+            // one that was just created above), since a subscription to the PEP service, and thus its leaf PEP
+            // nodes, would be duplicating publish notifications from those previously existing subscriptions.
+            // Note that the root node is not included in pepService.getNodes(), so it needs to be checked
+            // separately from the (child/leaf) nodes that are returned by that method.
             CollectionNode rootNode = pepService.getRootCollectionNode();
+            for (NodeSubscription subscription : rootNode.getSubscriptions(subscriberJID)) {
+                if (subscription != newSubscription) {
+                    rootNode.cancelSubscription(subscription);
+                }
+            }
             for (Node node : pepService.getNodes()) {
                 if (rootNode.isChildNode(node)) {
                     for (NodeSubscription subscription : node.getSubscriptions(subscriberJID)) {
-                        node.cancelSubscription(subscription);
+                        if (subscription != newSubscription) {
+                            node.cancelSubscription(subscription);
+                        }
                     }
                 }
             }

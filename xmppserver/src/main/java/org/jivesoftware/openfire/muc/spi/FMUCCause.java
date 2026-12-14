@@ -60,6 +60,8 @@ final class FMUCCause
     static final String JOIN_TIMEOUT = "no complete answer within the join timeout";
     static final String LINK_TIMEOUT = "the link timeout passed without the federation being re-established";
     static final String SEND_QUEUE_FULL = "too many stanzas waited to be sent to the other server";
+    static final String OUTGOING_SESSION_ENDED = "the connection to the other server ended with stanzas unconfirmed";
+    static final String DROPPED_UNACKNOWLEDGED = "a stanza that the other server did not acknowledge was dropped";
     static final String REFUSED = "refused";
 
     /**
@@ -87,6 +89,8 @@ final class FMUCCause
         FIXED.put(JOIN_TIMEOUT, "join_timeout");
         FIXED.put(LINK_TIMEOUT, "link_timeout");
         FIXED.put(SEND_QUEUE_FULL, "send_queue_full");
+        FIXED.put(OUTGOING_SESSION_ENDED, "outgoing_session_ended");
+        FIXED.put(DROPPED_UNACKNOWLEDGED, "dropped_unacknowledged");
         FIXED.put(REFUSED, "refused");
     }
 

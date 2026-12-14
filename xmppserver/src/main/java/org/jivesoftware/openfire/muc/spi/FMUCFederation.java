@@ -207,6 +207,13 @@ final class FMUCFederation implements Serializable
     private Instant firstUncoveredSentAt;
 
     /**
+     * When the first stanza was sent that the peer has not confirmed: the first sent since the link was last Confirmed.
+     * Null while the link is Confirmed. Unlike {@link #firstUncoveredSentAt}, it stays set while the probe that covers
+     * the stanza awaits its answer.
+     */
+    private Instant unconfirmedSince;
+
+    /**
      * Creates a federation that is not federated.
      *
      * @param peer the address of the other room.
@@ -272,8 +279,10 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Returns the time at which the peer last confirmed the link: the time at which an answered probe was sent, or
-     * the time at which a join completed.
+     * Returns the time at which the peer last confirmed the link: the time at which an answered probe was sent or, on
+     * the joined side, the time at which the peer last joined. On the joining side a join that completes does not set
+     * it: the room sends its catch-up after the join, and what it sends back after a later failure is selected by this
+     * time (R63), so it moves only when a probe that was sent after the catch-up is answered.
      *
      * @return the time, or null when the peer never confirmed.
      */
@@ -429,8 +438,9 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Records that a join completed: the phase becomes Federated, the link Confirmed, the retry interval is reset and
-     * the link deadline is cleared. Sets the time last confirmed to now.
+     * Records that a join completed: the phase becomes Federated, nothing awaits confirmation, the retry interval is
+     * reset and the link deadline is cleared. On the joined side the time last confirmed becomes now. On the joining
+     * side it is left as it was (see {@link #getLastConfirmed()}).
      *
      * @param now the current time.
      * @return the time last confirmed as it was before this call, or null when there was none.
@@ -442,8 +452,9 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Makes the federation Federated with its link Confirmed as of now, and resets the retry interval and the probes.
-     * The link deadline is left as it is.
+     * Makes the federation Federated with nothing awaiting confirmation, and resets the retry interval and the probes.
+     * The link deadline is left as it is. On the joined side the time last confirmed becomes now: the peer's request
+     * arrived, and nothing that this room sent before it is sent back. On the joining side it is left as it was.
      *
      * @param now the current time.
      * @return the time last confirmed as it was before this call, or null when there was none.
@@ -452,9 +463,12 @@ final class FMUCFederation implements Serializable
         final Instant before = lastConfirmed;
         phase = Phase.FEDERATED;
         link = Link.CONFIRMED;
+        unconfirmedSince = null;
         retryInterval = null;
         nextAttempt = null;
-        lastConfirmed = now;
+        if (role == Role.JOINED) {
+            lastConfirmed = now;
+        }
         supervisor.joinEnded();
         clearProbes();
         return before;
@@ -607,6 +621,9 @@ final class FMUCFederation implements Serializable
         if (firstUncoveredSentAt == null) {
             firstUncoveredSentAt = now;
         }
+        if (unconfirmedSince == null) {
+            unconfirmedSince = now;
+        }
         link = Link.CONFIRMING;
         return List.of(new Send(stanza.toXML()));
     }
@@ -687,6 +704,8 @@ final class FMUCFederation implements Serializable
         supervisor.clearLinkDeadline();
         lastConfirmed = sentAt;
         link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
+        // What is still unconfirmed was sent after the probe.
+        unconfirmedSince = firstUncoveredSentAt;
         return false;
     }
 
@@ -889,50 +908,52 @@ final class FMUCFederation implements Serializable
     }
 
     /**
-     * Records that a server-to-server session with the peer's server closed (R58). A Federated federation for which no
-     * probe awaits its answer probes the link at once, so that a peer whose server stopped or crashed is found out
-     * without waiting for the probe interval. The probe awaits its answer as any other: unanswered within the probe
-     * timeout it is a failure (R55), answered it confirms the link (R54). In any other phase nothing is done.
+     * Records that a server-to-server session with the peer's server closed, or ended.
+     *
+     * A session of either direction that closed (R58): a Federated federation for which no probe awaits its answer
+     * probes the link at once, so that a peer whose server stopped or crashed is found out without waiting for the
+     * probe interval. The probe awaits its answer as any other: unanswered within the probe timeout it is a failure
+     * (R55), answered it confirms the link (R54).
+     *
+     * The outgoing session, which carries what the room sends: a hold that its detachment began ends (R90), and a probe
+     * that awaits its answer and was held by the session while it was detached is lost with it. A Federated
+     * federation, or a Waiting one that probes before it joins again, sends a new probe at once in its place, whose
+     * probe timeout counts from now.
+     *
+     * The outgoing session ended, rather than only lost a connection that Stream Management may replace: whatever went
+     * over it and that the peer has not confirmed may be lost with it, and an answer to a probe sent now would come
+     * over a new connection and confirm it all the same. A Federated federation with anything unconfirmed is therefore
+     * interrupted (R55), so that a join repairs it. With nothing unconfirmed, nothing can be lost: a probe that awaits
+     * its answer went over the session that ended, and a new one is sent at once in its place.
+     *
+     * This server closed that outgoing session because a probe sent over it went unanswered (R91), which ends it: only
+     * what was sent no later than that close went over the closed connection. A federation is interrupted when
+     * something that it sent by then is unconfirmed, and a probe that awaits its answer is replaced when it was sent by
+     * then, so that several rooms federated with rooms of one server do not each wait out the probe timeout on a
+     * connection that one of them found stalled. A further notice of the same close finds nothing sent by then, and
+     * changes nothing.
+     *
+     * In any other phase nothing is done.
      *
      * @param now the current time.
-     * @return the actions to carry out: a SendProbe, or nothing.
-     */
-    List<Action> serverSessionClosed(Instant now) {
-        return serverSessionClosed(now, false);
-    }
-
-    /**
-     * Records that a server-to-server session with the peer's server closed, as {@link #serverSessionClosed(Instant)}
-     * does. When the session was the outgoing one, which carries what the room sends, a hold that its detachment began
-     * ends (R90), and a probe that awaits its answer and was held by the session while it was detached is lost with
-     * it: a Federated federation, or a Waiting one that probes before it joins again, sends a new probe at once in its
-     * place, whose probe timeout counts from now.
-     *
-     * @param now the current time.
-     * @param outgoing whether the session that closed was the outgoing session of this server.
-     * @return the actions to carry out: a SendProbe, or nothing.
-     */
-    List<Action> serverSessionClosed(Instant now, boolean outgoing) {
-        return serverSessionClosed(now, outgoing, null);
-    }
-
-    /**
-     * Records that a server-to-server session with the peer's server closed, as
-     * {@link #serverSessionClosed(Instant, boolean)} does. When this server closed that outgoing session because a probe
-     * sent over it went unanswered (R91), a probe that awaits its answer and was sent no later than that close went
-     * over the closed connection, and is lost with it too: it is replaced by a new probe at once, which goes over a new
-     * connection, so that several rooms federated with rooms of one server do not each wait out the probe timeout on a
-     * connection that one of them found stalled.
-     *
-     * @param now the current time.
-     * @param outgoing whether the session that closed was the outgoing session of this server.
+     * @param outgoing whether the session was the outgoing session of this server.
      * @param closedForStallAt when this server closed the session because a probe went unanswered, or null when it
      * closed for any other reason.
-     * @return the actions to carry out: a SendProbe, or nothing.
+     * @param ended whether the session ended; false when only its connection closed, which Stream Management may
+     * replace by resuming the session.
+     * @param s the settings.
+     * @return the actions to carry out: a SendProbe, an Interrupted, or nothing.
      */
-    List<Action> serverSessionClosed(Instant now, boolean outgoing, Instant closedForStallAt) {
-        final boolean probeLost = outgoing && (supervisor.outgoingSessionEnded(now)
-            | (closedForStallAt != null && supervisor.isProbeSentBy(closedForStallAt)));
+    List<Action> serverSessionClosed(Instant now, boolean outgoing, Instant closedForStallAt, boolean ended, FMUCSettings s) {
+        final boolean outgoingEnded = outgoing && (ended || closedForStallAt != null);
+        if (outgoingEnded && phase == Phase.FEDERATED && link == Link.CONFIRMING && unconfirmedSince != null
+            && (closedForStallAt == null || !unconfirmedSince.isAfter(closedForStallAt))) {
+            supervisor.outgoingSessionEnded(now);
+            return interrupt(FMUCCause.OUTGOING_SESSION_ENDED, now, s);
+        }
+        final boolean sentOverTheSessionThatEnded = outgoingEnded && supervisor.hasPendingProbe()
+            && (closedForStallAt == null || supervisor.isProbeSentBy(closedForStallAt));
+        final boolean probeLost = outgoing && (supervisor.outgoingSessionEnded(now) | sentOverTheSessionThatEnded);
         if (phase == Phase.FEDERATED && (probeLost || !supervisor.hasPendingProbe())) {
             return List.of(probe(now));
         }

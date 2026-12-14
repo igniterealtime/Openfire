@@ -289,8 +289,8 @@ public class FMUCFederationTest
         assertAll(
             () -> assertNull(before, "a federation that was never confirmed must report no earlier time of confirmation"),
             () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "a completed join makes the federation Federated"),
-            () -> assertEquals(Link.CONFIRMED, federation.getLink(), "a completed join confirms the link"),
-            () -> assertEquals(now, federation.getLastConfirmed(), "the time last confirmed must be the time the join completed"),
+            () -> assertEquals(Link.CONFIRMED, federation.getLink(), "a completed join leaves nothing awaiting confirmation"),
+            () -> assertNull(federation.getLastConfirmed(), "on the joining side a completed join must not set the time last confirmed: what the room sends back is sent after it, and only an answered probe shows that it arrived"),
             () -> assertNull(federation.getNextAttempt(), "a federated federation has no attempt scheduled"),
             () -> assertNull(federation.getLinkDeadline(), "a federated federation has no link deadline"));
     }
@@ -311,10 +311,11 @@ public class FMUCFederationTest
 
     @Test
     @Tag("fmuc-R63")
-    public void testCompletedJoinReturnsTheTimeLastConfirmedBeforeIt() {
+    public void testCompletedJoinOfTheJoiningSideLeavesTheTimeLastConfirmedAsItWas() {
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
-        final Instant firstJoin = now;
+        final Instant probeSent = probeAfterAStanza(federation);
+        federation.probeAnswered(pendingProbeId, now);
         now = now.plusSeconds(300);
         federation.failure("probe not answered", now, S);
         now = now.plusSeconds(5);
@@ -326,8 +327,41 @@ public class FMUCFederationTest
 
         // Assert
         assertAll(
-            () -> assertEquals(firstJoin, before, "a completed join must return the time last confirmed as it stood before this join: what the joining node sends back is selected by it"),
-            () -> assertEquals(now, federation.getLastConfirmed(), "the time last confirmed must then be the time this join completed"));
+            () -> assertEquals(probeSent, before, "a completed join must return the time last confirmed as it stood before this join: what the joining node sends back is selected by it"),
+            () -> assertEquals(probeSent, federation.getLastConfirmed(), "the join completing must not move the time last confirmed: a second failure before the catch-up is confirmed must send the same messages back again"));
+    }
+
+    @Test
+    @Tag("fmuc-R63")
+    public void testProbeAnsweredAfterACompletedJoinSetsTheTimeLastConfirmed() {
+        // Arrange
+        final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
+        federation.joinRequested(now, S);
+        now = now.plusSeconds(2);
+        federation.joinCompleted(now);
+        federation.received(now, null);
+
+        // Act: the catch-up is sent, and the probe that follows it is answered.
+        final Instant probeSent = probeAfterAStanza(federation);
+        now = now.plusSeconds(1);
+        federation.probeAnswered(pendingProbeId, now);
+
+        // Assert
+        assertEquals(probeSent, federation.getLastConfirmed(), "the first probe answered after the join sets the time last confirmed to the time it was sent, which is after the catch-up");
+    }
+
+    @Test
+    @Tag("fmuc-R54")
+    public void testCompletedJoinOfTheJoinedSideSetsTheTimeLastConfirmed() {
+        // Arrange
+        final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINED);
+        now = now.plusSeconds(2);
+
+        // Act
+        federation.joinCompleted(now);
+
+        // Assert
+        assertEquals(now, federation.getLastConfirmed(), "on the joined side the join request shows that the link works, as of its arrival");
     }
 
     @Test
@@ -996,8 +1030,14 @@ public class FMUCFederationTest
         federation.stanzaToSend(stanza("one"), now, S);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
+        pendingProbeId = idOf(probes.get(0));
         return probes.get(0).at();
     }
+
+    /**
+     * The id of the probe that {@link #probeAfterAStanza(FMUCFederation)} last had sent.
+     */
+    private String pendingProbeId;
 
     @Test
     @Tag("fmuc-R91")
@@ -1090,20 +1130,30 @@ public class FMUCFederationTest
             () -> assertFalse(closes.get(0).at().isBefore(detachedAt.plus(hold).plus(S.probeTimeout())), "nothing is closed while the hold lasts, nor before the probe timeout has passed since it ended"));
     }
 
+    /**
+     * A Federated joining side with nothing unconfirmed, whose idle link was probed: the probe awaits its answer.
+     */
+    private FMUCFederation federatedWithAnIdleProbePending() {
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        final List<Timed> probes = of(elapse(federation, S.probeInterval().plusSeconds(2), S), FMUCFederation.SendProbe.class);
+        assertEquals(1, probes.size(), "scenario: an idle link must be probed");
+        assertEquals(Link.CONFIRMED, federation.getLink(), "scenario: nothing that the room sent is unconfirmed");
+        return federation;
+    }
+
     @Test
     @Tag("fmuc-R91")
-    public void testProbeSentBeforeTheSessionWasClosedForAStallIsSentAgain() {
-        // Arrange: another room's probe timed out, and this server closed the outgoing session that this room's probe
-        // was sent over.
-        final FMUCFederation federation = federated(Role.JOINING, S);
-        probeAfterAStanza(federation);
+    public void testProbeThatCoversNothingSentBeforeTheSessionWasClosedForAStallIsSentAgain() {
+        // Arrange: another room's probe timed out, and this server closed the outgoing session that this room's idle
+        // probe was sent over.
+        final FMUCFederation federation = federatedWithAnIdleProbePending();
         now = now.plusSeconds(5);
         final Instant closedAt = now;
         now = now.plusSeconds(1);
 
         // Act
-        final List<Action> onTheClose = federation.serverSessionClosed(now, true, closedAt);
-        final List<Action> onASecondNoticeOfTheSameClose = federation.serverSessionClosed(now, true, closedAt);
+        final List<Action> onTheClose = federation.serverSessionClosed(now, true, closedAt, true, S);
+        final List<Action> onASecondNoticeOfTheSameClose = federation.serverSessionClosed(now, true, closedAt, true, S);
         final List<Timed> later = elapse(federation, S.probeTimeout().minusSeconds(2), S);
 
         // Assert
@@ -1116,6 +1166,104 @@ public class FMUCFederationTest
 
     @Test
     @Tag("fmuc-R91")
+    @Tag("fmuc-R55")
+    public void testStanzasUnconfirmedWhenTheSessionWasClosedForAStallInterruptTheFederation() {
+        // Arrange: this room's stanza, and the probe that covers it, went over the session that another room's probe
+        // found stalled.
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        probeAfterAStanza(federation);
+        now = now.plusSeconds(5);
+        final Instant closedAt = now;
+        now = now.plusSeconds(1);
+
+        // Act
+        final List<Action> onTheClose = federation.serverSessionClosed(now, true, closedAt, true, S);
+        final List<Action> onASecondNoticeOfTheSameClose = federation.serverSessionClosed(now, true, closedAt, true, S);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, actionsOf(onTheClose, FMUCFederation.Interrupted.class).size(), "what went over the closed connection unconfirmed may be lost with it: the federation is interrupted: " + onTheClose),
+            () -> assertTrue(actionsOf(onTheClose, FMUCFederation.SendProbe.class).isEmpty(), "the probe is not sent again: its answer would come over a new connection, and confirm what went over the old one"),
+            () -> assertEquals(Phase.WAITING, federation.getPhase(), "the joining side joins again"),
+            () -> assertTrue(onASecondNoticeOfTheSameClose.isEmpty(), "a further notice of the same close changes nothing: " + onASecondNoticeOfTheSameClose));
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testStanzaSentAfterTheSessionWasClosedForAStallDoesNotInterruptTheFederation() {
+        // Arrange: the session was closed, and the room then sent a stanza, which went over a new connection.
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        final Instant closedAt = now;
+        now = now.plusSeconds(1);
+        federation.stanzaToSend(stanza("one"), now, S);
+
+        // Act: the notice of the close reaches the room late.
+        final List<Action> actions = federation.serverSessionClosed(now.plusSeconds(1), true, closedAt, true, S);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(actionsOf(actions, FMUCFederation.Interrupted.class).isEmpty(), "nothing unconfirmed went over the closed connection: " + actions),
+            () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "the federation stands"));
+    }
+
+    @Test
+    @Tag("fmuc-R55")
+    public void testOutgoingSessionThatEndsWithAStanzaUnconfirmedInterruptsBothSides() {
+        // Arrange
+        final FMUCFederation joining = federated(Role.JOINING, S);
+        final FMUCFederation joined = federated(Role.JOINED, S);
+        joining.stanzaToSend(stanza("one"), now, S);
+        joined.stanzaToSend(stanza("one"), now, S);
+        now = now.plusSeconds(1);
+
+        // Act
+        final List<Action> onTheJoiningSide = joining.serverSessionClosed(now, true, null, true, S);
+        final List<Action> onTheJoinedSide = joined.serverSessionClosed(now, true, null, true, S);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, actionsOf(onTheJoiningSide, FMUCFederation.Interrupted.class).size(), "the joining side is interrupted: " + onTheJoiningSide),
+            () -> assertEquals(Phase.WAITING, joining.getPhase(), "the joining side joins again"),
+            () -> assertEquals(now.plus(S.linkTimeout()), joining.getLinkDeadline(), "the peer's occupants stay listed for the link timeout, as after any failure"),
+            () -> assertEquals(1, actionsOf(onTheJoinedSide, FMUCFederation.Interrupted.class).size(), "the joined side is interrupted: " + onTheJoinedSide),
+            () -> assertEquals(Phase.INTERRUPTED, joined.getPhase(), "the joined side waits to be joined again"));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testOutgoingConnectionThatClosesWithoutTheSessionEndingDoesNotInterrupt() {
+        // Arrange: Stream Management may hold what was sent, and deliver it when the session is resumed.
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        federation.stanzaToSend(stanza("one"), now, S);
+        now = now.plusSeconds(1);
+
+        // Act
+        final List<Action> actions = federation.serverSessionClosed(now, true, null, false, S);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "a connection that closed, of a session that has not ended, loses nothing by itself: " + actions),
+            () -> assertEquals(1, actionsOf(actions, FMUCFederation.SendProbe.class).size(), "the room probes at once (R58): " + actions));
+    }
+
+    @Test
+    @Tag("fmuc-R58")
+    public void testOutgoingSessionThatEndsReplacesAPendingProbeThatCoversNothing() {
+        // Arrange
+        final FMUCFederation federation = federatedWithAnIdleProbePending();
+        now = now.plusSeconds(2);
+
+        // Act
+        final List<Action> actions = federation.serverSessionClosed(now, true, null, true, S);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, actionsOf(actions, FMUCFederation.SendProbe.class).size(), "the probe went over the session that ended: a new one is sent at once in its place: " + actions),
+            () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "nothing was unconfirmed, so the federation stands"));
+    }
+
+    @Test
+    @Tag("fmuc-R91")
     public void testProbeSentAfterTheSessionWasClosedForAStallIsNotSentAgain() {
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
@@ -1124,7 +1272,7 @@ public class FMUCFederationTest
         probeAfterAStanza(federation);
 
         // Act
-        final List<Action> actions = federation.serverSessionClosed(now, true, closedAt);
+        final List<Action> actions = federation.serverSessionClosed(now, true, closedAt, true, S);
 
         // Assert
         assertTrue(actions.isEmpty(), "a probe sent after the session was closed went over a new connection, and still awaits its answer: " + actions);

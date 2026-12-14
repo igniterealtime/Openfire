@@ -19,6 +19,7 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatService;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.jivesoftware.util.SystemProperty;
 import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
@@ -27,6 +28,7 @@ import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.PacketError;
+import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -131,6 +133,17 @@ public final class FMUCServiceCoordinator
     private volatile FMUCLinkCloseSource linkCloseSource;
 
     /**
+     * Told by Stream Management of each stanza that it gives up on without returning an error to its sender. A
+     * presence that a room of this service sent to a peer room is handed to that room's handler, away from the thread
+     * that closes or resumes the session (R55, R66).
+     */
+    private final RequestingStreamManager.DroppedStanzaListener droppedStanzaListener = stanza -> {
+        if (FMUC_ENABLED.getValue() && isPresenceOfARoomOfThisService(stanza)) {
+            TaskEngine.getInstance().submit(() -> stanzaDropped(stanza));
+        }
+    };
+
+    /**
      * Creates the coordinator of a service. Nothing runs until it is started, except that the send thread is started
      * by the first stanza that a room queues.
      *
@@ -176,6 +189,8 @@ public final class FMUCServiceCoordinator
             linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::getRooms,
                 service::getChatRoomLock, rooms::get, this::handlerFor, service::syncChatRoom, TaskEngine.getInstance()::submit);
             linkCloseSource.start();
+            // R66: Stream Management returns no error for a presence that it gives up on. It tells this listener instead.
+            RequestingStreamManager.addDroppedStanzaListener(droppedStanzaListener);
         }
         ticker.start();
     }
@@ -191,6 +206,7 @@ public final class FMUCServiceCoordinator
             if (linkCloseSource != null) {
                 linkCloseSource.stop();
                 linkCloseSource = null;
+                RequestingStreamManager.removeDroppedStanzaListener(droppedStanzaListener);
             }
         }
         ticker.stop();
@@ -459,6 +475,52 @@ public final class FMUCServiceCoordinator
             }
             final FMUCHandler handler = handlerFor(room);
             final boolean claimed = probeAnswer ? handler.processProbeAnswer((IQ) packet) : handler.processPeerError(packet);
+            if (claimed) {
+                // Ensure that other cluster nodes see the changes applied by the method above.
+                service.syncChatRoom(room);
+            }
+            return claimed;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Returns whether a stanza is a presence, other than an error, that a room of this service sent to a room.
+     *
+     * @param stanza a stanza that this server sent.
+     * @return true when a room of this service may have sent it to a peer room.
+     */
+    private boolean isPresenceOfARoomOfThisService(@Nonnull final Packet stanza) {
+        final JID from = stanza.getFrom();
+        final JID to = stanza.getTo();
+        return stanza instanceof Presence presence && presence.getType() != Presence.Type.error
+            && from != null && from.getNode() != null && to != null && to.getNode() != null
+            && service.getServiceDomain().equals(from.getDomain());
+    }
+
+    /**
+     * Tells the room that sent a presence to a peer room that this server dropped it without knowing whether the
+     * peer's server received it, and without returning an error for it: Stream Management gave up on it (R55, R66).
+     * The room's handler takes it as a failure of the link, which a join repairs. Only a room that is in memory is
+     * considered: a room with a federation always is. Any other stanza is ignored.
+     *
+     * @param stanza the stanza that was dropped, as it was sent.
+     * @return true when the handler of a room took the stanza as one that it sent to a room it has a federation with.
+     */
+    boolean stanzaDropped(@Nonnull final Packet stanza) {
+        if (!FMUC_ENABLED.getValue() || !isPresenceOfARoomOfThisService(stanza)) {
+            return false;
+        }
+        final String roomName = stanza.getFrom().getNode();
+        final Lock lock = service.getChatRoomLock(roomName);
+        lock.lock();
+        try {
+            final MUCRoom room = rooms.get(roomName);
+            if (room == null) {
+                return false;
+            }
+            final boolean claimed = handlerFor(room).stanzaDropped(stanza);
             if (claimed) {
                 // Ensure that other cluster nodes see the changes applied by the method above.
                 service.syncChatRoom(room);

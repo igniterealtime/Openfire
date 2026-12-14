@@ -40,7 +40,7 @@ public class FederationStatusStateTest
         }
         federation.joinCompleted(NOW);
         federation.stanzaToSend(NOW);
-        federation.failure("a message came back with the error 'remote-server-timeout'", NOW.plusSeconds(1), settings);
+        federation.failure(FMUCCause.returnedWithError("message", "remote-server-timeout"), NOW.plusSeconds(1), settings);
         return federation;
     }
 

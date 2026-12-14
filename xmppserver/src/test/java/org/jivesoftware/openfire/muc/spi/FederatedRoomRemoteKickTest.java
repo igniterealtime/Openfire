@@ -530,7 +530,7 @@ public class FederatedRoomRemoteKickTest
         final MUCOccupant ada = h.localJoins("Ada");
         h.acceptJoinFrom(WEST, "Cy");
         final MUCOccupant cy = h.room.occupant("Cy");
-        h.inbound(WEST).failure("test", h.now(), FMUCSettings.defaults());
+        h.inbound(WEST).failure(FMUCCause.PROBE_TIMEOUT, h.now(), FMUCSettings.defaults());
         h.forget();
 
         // Act

@@ -106,7 +106,7 @@ public class FederatedRoomRetryTest
         final MUCOccupant ada = h.federateWithNorth();
         h.localSays(ada, "m1", "Hello");
         h.returnUndelivered(h.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
-        final String causeOfTheFailure = h.handler.getOutboundFederation().getLastCause();
+        final FMUCCause causeOfTheFailure = h.handler.getOutboundFederation().getLastCause();
         h.forget();
         final IQ probe = h.elapseUntilProbe(NORTH, h.settings.get().retryInitial().plusSeconds(2));
         assertNotNull(probe, "scenario: the room must probe the link that failed before it asks to join again: " + FMUCTestHarness.describe(h.sent()));

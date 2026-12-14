@@ -612,7 +612,7 @@ class FMUCHandler
      * @param federation the federation.
      * @param cause the failure that interrupted it.
      */
-    private void logInterrupted( @Nonnull final FMUCFederation federation, @Nonnull final String cause )
+    private void logInterrupted( @Nonnull final FMUCFederation federation, @Nonnull final FMUCCause cause )
     {
         if ( federation.getRole() == FMUCFederation.Role.JOINING ) {
             Log.info( "(room: '{}'): The link to '{}' failed: {}. Nothing more is sent to it, its occupants stay listed, and the room joins it again.", room.getJID(), federation.getPeer(), cause );
@@ -761,7 +761,7 @@ class FMUCHandler
      * @param federation the federation with the peer.
      * @param cause the failure.
      */
-    private void linkFailed( @Nonnull final FMUCFederation federation, @Nonnull final String cause )
+    private void linkFailed( @Nonnull final FMUCFederation federation, @Nonnull final FMUCCause cause )
     {
         final Instant now = clock.instant();
         // Whatever was sent into the link may be lost: the room probes it before it asks to join again (R14).
@@ -1717,7 +1717,7 @@ class FMUCHandler
      * @param cause the reason for ending it.
      * @param retry true when the room is to join again (an administrator's stop).
      */
-    void endOutbound( @Nonnull final FMUCFederation outbound, @Nonnull final String cause, final boolean retry )
+    void endOutbound( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCCause cause, final boolean retry )
     {
         final JID peer = outbound.getPeer();
         final Instant now = clock.instant();
@@ -3092,7 +3092,7 @@ class FMUCHandler
      * @param inbound the federation with the joining node.
      * @param cause the reason for ending it.
      */
-    private void endInbound( @Nonnull final FMUCFederation inbound, @Nonnull final String cause )
+    private void endInbound( @Nonnull final FMUCFederation inbound, @Nonnull final FMUCCause cause )
     {
         final JID peer = inbound.getPeer();
         send( FMUCStanzas.endNotice( room.getJID(), peer, true ) );
@@ -3144,7 +3144,7 @@ class FMUCHandler
      *
      * @param cause the reason for ending them.
      */
-    private void endAll( @Nonnull final String cause )
+    private void endAll( @Nonnull final FMUCCause cause )
     {
         final Instant now = clock.instant();
         final Set<JID> peers = new HashSet<>();
@@ -3267,7 +3267,7 @@ class FMUCHandler
      * @return the reason: clustering (R81), or federation switched off.
      */
     @Nonnull
-    private String switchedOffCause()
+    private FMUCCause switchedOffCause()
     {
         return isStoppedByClustering() ? FMUCCause.CLUSTERING : FMUCCause.SWITCHED_OFF;
     }

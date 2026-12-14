@@ -5883,7 +5883,7 @@ public class FMUCHandlerTest
                 () -> assertEquals(NORTH, federation.getPeer(), "the outbound federation names its peer"),
                 () -> assertEquals(Phase.WAITING, federation.getPhase(), "the state after a refusal is Waiting"),
                 () -> assertNotNull(federation.getLastCause(), "the reason for the last change of state is shown"),
-                () -> assertTrue(federation.getLastCause().contains("This room does not permit harbour to join it."), "after a refusal the reason names the text of the refusal: " + federation.getLastCause()),
+                () -> assertTrue(federation.getLastCause().toString().contains("This room does not permit harbour to join it."), "after a refusal the reason names the text of the refusal: " + federation.getLastCause()),
                 () -> assertEquals(h.now().plus(h.settings.get().retryInitial()), federation.getNextAttempt(), "the time of the next attempt is shown"),
                 () -> assertEquals(h.now(), federation.getLastReceived(), "the time anything was last received is shown"));
         }
@@ -5918,7 +5918,7 @@ public class FMUCHandlerTest
             assertAll(
                 () -> assertEquals(Phase.WAITING, outboundPhase(), "a federation that an administrator stops is shown as Waiting: the joining node may re-establish it"),
                 () -> assertNotNull(h.handler.getOutboundFederation().getLastCause(), "the reason for the last change of state is shown"),
-                () -> assertFalse(h.handler.getOutboundFederation().getLastCause().isBlank(), "the reason says something"),
+                () -> assertFalse(h.handler.getOutboundFederation().getLastCause().toString().isBlank(), "the reason says something"),
                 () -> assertNotNull(h.handler.getOutboundFederation().getNextAttempt(), "the time of the next attempt is shown"));
         }
     }

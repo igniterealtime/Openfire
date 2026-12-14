@@ -140,14 +140,14 @@ final class FMUCFederation implements Serializable
      *
      * @param cause the reason for the interruption.
      */
-    record Interrupted(String cause) implements Action {}
+    record Interrupted(FMUCCause cause) implements Action {}
 
     /**
      * The link timeout passed without the federation being re-established: remove the occupants of the peer.
      *
      * @param cause the reason for the loss.
      */
-    record Lost(String cause) implements Action {}
+    record Lost(FMUCCause cause) implements Action {}
 
     /**
      * A probe went unanswered for the probe timeout, and the federation failed (R91): close the outgoing
@@ -164,7 +164,7 @@ final class FMUCFederation implements Serializable
 
     private Phase phase = Phase.NOT_FEDERATED;
     private Link link = Link.CONFIRMED;
-    private String lastCause;
+    private FMUCCause lastCause;
     private Instant lastReceived;
     private Instant lastConfirmed;
     private Instant latestStamp;
@@ -285,7 +285,7 @@ final class FMUCFederation implements Serializable
      *
      * @return the cause, or null when the phase never changed.
      */
-    String getLastCause() {
+    FMUCCause getLastCause() {
         return lastCause;
     }
 
@@ -526,7 +526,7 @@ final class FMUCFederation implements Serializable
      * @param now the current time.
      * @param s the settings.
      */
-    void joinFailed(String cause, Instant now, FMUCSettings s) {
+    void joinFailed(FMUCCause cause, Instant now, FMUCSettings s) {
         lastCause = cause;
         phase = Phase.WAITING;
         supervisor.joinEnded();
@@ -595,7 +595,7 @@ final class FMUCFederation implements Serializable
      * @param now the current time.
      * @param s the settings.
      */
-    void peerWithoutFmuc(String cause, Instant now, FMUCSettings s) {
+    void peerWithoutFmuc(FMUCCause cause, Instant now, FMUCSettings s) {
         ended(cause, false, false, now, s);
         peerWithoutFmuc = true;
     }
@@ -626,7 +626,7 @@ final class FMUCFederation implements Serializable
      * @param now the current time.
      * @param s the settings.
      */
-    void ended(String cause, boolean retry, boolean keepOccupants, Instant now, FMUCSettings s) {
+    void ended(FMUCCause cause, boolean retry, boolean keepOccupants, Instant now, FMUCSettings s) {
         lastCause = cause;
         supervisor.joinEnded();
         clearConfirmation();
@@ -750,7 +750,7 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out: Interrupted when the federation was Federated and is interrupted, otherwise
      * nothing.
      */
-    List<Action> failure(String cause, Instant now, FMUCSettings s) {
+    List<Action> failure(FMUCCause cause, Instant now, FMUCSettings s) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
@@ -766,7 +766,7 @@ final class FMUCFederation implements Serializable
      * @param s the settings.
      * @return the Interrupted action.
      */
-    private List<Action> interrupt(String cause, Instant now, FMUCSettings s) {
+    private List<Action> interrupt(FMUCCause cause, Instant now, FMUCSettings s) {
         supervisor.keepOccupants(now, s);
         supervisor.wentSilent();
         clearProbes();
@@ -879,7 +879,7 @@ final class FMUCFederation implements Serializable
         // answer reached it (rejoined).
         if ((phase != Phase.FEDERATED || role == Role.JOINED) && supervisor.isLinkOverdue(now)) {
             supervisor.clearLinkDeadline();
-            final String cause = FMUCCause.LINK_TIMEOUT;
+            final FMUCCause cause = FMUCCause.LINK_TIMEOUT;
             if (role == Role.JOINED) {
                 phase = Phase.NOT_FEDERATED;
                 lastCause = cause;

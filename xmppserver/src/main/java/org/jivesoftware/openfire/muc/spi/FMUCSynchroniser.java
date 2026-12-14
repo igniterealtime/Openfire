@@ -549,7 +549,7 @@ class FMUCSynchroniser
      * @param outbound the federation with the outbound peer.
      * @param cause the limit that was exceeded.
      */
-    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final String cause )
+    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCCause cause )
     {
         state.pending = null;
         outbound.joinFailed( cause, clock.instant(), settingsFor( outbound ) );

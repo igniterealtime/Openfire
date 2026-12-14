@@ -184,13 +184,8 @@ public class FederatedRoomRoleChangeTest
     }
 
     /** Waits for a presence that the FMUC send thread sends to WEST, as it sends after the room returns. */
-    private Presence awaitPresenceToWest(final Predicate<Presence> matching) throws InterruptedException {
-        final long until = System.currentTimeMillis() + 5_000;
-        List<Presence> found = presencesToWest(matching);
-        while (found.isEmpty() && System.currentTimeMillis() < until) {
-            Thread.sleep(20);
-            found = presencesToWest(matching);
-        }
+    private Presence awaitPresenceToWest(final Predicate<Presence> matching) {
+        final List<Presence> found = FMUCTestHarness.awaitFromAnotherThread(() -> presencesToWest(matching), presences -> !presences.isEmpty());
         return found.isEmpty() ? null : found.get(0);
     }
 

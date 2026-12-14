@@ -521,25 +521,46 @@ final class FMUCPeerTransmit
      */
     void drain()
     {
+        drain( Integer.MAX_VALUE );
+    }
+
+    /**
+     * Writes the stanzas that may be written now, in order, as {@link #drain()} does, but no more than a number of
+     * them, so that whatever writes for several peer servers can give each its turn.
+     *
+     * @param atMost how many stanzas are written at most.
+     * @return true when that many were written, so that more may wait to be written now; false when nothing more may
+     * be written now, or another thread is writing.
+     */
+    boolean drain( final int atMost )
+    {
         synchronized ( this ) {
             if ( draining ) {
-                return;
+                return false;
             }
             draining = true;
         }
         boolean ended = false;
+        int written = 0;
         try {
             while ( true ) {
                 final Packet stanza;
                 synchronized ( this ) {
+                    if ( written >= atMost ) {
+                        // As below: what is handed over from here on finds no thread writing.
+                        draining = false;
+                        ended = true;
+                        return true;
+                    }
                     stanza = next( clock.instant() );
                     if ( stanza == null ) {
                         // Cleared while holding the monitor under which nothing was found: a stanza that is handed
                         // over from here on finds no thread writing, and its own drain writes it.
                         draining = false;
                         ended = true;
-                        return;
+                        return false;
                     }
+                    written++;
                 }
                 try {
                     Log.trace( "Sending to '{}': {}", peerDomain, stanza.toXML() );

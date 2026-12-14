@@ -16,7 +16,9 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.openfire.Connection;
+import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.ConnectionCloseListener;
+import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.event.ServerSessionEventListener;
 import org.jivesoftware.openfire.muc.MUCRoom;
@@ -49,7 +51,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Tells the FMUC handlers of the rooms of one service that a server-to-server session closed, so that a Federated
@@ -84,17 +85,24 @@ import java.util.function.Supplier;
  * It remembers when it last did so for each domain, so that the probes of several rooms that went over one session
  * close it once, and it tells the rooms of that close as such: a probe that went over the closed connection is sent
  * again at once. Incoming sessions are left alone: the peer's server closes its own outgoing session when its probe
- * goes unanswered.
+ * goes unanswered. The session is closed by the executor, some time after it was found to have a connection. Should
+ * that connection break in between, Stream Management can have detached the session, which then has no connection to
+ * close: it is ended instead, as when its detach timeout passes, so that it does not hold what is sent to the peer's
+ * server until then.
  *
  * With FMUC switched off for the server, a close is ignored before anything is read from the session.
  *
  * The rooms are not acted on by the thread that closes the connection, which is the connection's I/O thread: the work
- * is handed to an executor, and the close listener returns at once. Only rooms that are in memory and have a deadline
- * are looked at: a room with a Federated federation always has one, as its link is probed when idle, so it is
- * registered with the ticker of the service (FMUCTicker). No room is loaded from the database. Each room is handled as
- * the other FMUC entry points of the service handle it: its lock is taken, the room is looked up in memory, its
- * handler is called, and a change is made visible to the cluster before the lock is released. The probe itself is only
- * queued while the lock is held; it is sent by the sender of the service.
+ * is handed to an executor, and the close listener returns at once. Only rooms that are in memory, have a deadline and
+ * have a federation with a room on a domain that the session served are looked at: a room with a Federated federation
+ * always has a deadline, as its link is probed when idle, so it is registered with the ticker of the service
+ * (FMUCTicker), with the domains of its peers. A session that served no domain on which a room of the service has a
+ * peer is therefore ignored by the thread that reports its close: nothing is handed to the executor, no lock is taken
+ * and no handler is built, however many rooms of the service are federated and however often sessions of other
+ * domains open and close. No room is loaded from the database. Each room is handled as the other FMUC entry points of
+ * the service handle it: its lock is taken, the room is looked up in memory, its handler is called, and a change is
+ * made visible to the cluster before the lock is released. The probe itself is only queued while the lock is held; it
+ * is sent by the sender of the service.
  *
  * The FMUC coordinator of the service (FMUCServiceCoordinator) creates this listener, starts it when the service is
  * initialised and stops it when the service shuts down.
@@ -106,12 +114,17 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     private static final Logger Log = LoggerFactory.getLogger(FederationServerSessionListener.class);
 
     private final String serviceDomain;
-    private final Supplier<Collection<JID>> roomsWithDeadlines;
+    private final Function<Collection<String>, Collection<JID>> roomsWithPeerOn;
     private final Function<String, Lock> lockOfRoom;
     private final Function<String, MUCRoom> roomInMemory;
     private final Function<MUCRoom, FMUCHandler> handlerOfRoom;
     private final Consumer<MUCRoom> sync;
     private final Executor executor;
+
+    /**
+     * Ends an outgoing session that Stream Management detached, as when its detach timeout passes.
+     */
+    private final Consumer<LocalOutgoingServerSession> endDetached;
 
     /**
      * The connections on which the close listener is registered, so that a session that is announced again does not
@@ -162,7 +175,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * Creates a listener for the rooms of one service.
      *
      * @param serviceDomain the domain of the service, for example conference.example.org.
-     * @param roomsWithDeadlines the bare addresses of the rooms of the server that have an FMUC deadline.
+     * @param roomsWithPeerOn given the domains that a session served, returns the bare addresses of the rooms that
+     *                        have an FMUC deadline and a federation with a room on one of them, without taking a lock.
      * @param lockOfRoom returns the lock of a room of the service, by name.
      * @param roomInMemory returns a room of the service that is in memory, by name, or null; never loads one.
      * @param handlerOfRoom returns an FMUC handler for a room of the service.
@@ -170,15 +184,45 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * @param executor runs the work on the rooms, away from the thread that reports the close.
      */
     FederationServerSessionListener(@Nonnull final String serviceDomain,
-                                    @Nonnull final Supplier<Collection<JID>> roomsWithDeadlines,
+                                    @Nonnull final Function<Collection<String>, Collection<JID>> roomsWithPeerOn,
                                     @Nonnull final Function<String, Lock> lockOfRoom,
                                     @Nonnull final Function<String, MUCRoom> roomInMemory,
                                     @Nonnull final Function<MUCRoom, FMUCHandler> handlerOfRoom,
                                     @Nonnull final Consumer<MUCRoom> sync,
                                     @Nonnull final Executor executor)
     {
+        this(serviceDomain, roomsWithPeerOn, lockOfRoom, roomInMemory, handlerOfRoom, sync, executor,
+            session -> XMPPServer.getInstance().getSessionManager().terminateDetached(session));
+    }
+
+    /**
+     * Creates a listener for the rooms of one service, as
+     * {@link #FederationServerSessionListener(String, Function, Function, Function, Function, Consumer, Executor)}
+     * does, that ends a detached session through the given function, which allows it to be used without a running
+     * server.
+     *
+     * @param serviceDomain the domain of the service, for example conference.example.org.
+     * @param roomsWithPeerOn given the domains that a session served, returns the bare addresses of the rooms that
+     *                        have an FMUC deadline and a federation with a room on one of them, without taking a lock.
+     * @param lockOfRoom returns the lock of a room of the service, by name.
+     * @param roomInMemory returns a room of the service that is in memory, by name, or null; never loads one.
+     * @param handlerOfRoom returns an FMUC handler for a room of the service.
+     * @param sync makes the changes to a room visible to other cluster nodes.
+     * @param executor runs the work on the rooms, away from the thread that reports the close.
+     * @param endDetached ends an outgoing session that Stream Management detached, as when its detach timeout passes.
+     */
+    FederationServerSessionListener(@Nonnull final String serviceDomain,
+                                    @Nonnull final Function<Collection<String>, Collection<JID>> roomsWithPeerOn,
+                                    @Nonnull final Function<String, Lock> lockOfRoom,
+                                    @Nonnull final Function<String, MUCRoom> roomInMemory,
+                                    @Nonnull final Function<MUCRoom, FMUCHandler> handlerOfRoom,
+                                    @Nonnull final Consumer<MUCRoom> sync,
+                                    @Nonnull final Executor executor,
+                                    @Nonnull final Consumer<LocalOutgoingServerSession> endDetached)
+    {
+        this.endDetached = endDetached;
         this.serviceDomain = serviceDomain;
-        this.roomsWithDeadlines = roomsWithDeadlines;
+        this.roomsWithPeerOn = roomsWithPeerOn;
         this.lockOfRoom = lockOfRoom;
         this.roomInMemory = roomInMemory;
         this.handlerOfRoom = handlerOfRoom;
@@ -311,16 +355,61 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * abandoned first (R91, R66): the close ends the stream rather than detaching the session, and what the peer did not
      * acknowledge is not sent again over a new connection, as the stalled connection can still deliver it, and a peer
      * that does not recognise a repeat (one that follows only the published XEP) would show it twice.
+     *
+     * The session had a connection when the room asked for the close, under its lock; this runs later. A connection
+     * that broke in between can have had its close listener detach the session, before the stream was abandoned. A
+     * detached session has no connection to close, and its abandoned stream cannot be resumed, so it would hold what
+     * is sent to the peer's server until its detach timeout passes. It is ended now instead, whether it is found
+     * detached after the close or is detached by a close listener that was already running (as
+     * StreamManager#closeForExceedingMaximum and SessionManager#closeWithoutResumption do). Ending it reports it as
+     * destroyed, which tells the rooms.
+     *
+     * Nothing is closed once the service shut down: the executor may then run this on the thread that asked for the
+     * close, which holds the lock of a room.
      */
     private void close(@Nonnull final LocalOutgoingServerSession session) {
+        if (stopped) {
+            Log.debug("Not closing the outgoing server-to-server session from '{}' (stream {}): the service shut down.", serviceDomain, session.getStreamID());
+            return;
+        }
         try {
             final RequestingStreamManager streamManager = session.getStreamManager();
             if (streamManager != null) {
                 streamManager.abandon();
             }
+            final Connection connection = session.getConnection();
             session.close();
+            if (session.isDetached()) {
+                endDetached(session);
+            } else if (connection != null) {
+                connection.getCloseFuture().thenRun(() -> {
+                    if (session.isDetached()) {
+                        try {
+                            executor.execute(() -> endDetached(session));
+                        } catch (final RuntimeException e) {
+                            Log.warn("Could not end the detached outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
+                        }
+                    }
+                });
+            }
         } catch (final RuntimeException e) {
             Log.warn("An exception occurred while closing the outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
+        }
+    }
+
+    /**
+     * Ends a session that was to be closed because a probe went unanswered, and that Stream Management detached
+     * instead. Does nothing once the service shut down.
+     */
+    private void endDetached(@Nonnull final LocalOutgoingServerSession session) {
+        if (stopped) {
+            return;
+        }
+        Log.debug("Ending the outgoing server-to-server session from '{}' (stream {}): it was detached before it could be closed, and its stream is abandoned.", serviceDomain, session.getStreamID());
+        try {
+            endDetached.accept(session);
+        } catch (final RuntimeException e) {
+            Log.warn("An exception occurred while ending the detached outgoing server-to-server session from '{}' (stream {}).", serviceDomain, session.getStreamID(), e);
         }
     }
 
@@ -351,7 +440,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
 
     /**
      * Acts on a server session that closed: returns at once with FMUC switched off, and otherwise reads the domains
-     * that the session served and hands the work on the rooms to the executor.
+     * that the session served and, when a room of the service has a peer on one of them, hands the work on those rooms
+     * to the executor.
      *
      * @param session the session.
      * @param ended whether the session ended; false when its connection closed, after which Stream Management may
@@ -362,7 +452,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             return;
         }
         final Set<String> domains = domainsOf(session);
-        if (domains.isEmpty()) {
+        if (domains.isEmpty() || roomNamesWithPeerOn(domains).isEmpty()) {
+            // Most sessions that close serve no domain that a room of this service is federated with.
             return;
         }
         final boolean outgoing = session instanceof LocalOutgoingServerSession;
@@ -385,7 +476,8 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     }
 
     /**
-     * Tells every room of the service that has a deadline that a session serving the given domains closed.
+     * Tells every room of the service that has a deadline and a peer on one of the given domains that a session serving
+     * those domains closed.
      *
      * @param domains the remote domains that the session served.
      * @param outgoing whether the session was an outgoing one, which carries what the rooms send.
@@ -394,19 +486,28 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      *                 rather than only lost its connection; empty for an incoming session.
      */
     private void serverSessionClosed(@Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt, @Nonnull final Set<String> endedFor) {
-        final Collection<String> roomNames = new ArrayList<>();
-        for (final JID room : roomsWithDeadlines.get()) {
-            if (room.getNode() != null && serviceDomain.equals(room.getDomain())) {
-                roomNames.add(room.getNode());
-            }
-        }
-        for (final String roomName : roomNames) {
+        for (final String roomName : roomNamesWithPeerOn(domains)) {
             try {
                 serverSessionClosed(roomName, domains, outgoing, closedForStallAt, endedFor);
             } catch (final RuntimeException e) {
                 Log.warn("An exception occurred while telling room '{}' of service '{}' that a server-to-server session for {} closed.", roomName, serviceDomain, domains, e);
             }
         }
+    }
+
+    /**
+     * Returns the names of the rooms of the service that have a deadline and a federation with a room on one of the
+     * given domains. Takes no lock.
+     */
+    @Nonnull
+    private Collection<String> roomNamesWithPeerOn(@Nonnull final Set<String> domains) {
+        final Collection<String> roomNames = new ArrayList<>();
+        for (final JID room : roomsWithPeerOn.apply(domains)) {
+            if (room.getNode() != null && serviceDomain.equals(room.getDomain())) {
+                roomNames.add(room.getNode());
+            }
+        }
+        return roomNames;
     }
 
     private void serverSessionClosed(@Nonnull final String roomName, @Nonnull final Set<String> domains, final boolean outgoing, @Nullable final Instant closedForStallAt, @Nonnull final Set<String> endedFor) {

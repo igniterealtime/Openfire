@@ -142,6 +142,58 @@ public class MUCRoomFederatedOccupantTest
     }
 
     @Test
+    public void testAPersistentRoomThatFederationEmptiesRecordsWhenItBecameEmpty() throws Exception {
+        // Arrange
+        final MultiUserChatService service = mock(MultiUserChatService.class);
+        final MUCRoom room = roomWithOneLocalOccupant(service, "Bea");
+        setField(room, "persistent", true);
+
+        // Act
+        room.removeLocalOccupantForConflict(room.occupants.get(0));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(room.occupants.isEmpty(), "the occupant is removed"),
+            () -> assertTrue(room.getEmptyDate() != null, "the room records when it became empty, as when its last user leaves"),
+            () -> verify(service, never().description("a persistent room is not removed")).removeChatRoom("harbour"));
+    }
+
+    @Test
+    public void testARoomThatIsNotPersistentIsRemovedWhenFederationEmptiesIt() throws Exception {
+        // Arrange
+        final MultiUserChatService service = mock(MultiUserChatService.class);
+        lenient().when(service.getChatRoomLock("harbour")).thenReturn(new java.util.concurrent.locks.ReentrantLock());
+        final MUCRoom room = roomWithOneLocalOccupant(service, "Bea");
+        setField(room, "fmucHandler", mock(org.jivesoftware.openfire.muc.spi.FMUCHandler.class));
+
+        // Act
+        room.removeLocalOccupantForConflict(room.occupants.get(0));
+
+        // Assert
+        verify(service, org.mockito.Mockito.timeout(10_000).description("a room that is not persistent is removed once it is empty, as when its last user leaves")).removeChatRoom("harbour");
+        assertTrue(room.getEmptyDate() != null, "the room records when it became empty");
+    }
+
+    private static MUCRoom roomWithOneLocalOccupant(final MultiUserChatService service, final String nickname) throws Exception {
+        final MUCRoom room = new MUCRoom();
+        lenient().when(service.getServiceDomain()).thenReturn("conference.example.org");
+        setField(room, "mucService", service);
+        setField(room, "name", "harbour");
+        final JID occupantAddress = new JID("harbour@conference.example.org/" + nickname);
+        final org.xmpp.packet.Presence presence = new org.xmpp.packet.Presence();
+        presence.setFrom(occupantAddress);
+        final MUCOccupant occupant = mock(MUCOccupant.class);
+        lenient().when(occupant.isRemoteFmuc()).thenReturn(false);
+        lenient().when(occupant.getNickname()).thenReturn(nickname);
+        lenient().when(occupant.getOccupantJID()).thenReturn(occupantAddress);
+        lenient().when(occupant.getUserAddress()).thenReturn(new JID("bea@example.org/laptop"));
+        lenient().when(occupant.getRole()).thenReturn(Role.participant);
+        lenient().when(occupant.getPresence()).thenAnswer(invocation -> presence.createCopy());
+        room.occupants.add(occupant);
+        return room;
+    }
+
+    @Test
     public void testRemovalForAConflictRefusesAnOccupantOfAnotherNode() {
         // Arrange
         final MUCRoom room = new MUCRoom();

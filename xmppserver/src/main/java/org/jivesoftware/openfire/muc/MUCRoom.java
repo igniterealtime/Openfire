@@ -1405,6 +1405,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
         addOccupant(occupant);
         sendInitialPresenceToExistingOccupants(occupant);
+        // The room is in use, as when a user joins it.
+        setEmptyDate(null);
         return occupant;
     }
 
@@ -1427,7 +1429,49 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // occupant's own, so a status added to the stored presence would never be shown.
         sendLeavePresenceToExistingOccupants(occupant, statusCode)
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
-            .thenRun(() -> removeOccupant(occupant));
+            .thenRun(() -> {
+                removeOccupant(occupant);
+                afterFederatedRemoval();
+            });
+    }
+
+    /**
+     * Does for a room that FMUC has just emptied what {@link #leaveRoom(MUCOccupant)} does for a room that its last
+     * user left: records when the room became empty and, when the room is not persistent, destroys it.
+     *
+     * The room is destroyed in a separate task, which takes the room's lock and checks again that the room is still
+     * empty: FMUC removes occupants while it changes the state of a federation, and destroying the room ends every
+     * federation of the room, which must not happen in the middle of that change.
+     */
+    private void afterFederatedRemoval()
+    {
+        if (!getOccupants().isEmpty()) {
+            return;
+        }
+        setEmptyDate(new Date());
+        if (!isPersistent()) {
+            TaskEngine.getInstance().submit(this::destroyIfEmptyAndNotPersistent);
+        }
+    }
+
+    /**
+     * Destroys the room if it is still empty, not persistent and not yet destroyed. Used after FMUC emptied the room.
+     */
+    void destroyIfEmptyAndNotPersistent()
+    {
+        final Lock lock = getMUCService().getChatRoomLock(getName());
+        lock.lock();
+        try {
+            if (isDestroyed || isPersistent() || !getOccupants().isEmpty()) {
+                return;
+            }
+            endTime = System.currentTimeMillis();
+            destroyRoom(null, "Removal of empty, non-persistent room.");
+        } catch (final Exception e) {
+            Log.warn("An exception occurred while removing room '{}', which became empty when its last occupant of a federated room left.", getJID(), e);
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
@@ -1436,7 +1480,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * condition that XEP-0045 uses for a nickname that is taken; the other occupants of the room are shown the leave.
      *
      * Only FMUC calls this, and only for a local occupant. FMUC sends the leave to the other nodes itself, so it is not
-     * propagated from here. As with an occupant of another node that is removed, an empty room is not destroyed here.
+     * propagated from here. A room that this leaves empty is handled as when its last user leaves: a room that is not
+     * persistent is destroyed.
      *
      * @param occupant the local occupant (cannot be {@code null}).
      * @throws IllegalArgumentException when the occupant is known through another node.
@@ -1466,6 +1511,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         if (JOIN_PRESENCE_ENABLE.getValue() && canBroadcastPresence(occupant.getRole()) && !multiSession) {
             broadcast(leave, false);
         }
+        afterFederatedRemoval();
     }
 
     /**

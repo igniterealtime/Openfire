@@ -19,8 +19,13 @@ import org.xmpp.packet.JID;
 import org.xmpp.packet.Packet;
 
 import java.io.Serializable;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The relationship between the local room and one other room over one FMUC link: the role of the local room, the
@@ -147,6 +152,46 @@ final class FMUCFederation implements Serializable
     private final JID peer;
     private final Role role;
 
+    private Phase phase = Phase.NOT_FEDERATED;
+    private Link link = Link.CONFIRMED;
+    private String lastCause;
+    private Instant lastReceived;
+    private Instant lastConfirmed;
+    private Instant latestStamp;
+
+    /**
+     * When the join that is in progress times out (joining side, Joining only).
+     */
+    private Instant joinDeadline;
+
+    /**
+     * When the next join request is due (joining side, Waiting only).
+     */
+    private Instant nextAttempt;
+
+    /**
+     * The interval that was used for the last retry, or null when the next failure is the first since the federation
+     * was last established.
+     */
+    private Duration retryInterval;
+
+    /**
+     * When the occupants of the peer are removed, unless a join completes first.
+     */
+    private Instant linkDeadline;
+
+    /**
+     * The real addresses of the occupants known through the peer that await confirmation after the peer joined again
+     * with the first-join marker (R15).
+     */
+    private final HashSet<JID> awaitingConfirmation = new HashSet<>();
+
+    /**
+     * When the occupants that still await confirmation are removed, unless the peer's first message, subject change or
+     * probe arrives first (R15).
+     */
+    private Instant confirmationDeadline;
+
     /**
      * Creates a federation that is not federated.
      *
@@ -182,7 +227,7 @@ final class FMUCFederation implements Serializable
      * @return the phase.
      */
     Phase getPhase() {
-        return Phase.NOT_FEDERATED;
+        return phase;
     }
 
     /**
@@ -191,7 +236,7 @@ final class FMUCFederation implements Serializable
      * @return the state of the link.
      */
     Link getLink() {
-        return Link.CONFIRMED;
+        return link;
     }
 
     /**
@@ -200,7 +245,7 @@ final class FMUCFederation implements Serializable
      * @return the cause, or null when the phase never changed.
      */
     String getLastCause() {
-        return null;
+        return lastCause;
     }
 
     /**
@@ -209,7 +254,7 @@ final class FMUCFederation implements Serializable
      * @return the time, or null when nothing was received.
      */
     Instant getLastReceived() {
-        return null;
+        return lastReceived;
     }
 
     /**
@@ -219,7 +264,7 @@ final class FMUCFederation implements Serializable
      * @return the time, or null when the peer never confirmed.
      */
     Instant getLastConfirmed() {
-        return null;
+        return lastConfirmed;
     }
 
     /**
@@ -228,7 +273,7 @@ final class FMUCFederation implements Serializable
      * @return the timestamp, or null when none was received.
      */
     Instant getLatestStamp() {
-        return null;
+        return latestStamp;
     }
 
     /**
@@ -237,7 +282,7 @@ final class FMUCFederation implements Serializable
      * @return the time, or null when no attempt is scheduled.
      */
     Instant getNextAttempt() {
-        return null;
+        return nextAttempt;
     }
 
     /**
@@ -246,7 +291,16 @@ final class FMUCFederation implements Serializable
      * @return the time, or null when no such deadline is set.
      */
     Instant getLinkDeadline() {
-        return null;
+        return linkDeadline;
+    }
+
+    /**
+     * Returns whether any deadline is set, so that the federation needs to be told the time.
+     *
+     * @return true when a join, retry, link or confirmation deadline is set.
+     */
+    boolean hasDeadline() {
+        return joinDeadline != null || nextAttempt != null || linkDeadline != null || confirmationDeadline != null;
     }
 
     /**
@@ -256,7 +310,9 @@ final class FMUCFederation implements Serializable
      * @param s the settings.
      */
     void joinRequested(Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        phase = Phase.JOINING;
+        joinDeadline = now.plus(s.joinTimeout());
+        nextAttempt = null;
     }
 
     /**
@@ -267,7 +323,15 @@ final class FMUCFederation implements Serializable
      * @return the time last confirmed as it was before this call, or null when there was none.
      */
     Instant joinCompleted(Instant now) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final Instant before = lastConfirmed;
+        phase = Phase.FEDERATED;
+        link = Link.CONFIRMED;
+        retryInterval = null;
+        joinDeadline = null;
+        nextAttempt = null;
+        linkDeadline = null;
+        lastConfirmed = now;
+        return before;
     }
 
     /**
@@ -278,7 +342,16 @@ final class FMUCFederation implements Serializable
      * @param s the settings.
      */
     void joinFailed(String cause, Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        lastCause = cause;
+        phase = Phase.WAITING;
+        joinDeadline = null;
+        if (retryInterval == null) {
+            retryInterval = s.retryInitial();
+        } else {
+            final Duration doubled = retryInterval.multipliedBy(2);
+            retryInterval = doubled.compareTo(s.retryMax()) > 0 ? s.retryMax() : doubled;
+        }
+        nextAttempt = now.plus(retryInterval);
     }
 
     /**
@@ -291,7 +364,25 @@ final class FMUCFederation implements Serializable
      * @param s the settings.
      */
     void ended(String cause, boolean retry, boolean keepOccupants, Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        lastCause = cause;
+        joinDeadline = null;
+        clearConfirmation();
+        if (retry && role == Role.JOINING) {
+            phase = Phase.WAITING;
+            retryInterval = s.retryInitial();
+            nextAttempt = now.plus(retryInterval);
+        } else {
+            phase = Phase.NOT_FEDERATED;
+            retryInterval = null;
+            nextAttempt = null;
+        }
+        if (keepOccupants) {
+            if (linkDeadline == null) {
+                linkDeadline = now.plus(s.linkTimeout());
+            }
+        } else {
+            linkDeadline = null;
+        }
     }
 
     /**
@@ -303,7 +394,10 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
     List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (phase != Phase.FEDERATED) {
+            return List.of();
+        }
+        return List.of(new Send(stanza.toXML()));
     }
 
     /**
@@ -314,7 +408,10 @@ final class FMUCFederation implements Serializable
      *                    or null.
      */
     void received(Instant now, Instant stampOrNull) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        lastReceived = now;
+        if (stampOrNull != null && (latestStamp == null || stampOrNull.isAfter(latestStamp))) {
+            latestStamp = stampOrNull;
+        }
     }
 
     /**
@@ -327,7 +424,8 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out.
      */
     List<Action> probeAnswered(String id, Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // No probe is sent yet, so no answer can match one.
+        return List.of();
     }
 
     /**
@@ -339,18 +437,126 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out.
      */
     List<Action> failure(String cause, Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (linkDeadline == null && phase != Phase.NOT_FEDERATED) {
+            linkDeadline = now.plus(s.linkTimeout());
+        }
+        if (phase != Phase.FEDERATED) {
+            return List.of();
+        }
+        lastCause = cause;
+        if (role == Role.JOINING) {
+            phase = Phase.WAITING;
+            retryInterval = s.retryInitial();
+            nextAttempt = now.plus(retryInterval);
+        } else {
+            phase = Phase.INTERRUPTED;
+        }
+        return List.of(new Interrupted(cause));
     }
 
     /**
      * Acts on every deadline that has passed: the join timeout, the retry, the confirmation delay, the probe timeout,
      * the idle probe and the link timeout.
      *
+     * A join that timed out leaves the federation Waiting. A retry that is due clears the scheduled attempt: the
+     * caller sends a join request and calls {@link #joinRequested(Instant, FMUCSettings)}, or ends the federation.
+     *
      * @param now the current time.
      * @param s the settings.
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final List<Action> actions = new ArrayList<>();
+        if (phase == Phase.JOINING && joinDeadline != null && !now.isBefore(joinDeadline)) {
+            actions.add(new JoinTimedOut());
+            joinFailed("no complete answer within the join timeout", now, s);
+        }
+        if (phase == Phase.WAITING && nextAttempt != null && !now.isBefore(nextAttempt)) {
+            nextAttempt = null;
+            actions.add(new RetryJoin());
+        }
+        if (phase != Phase.FEDERATED && linkDeadline != null && !now.isBefore(linkDeadline)) {
+            linkDeadline = null;
+            final String cause = "the link timeout passed without the federation being re-established";
+            if (role == Role.JOINED) {
+                phase = Phase.NOT_FEDERATED;
+                lastCause = cause;
+            }
+            actions.add(new Lost(cause));
+        }
+        return actions;
+    }
+
+    // --- The first-join marker (R15) --------------------------------------------------------------------------------
+
+    /**
+     * Records that the peer joined again with the first-join marker, or was read as joining again (R15, R16): the
+     * occupants known through it now await confirmation. The deadline for confirming them counts from the failure
+     * that interrupted the federation or, when there was none, from this request; a further request does not move it.
+     *
+     * @param occupants the real addresses of the occupants known through the peer.
+     * @param now the current time.
+     * @param s the settings.
+     */
+    void resetRequested(Collection<JID> occupants, Instant now, FMUCSettings s) {
+        awaitingConfirmation.clear();
+        awaitingConfirmation.addAll(occupants);
+        if (confirmationDeadline == null) {
+            confirmationDeadline = linkDeadline != null ? linkDeadline : now.plus(s.linkTimeout());
+        }
+    }
+
+    /**
+     * Returns whether an occupant known through the peer still awaits confirmation after a reset.
+     *
+     * @param occupant the real address of the occupant.
+     * @return true when the occupant awaits confirmation.
+     */
+    boolean isAwaitingConfirmation(JID occupant) {
+        return awaitingConfirmation.contains(occupant);
+    }
+
+    /**
+     * Records that the peer announced an occupant again after a reset.
+     *
+     * @param occupant the real address of the occupant.
+     */
+    void confirmed(JID occupant) {
+        awaitingConfirmation.remove(occupant);
+    }
+
+    /**
+     * Returns whether a reset is in progress: the occupants that were not announced again have not yet been removed.
+     *
+     * @return true when a confirmation deadline is set.
+     */
+    boolean isConfirming() {
+        return confirmationDeadline != null;
+    }
+
+    /**
+     * Returns whether the deadline for confirming the occupants of a reset has passed.
+     *
+     * @param now the current time.
+     * @return true when occupants that still await confirmation are to be removed.
+     */
+    boolean isConfirmationDue(Instant now) {
+        return confirmationDeadline != null && !now.isBefore(confirmationDeadline);
+    }
+
+    /**
+     * Ends a reset: returns the occupants that were not announced again, which the caller removes.
+     *
+     * @return the real addresses of the occupants that still awaited confirmation.
+     */
+    Set<JID> endConfirmation() {
+        final Set<JID> result = new HashSet<>(awaitingConfirmation);
+        clearConfirmation();
+        return result;
+    }
+
+    private void clearConfirmation() {
+        awaitingConfirmation.clear();
+        confirmationDeadline = null;
     }
 }

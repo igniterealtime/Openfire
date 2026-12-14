@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.Element;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.HistoryRequest;
@@ -24,14 +25,18 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomHistory;
 import org.jivesoftware.openfire.muc.Role;
+import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
+import java.text.ParseException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -102,7 +107,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public MUCOccupant admitRemoteOccupant(JID node, JID author, String nickname, Role role, Affiliation affiliation, Presence presence) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        return room.admitRemoteOccupant(node, author, nickname, role, affiliation, presence);
     }
 
     @Override
@@ -117,7 +122,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void removeRemoteOccupant(MUCOccupant occupant, Integer statusCodeOrNull) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.removeRemoteOccupant(occupant, statusCodeOrNull);
     }
 
     @Override
@@ -142,6 +147,12 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     public boolean applyFederatedSubject(Message subject, Instant stamp) {
         // The subject comes from the occupant address, in the local room, of the remote occupant that set it.
         final JID from = subject.getFrom();
+        if (from != null && from.getResource() == null) {
+            // The subject with which another node completes its answer to a join request, sent from its bare address.
+            final String before = room.getSubject();
+            room.applyFederatedJoinSubject(subject, from, stamp);
+            return !Objects.equals(before, subject.getSubject());
+        }
         MUCOccupant actor = null;
         if (from != null && from.getResource() != null) {
             for (final MUCOccupant occupant : room.getOccupants()) {
@@ -166,12 +177,30 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public Instant getSubjectTime() {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final Message subject = room.getSubjectStanza();
+        if (subject == null) {
+            return null;
+        }
+        final Element delay = subject.getChildElement("delay", "urn:xmpp:delay");
+        if (delay == null || delay.attributeValue("stamp") == null) {
+            return null;
+        }
+        try {
+            return new XMPPDateTimeFormat().parseString(delay.attributeValue("stamp")).toInstant();
+        } catch (ParseException e) {
+            return null;
+        }
     }
 
     @Override
     public List<Message> getHistory(HistoryRequest requestOrNull) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // The whole history is returned: limiting it by the request (R35) is not applied yet.
+        final List<Message> result = new ArrayList<>();
+        final Iterator<Message> history = room.getRoomHistory().getMessageHistory();
+        while (history.hasNext()) {
+            result.add(history.next().createCopy());
+        }
+        return result;
     }
 
     @Override

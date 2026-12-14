@@ -1,0 +1,158 @@
+/*
+ * Copyright (C) 2026 Ignite Realtime Foundation. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.openfire.muc.spi;
+
+import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.muc.MUCRoom;
+import org.jivesoftware.openfire.muc.MultiUserChatManager;
+import org.jivesoftware.openfire.muc.MultiUserChatService;
+import org.jivesoftware.util.TaskEngine;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.xmpp.packet.JID;
+
+import javax.annotation.Nonnull;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Set;
+import java.util.TimerTask;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.Lock;
+
+/**
+ * Tells the FMUC handlers of the rooms that have a deadline what the time is, once a second.
+ *
+ * The deadlines themselves (a join that times out, a retry that is due, a link timeout) are kept by each room's
+ * federations. A room registers here while it has one, and is dropped once it has none. One repeating task serves
+ * every room of the server; it is scheduled when the first room registers and cancelled when none is left, so that a
+ * server on which no room has a deadline (FMUC switched off, or no federation in progress) runs no timer.
+ *
+ * For each registered room the task takes the room's lock, calls {@link FMUCHandler#tick(Instant)}, makes the change
+ * visible to the cluster and releases the lock.
+ *
+ * @author Matthew Vivian
+ */
+final class FMUCTicker
+{
+    private static final Logger Log = LoggerFactory.getLogger(FMUCTicker.class);
+
+    /**
+     * How often the rooms are told the time.
+     */
+    private static final Duration PERIOD = Duration.ofSeconds(1);
+
+    private static final FMUCTicker INSTANCE = new FMUCTicker();
+
+    /**
+     * The addresses of the rooms that have a deadline.
+     */
+    private final Set<JID> rooms = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The repeating task, or null when none is scheduled. Guarded by this.
+     */
+    private TimerTask task;
+
+    private FMUCTicker() {
+    }
+
+    /**
+     * Returns the ticker of the server.
+     *
+     * @return the ticker.
+     */
+    static FMUCTicker getInstance() {
+        return INSTANCE;
+    }
+
+    /**
+     * Registers a room that has a deadline, so that it is told the time.
+     *
+     * @param room the bare address of the room.
+     */
+    void register(@Nonnull final JID room) {
+        if (rooms.add(room.asBareJID())) {
+            schedule();
+        }
+    }
+
+    /**
+     * Stops telling a room the time, because it has no deadline left.
+     *
+     * @param room the bare address of the room.
+     */
+    void deregister(@Nonnull final JID room) {
+        if (rooms.remove(room.asBareJID())) {
+            cancelWhenIdle();
+        }
+    }
+
+    private synchronized void schedule() {
+        if (task == null && !rooms.isEmpty()) {
+            task = new TimerTask() {
+                @Override
+                public void run() {
+                    tickAll(Instant.now());
+                }
+            };
+            TaskEngine.getInstance().schedule(task, PERIOD, PERIOD);
+        }
+    }
+
+    private synchronized void cancelWhenIdle() {
+        if (task != null && rooms.isEmpty()) {
+            TaskEngine.getInstance().cancelScheduledTask(task);
+            task = null;
+        }
+    }
+
+    private void tickAll(@Nonnull final Instant now) {
+        for (final JID room : rooms) {
+            try {
+                tick(room, now);
+            } catch (final Exception e) {
+                Log.warn("An exception occurred while acting on the FMUC deadlines of room '{}'.", room, e);
+            }
+        }
+        cancelWhenIdle();
+    }
+
+    private void tick(@Nonnull final JID roomAddress, @Nonnull final Instant now) {
+        final MultiUserChatManager manager = XMPPServer.getInstance().getMultiUserChatManager();
+        final MultiUserChatService service = manager == null ? null : manager.getMultiUserChatService(roomAddress);
+        if (service == null) {
+            rooms.remove(roomAddress);
+            return;
+        }
+        final Lock lock = service.getChatRoomLock(roomAddress.getNode());
+        lock.lock();
+        try {
+            final MUCRoom room = service.getChatRoom(roomAddress.getNode());
+            if (room == null) {
+                rooms.remove(roomAddress);
+                return;
+            }
+            final FMUCHandler handler = room.getFmucHandler();
+            handler.tick(now);
+            service.syncChatRoom(room);
+            if (!handler.hasDeadlines()) {
+                rooms.remove(roomAddress);
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+}

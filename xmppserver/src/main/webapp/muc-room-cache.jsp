@@ -167,9 +167,9 @@
             <td style="width: 20%;">
                 <%
                     if (localRoom != null) {
-                        Set<String> occupants = localRoom.getOccupants().stream().map(role -> role.getNickname() + ":" + role.getUserAddress().toFullJID()).collect(Collectors.toSet());
+                        Set<String> occupants = localRoom.getOccupants().stream().map(role -> role.getNickname() + ":" + (role.isFmucAddressWithheld() ? LocaleUtils.getLocalizedString("muc.room.occupants.withheld") : role.getUserAddress().toFullJID())).collect(Collectors.toSet());
                         String occupantsDump = String.join("\n", occupants);
-                        Set<String> moderators = localRoom.getModerators().stream().map(role -> role.getNickname() + ":" + role.getUserAddress().toFullJID()).collect(Collectors.toSet());
+                        Set<String> moderators = localRoom.getModerators().stream().map(role -> role.getNickname() + ":" + (role.isFmucAddressWithheld() ? LocaleUtils.getLocalizedString("muc.room.occupants.withheld") : role.getUserAddress().toFullJID())).collect(Collectors.toSet());
                         String moderatorsDump = String.join("\n", moderators);
                         Set<String> owners = localRoom.getOwners().stream().map(JID::toBareJID).collect(Collectors.toSet());
                         String ownersDump = String.join("\n", owners);
@@ -192,9 +192,9 @@
             <td style="width: 20%;">
                 <%
                     if (clusteredRoom != null) {
-                        Set<String> occupants = clusteredRoom.getOccupants().stream().map(role -> role.getNickname() + ":" + role.getUserAddress().toFullJID()).collect(Collectors.toSet());
+                        Set<String> occupants = clusteredRoom.getOccupants().stream().map(role -> role.getNickname() + ":" + (role.isFmucAddressWithheld() ? LocaleUtils.getLocalizedString("muc.room.occupants.withheld") : role.getUserAddress().toFullJID())).collect(Collectors.toSet());
                         String occupantsDump = String.join("\n", occupants);
-                        Set<String> moderators = clusteredRoom.getModerators().stream().map(role -> role.getNickname() + ":" + role.getUserAddress().toFullJID()).collect(Collectors.toSet());
+                        Set<String> moderators = clusteredRoom.getModerators().stream().map(role -> role.getNickname() + ":" + (role.isFmucAddressWithheld() ? LocaleUtils.getLocalizedString("muc.room.occupants.withheld") : role.getUserAddress().toFullJID())).collect(Collectors.toSet());
                         String moderatorsDump = String.join("\n", moderators);
                         Set<String> owners = clusteredRoom.getOwners().stream().map(JID::toBareJID).collect(Collectors.toSet());
                         String ownersDump = String.join("\n", owners);

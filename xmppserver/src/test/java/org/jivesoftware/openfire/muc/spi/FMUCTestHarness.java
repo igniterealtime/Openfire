@@ -52,6 +52,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -198,6 +199,18 @@ final class FMUCTestHarness
     final Map<String, FMUCSettings> peerSettings = new ConcurrentHashMap<>();
 
     /**
+     * The state of the outgoing server-to-server session to each peer server's domain, as the handler reads it on each
+     * tick (R90). A domain that is not listed has no session on this server.
+     */
+    final Map<String, FMUCLinkCloseSource.SessionState> outgoingSessions = new ConcurrentHashMap<>();
+
+    /**
+     * Where the handler reads the state of the outgoing session to a peer server's domain: {@link #outgoingSessions},
+     * unless a test reads it from a session listener instead.
+     */
+    volatile Function<String, FMUCLinkCloseSource.SessionState> outgoingSessionSource = domain -> outgoingSessions.getOrDefault(domain, FMUCLinkCloseSource.SessionState.NONE);
+
+    /**
      * The properties of the room's group chat service, in memory.
      */
     final Map<String, String> serviceProperties = new ConcurrentHashMap<>();
@@ -282,7 +295,7 @@ final class FMUCTestHarness
 
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
         transmitter = new FMUCTransmitter(outbox, clock, source, Runnable::run, windowSize, queueBound);
-        handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks);
+        handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks, domain -> outgoingSessionSource.apply(domain));
     }
 
     /**

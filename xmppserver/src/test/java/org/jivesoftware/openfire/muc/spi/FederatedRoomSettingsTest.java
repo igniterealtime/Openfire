@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -220,6 +221,71 @@ public class FederatedRoomSettingsTest
             () -> assertEquals(Map.of(FMUCServiceSettings.Timing.PROBE_TIMEOUT, Duration.ofSeconds(60)), service().getServiceDefaults(), "the service defaults must be read back as they were saved"),
             () -> assertEquals(Map.of("conference.south.example", Map.of(FMUCServiceSettings.Timing.JOIN_TIMEOUT, Duration.ofSeconds(90), FMUCServiceSettings.Timing.LINK_TIMEOUT, Duration.ofMinutes(2))),
                 service().getPeerOverrides(), "the peer overrides must be read back as they were saved"));
+    }
+
+    // --- The resumption hold (R90) ----------------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R90")
+    public void resumptionHoldIsOffByDefault() {
+        assertAll(
+            () -> assertEquals(Duration.ZERO, FMUCSettings.defaults().resumptionHold(), "by default, no deadline is held while a session can be resumed"),
+            () -> assertEquals(Duration.ZERO, FMUCHandler.RESUMPTION_HOLD.getDefaultValue(), "the server-wide property must default to no hold"));
+    }
+
+    @Test
+    @Tag("fmuc-R90")
+    public void resumptionHoldOfZeroIsKeptAndOthersAreKeptWithinBounds() {
+        // Arrange
+        final FMUCSettings defaults = FMUCSettings.defaults();
+
+        // Act
+        final FMUCSettings zero = defaults.withResumptionHold(Duration.ZERO).withinBounds();
+        final FMUCSettings negative = defaults.withResumptionHold(Duration.ofSeconds(-5)).withinBounds();
+        final FMUCSettings huge = defaults.withResumptionHold(Duration.ofDays(400)).withinBounds();
+        final FMUCSettings missing = defaults.withResumptionHold(null).withinBounds();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Duration.ZERO, zero.resumptionHold(), "a hold of zero, which switches the hold off, must not be raised to the minimum of the other settings"),
+            () -> assertEquals(Duration.ZERO, negative.resumptionHold(), "a negative hold must be taken as no hold"),
+            () -> assertEquals(FMUCSettings.MAX_DURATION, huge.resumptionHold(), "a hold above the maximum must be lowered to it"),
+            () -> assertEquals(Duration.ZERO, missing.resumptionHold(), "a missing hold must take its default, no hold"));
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    @Tag("fmuc-R90")
+    public void resumptionHoldIsResolvedForAPeerAndMayBeOverriddenWithZero() {
+        // Arrange
+        final FMUCServiceSettings service = service();
+        service.setServiceDefaults(Map.of(FMUCServiceSettings.Timing.RESUMPTION_HOLD, Duration.ofSeconds(60)));
+        service.setPeerOverride("conference.south.example", Map.of(FMUCServiceSettings.Timing.RESUMPTION_HOLD, Duration.ZERO));
+
+        // Act
+        final FMUCSettings south = service.forPeer("conference.south.example");
+        final FMUCSettings north = service.forPeer("conference.north.example");
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Duration.ofSeconds(60), north.resumptionHold(), "the service's default hold must apply to a peer without an override"),
+            () -> assertEquals(Duration.ZERO, south.resumptionHold(), "an override of zero must switch the hold off for that peer"),
+            () -> assertEquals("60", stored.get("fmuc.timing.link.resumption-hold"), "the service default must be stored under the key of its system property"),
+            () -> assertEquals("link.resumption-hold=0", stored.get("fmuc.peer.conference.south.example"), "an override of zero must be stored"));
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void onlyTheResumptionHoldMayBeZero() {
+        // Arrange
+        final FMUCServiceSettings service = service();
+
+        // Act and Assert
+        assertAll(
+            () -> assertEquals(0L, FMUCServiceSettings.Timing.RESUMPTION_HOLD.getMinSeconds(), "the hold may be set to zero, which switches it off"),
+            () -> assertEquals(FMUCServiceSettings.MIN_SECONDS, FMUCServiceSettings.Timing.PROBE_TIMEOUT.getMinSeconds(), "the other settings keep their minimum"),
+            () -> assertThrows(IllegalArgumentException.class,
+                () -> service.setServiceDefaults(Map.of(FMUCServiceSettings.Timing.PROBE_TIMEOUT, Duration.ZERO)), "a probe timeout of zero must be refused"));
     }
 
     @Test

@@ -746,7 +746,30 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s, Instant linkProgress) {
+        return tick(now, s, linkProgress, null);
+    }
+
+    /**
+     * Acts on every deadline that has passed, as {@link #tick(Instant, FMUCSettings, Instant)} does, after also taking
+     * note of the state of the outgoing server-to-server session that carries what the room sends to the peer (R90).
+     *
+     * While that session is detached and can still be resumed, what the room sent is held by it, so the join timeout,
+     * the probe timeout and the link timeout do not pass, for at most the resumption hold of the settings (zero by
+     * default, which holds nothing); once it is resumed, or the hold has passed, they run again (see
+     * {@link FMUCLinkSupervisor#outgoingSession(FMUCLinkCloseSource.SessionState, Instant, Duration)}). A session that
+     * is found detached is a close: a Federated federation for which no probe awaits its answer probes at once (R58).
+     *
+     * @param now the current time.
+     * @param s the settings.
+     * @param linkProgress when the peer's server last confirmed a window of repair stanzas or sent the ping that
+     * follows one of its own, or null when it never did.
+     * @param outgoingSession the state of the outgoing session to the peer's server, or null when it is not known,
+     * which changes nothing.
+     * @return the actions to carry out.
+     */
+    List<Action> tick(Instant now, FMUCSettings s, Instant linkProgress, FMUCLinkCloseSource.SessionState outgoingSession) {
         supervisor.linkProgress(linkProgress);
+        final boolean foundDetached = supervisor.outgoingSession(outgoingSession, now, s.resumptionHold());
         final List<Action> actions = new ArrayList<>();
         if (phase == Phase.FEDERATED) {
             if (supervisor.hasPendingProbe()) {
@@ -755,7 +778,7 @@ final class FMUCFederation implements Serializable
                     clearProbes();
                     actions.addAll(failure(FMUCCause.PROBE_TIMEOUT, now, s));
                 }
-            } else if (isProbeDue(now, s)) {
+            } else if (foundDetached || isProbeDue(now, s)) {
                 actions.add(probe(now));
             }
         } else if (phase == Phase.WAITING && supervisor.hasPendingProbe() && supervisor.isProbeOverdue(now, s)) {
@@ -798,10 +821,39 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out: a SendProbe, or nothing.
      */
     List<Action> serverSessionClosed(Instant now) {
-        if (phase != Phase.FEDERATED || supervisor.hasPendingProbe()) {
-            return List.of();
+        return serverSessionClosed(now, false);
+    }
+
+    /**
+     * Records that a server-to-server session with the peer's server closed, as {@link #serverSessionClosed(Instant)}
+     * does. When the session was the outgoing one, which carries what the room sends, a hold that its detachment began
+     * ends (R90), and a probe that awaits its answer and was held by the session while it was detached is lost with
+     * it: a Federated federation, or a Waiting one that probes before it joins again, sends a new probe at once in its
+     * place, whose probe timeout counts from now.
+     *
+     * @param now the current time.
+     * @param outgoing whether the session that closed was the outgoing session of this server.
+     * @return the actions to carry out: a SendProbe, or nothing.
+     */
+    List<Action> serverSessionClosed(Instant now, boolean outgoing) {
+        final boolean probeLost = outgoing && supervisor.outgoingSessionEnded(now);
+        if (phase == Phase.FEDERATED && (probeLost || !supervisor.hasPendingProbe())) {
+            return List.of(probe(now));
         }
-        return List.of(probe(now));
+        if (phase == Phase.WAITING && probeLost) {
+            return List.of(new SendProbe(supervisor.probeSent(now)));
+        }
+        return List.of();
+    }
+
+    /**
+     * Returns whether the deadlines of this federation are held, because the outgoing session to the peer's server is
+     * detached and can still be resumed (R90).
+     *
+     * @return true while the deadlines are held.
+     */
+    boolean isHeldForResumption() {
+        return supervisor.isHeldForResumption();
     }
 
     /**

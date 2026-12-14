@@ -36,6 +36,8 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.describe;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -354,5 +356,343 @@ public class FMUCLinkSupervisorTest
             () -> assertEquals(FMUCFederation.Phase.JOINING, whileWindowsArrive, "a join must not time out while the peer's server shows that its repair traffic moves"),
             () -> assertEquals(1, requests, "the join request must not be repeated meanwhile: " + describe(h.joinRequestsTo(NORTH))),
             () -> assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "once the windows stop for the join timeout, the join times out"));
+    }
+
+    // --- An outgoing session that Stream Management can resume (R90) ------------------------------------------------
+
+    /**
+     * Federates the room under test with NORTH, with one occupant listed through NORTH, and lets the link be confirmed,
+     * so that no probe awaits its answer. What was sent is then forgotten.
+     */
+    private void federateAndConfirm() {
+        h.federateWithNorth(h.peerPresence(NORTH, "Far", "far@north.example/desk", ""));
+        h.elapse(h.settings.get().confirmDelay().plusSeconds(2));
+        for (final IQ probe : h.probesTo(NORTH)) {
+            h.answerProbe(probe);
+        }
+        h.forget();
+        assertFalse(h.handler.getOutboundFederation().hasPendingProbe(), "scenario: no probe may await its answer once the link is confirmed");
+    }
+
+    private void outgoingSessionToNorthIs(final FMUCLinkCloseSource.SessionState state) {
+        h.outgoingSessions.put(NORTH.getDomain(), state);
+    }
+
+    /**
+     * A hold longer than anything that the tests of an unbounded hold wait for, so that it does not end during them.
+     */
+    private static final Duration LONG_HOLD = Duration.ofMinutes(10);
+
+    /**
+     * Sets how long the deadlines are held at most while the outgoing session can be resumed (by default, not at all).
+     */
+    private void holdFor(final Duration hold) {
+        h.settings.set(h.settings.get().withResumptionHold(hold));
+    }
+
+    /**
+     * The outgoing session to the peer's server is detached, and Openfire can still resume it: the room probes at once,
+     * as for a closed session, and the probe is held by the session. It is not given up while the session can be
+     * resumed, however long that is, and no further probe is sent meanwhile.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void probeIsNotGivenUpWhileTheSessionCanBeResumed() {
+        // Arrange
+        holdFor(LONG_HOLD);
+        federateAndConfirm();
+
+        // Act
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(Duration.ofSeconds(1));
+        final List<IQ> probesOnTheDetach = h.probesTo(NORTH);
+        h.elapse(h.settings.get().probeTimeout().multipliedBy(3));
+
+        // Assert
+        final FMUCFederation outbound = h.handler.getOutboundFederation();
+        assertAll(
+            () -> assertEquals(1, probesOnTheDetach.size(), "a session that is found detached is a close: the room probes at once: " + describe(probesOnTheDetach)),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, outbound.getPhase(), "a probe held by a session that can be resumed must not be given up for the probe timeout"),
+            () -> assertTrue(outbound.hasPendingProbe(), "the probe must still await its answer"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "no further probe is sent into the detached session: " + describe(h.probesTo(NORTH))));
+    }
+
+    /**
+     * With no hold set, which is the default, a session that can be resumed holds nothing: the room probes at once, as
+     * for a closed session, and the probe is given up at the probe timeout, as without Stream Management.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void probeInAResumableSessionFailsAtTheProbeTimeoutWhenNoHoldIsSet() {
+        // Arrange
+        federateAndConfirm();
+
+        // Act
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(Duration.ofSeconds(1));
+        final List<IQ> probesOnTheDetach = h.probesTo(NORTH);
+        final boolean heldOnTheDetach = h.handler.getOutboundFederation().isHeldForResumption();
+        h.elapse(h.settings.get().probeTimeout().minusSeconds(2));
+        final FMUCFederation.Phase beforeTheTimeout = h.handler.getOutboundFederation().getPhase();
+        h.elapse(Duration.ofSeconds(3));
+
+        // Assert
+        final FMUCFederation outbound = h.handler.getOutboundFederation();
+        assertAll(
+            () -> assertEquals(1, probesOnTheDetach.size(), "a session that is found detached is a close: the room probes at once: " + describe(probesOnTheDetach)),
+            () -> assertFalse(heldOnTheDetach, "with no hold set, nothing is held while the session can be resumed"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, beforeTheTimeout, "the probe is not given up before the probe timeout"),
+            () -> assertEquals(FMUCFederation.Phase.WAITING, outbound.getPhase(), "with no hold set, the probe is given up at the probe timeout, as without Stream Management"),
+            () -> assertEquals(FMUCCause.PROBE_TIMEOUT, outbound.getLastCause(), "the failure must be recorded as the probe timeout"));
+    }
+
+    /**
+     * With no hold set, a join whose answer is awaited while the session can be resumed times out at the join timeout,
+     * as without Stream Management.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void joinInAResumableSessionTimesOutWhenNoHoldIsSet() {
+        // Arrange
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+
+        // Act
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(h.settings.get().joinTimeout().plusSeconds(1));
+
+        // Assert
+        final FMUCFederation outbound = h.handler.getOutboundFederation();
+        assertAll(
+            () -> assertNotEquals(FMUCFederation.Phase.JOINING, outbound.getPhase(), "with no hold set, the join times out at the join timeout"),
+            () -> assertEquals(FMUCCause.JOIN_TIMEOUT, outbound.getLastCause(), "the failure must be recorded as the join timeout"));
+    }
+
+    /**
+     * With a hold set, the probe is not given up while the session can be resumed, but only for as long as the hold:
+     * once it has passed, the probe timeout runs from the end of the hold, although the session can still be resumed.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void probeTimeoutRunsFromTheEndOfTheHold() {
+        // Arrange
+        final Duration hold = Duration.ofSeconds(60);
+        holdFor(hold);
+        federateAndConfirm();
+        final Duration probeTimeout = h.settings.get().probeTimeout();
+
+        // Act: the session is found detached on the next tick, which starts the hold, and stays resumable throughout.
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(Duration.ofSeconds(1));
+        h.elapse(hold.minusSeconds(1));
+        final FMUCFederation.Phase atTheEndOfTheHold = h.handler.getOutboundFederation().getPhase();
+        final boolean heldAtTheEndOfTheHold = h.handler.getOutboundFederation().isHeldForResumption();
+        h.elapse(probeTimeout.minusSeconds(1));
+        final FMUCFederation.Phase beforeTheTimeout = h.handler.getOutboundFederation().getPhase();
+        final boolean heldAfterTheHold = h.handler.getOutboundFederation().isHeldForResumption();
+        h.elapse(Duration.ofSeconds(2));
+
+        // Assert
+        final FMUCFederation outbound = h.handler.getOutboundFederation();
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, atTheEndOfTheHold, "the probe must not be given up within the hold"),
+            () -> assertTrue(heldAtTheEndOfTheHold, "the deadlines are held until the hold has passed"),
+            () -> assertFalse(heldAfterTheHold, "once the hold has passed, nothing is held, although the session can still be resumed"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, beforeTheTimeout, "the probe timeout runs from the end of the hold"),
+            () -> assertEquals(FMUCFederation.Phase.WAITING, outbound.getPhase(), "a probe not answered for the probe timeout after the hold must be given up"),
+            () -> assertEquals(FMUCCause.PROBE_TIMEOUT, outbound.getLastCause(), "the failure must be recorded as the probe timeout"),
+            () -> assertEquals(1, h.probesTo(NORTH).size(), "no further probe is sent into the detached session: " + describe(h.probesTo(NORTH))));
+    }
+
+    /**
+     * With a hold set, after a failure the link timeout does not run while the session can be resumed, for as long as
+     * the hold; once the hold has passed, the occupants of the peer stay listed for the rest of the link timeout and
+     * are then removed, although the session can still be resumed.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void linkTimeoutRunsFromTheEndOfTheHold() {
+        // Arrange: a failure sets the link deadline; then the session is found detached.
+        final Duration hold = Duration.ofSeconds(60);
+        holdFor(hold);
+        federateAndConfirm();
+        h.handler.serverSessionClosed(NORTH.getDomain());
+        h.returnUndelivered(h.probesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "scenario: the returned probe must fail the link");
+        final Duration linkTimeout = h.settings.get().linkTimeout();
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+
+        // Act: the hold starts on the next tick, a second after the failure.
+        h.elapse(hold.minusSeconds(1));
+        final int listedDuringTheHold = h.handler.occupantsThrough(NORTH).size();
+        h.elapse(linkTimeout);
+        final int listedBeforeTheRestPassed = h.handler.occupantsThrough(NORTH).size();
+        h.elapse(Duration.ofSeconds(2));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, listedDuringTheHold, "the link timeout must not pass within the hold"),
+            () -> assertEquals(1, listedBeforeTheRestPassed, "after the hold, the occupants stay listed for what was left of the link timeout"),
+            () -> assertEquals(0, h.handler.occupantsThrough(NORTH).size(), "once the rest of the link timeout has passed after the hold, the occupants are removed, although the session can still be resumed"));
+    }
+
+    /**
+     * After a failure, the occupants of the peer stay listed until the link timeout. While the outgoing session to the
+     * peer's server can be resumed, that time does not pass; once the session is resumed, the occupants stay listed for
+     * the rest of the link timeout, counted from the resumption.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void linkTimeoutDoesNotPassWhileTheSessionCanBeResumed() {
+        // Arrange: a failure sets the link deadline; then the session is found detached.
+        holdFor(LONG_HOLD);
+        federateAndConfirm();
+        h.handler.serverSessionClosed(NORTH.getDomain());
+        h.returnUndelivered(h.probesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "scenario: the returned probe must fail the link");
+        final Duration linkTimeout = h.settings.get().linkTimeout();
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+
+        // Act
+        h.elapse(linkTimeout.multipliedBy(4));
+        final int listedWhileHeld = h.handler.occupantsThrough(NORTH).size();
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.ATTACHED);
+        h.elapse(Duration.ofSeconds(1));
+        h.elapse(linkTimeout.minusSeconds(3));
+        final int listedBeforeTheRestPassed = h.handler.occupantsThrough(NORTH).size();
+        h.elapse(Duration.ofSeconds(4));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, listedWhileHeld, "the link timeout must not pass while the session can be resumed"),
+            () -> assertEquals(1, listedBeforeTheRestPassed, "after the resumption, the occupants stay listed for what was left of the link timeout"),
+            () -> assertEquals(0, h.handler.occupantsThrough(NORTH).size(), "once the rest of the link timeout has passed after the resumption, the occupants are removed"));
+    }
+
+    /**
+     * While the outgoing session to the peer's server can be resumed, the answer to a join request is held with it,
+     * so the join is not given up for the join timeout, and no further request is sent.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void joinIsNotGivenUpWhileTheSessionCanBeResumed() {
+        // Arrange
+        holdFor(LONG_HOLD);
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+
+        // Act
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(h.settings.get().joinTimeout().multipliedBy(3));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.JOINING, h.handler.getOutboundFederation().getPhase(), "a join must not time out while the session can be resumed"),
+            () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "the join request must not be repeated meanwhile: " + describe(h.joinRequestsTo(NORTH))));
+    }
+
+    /**
+     * Once the session is resumed, what it held is delivered, and the probe timeout counts from the resumption as it
+     * does without Stream Management: a probe that is still not answered then is given up.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void probeTimeoutCountsFromTheResumption() {
+        // Arrange
+        holdFor(LONG_HOLD);
+        federateAndConfirm();
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(h.settings.get().probeTimeout().multipliedBy(2));
+
+        // Act
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.ATTACHED);
+        h.elapse(Duration.ofSeconds(1));
+        h.elapse(h.settings.get().probeTimeout().minusSeconds(2));
+        final FMUCFederation.Phase beforeTheTimeout = h.handler.getOutboundFederation().getPhase();
+        h.elapse(Duration.ofSeconds(2));
+
+        // Assert
+        final FMUCFederation outbound = h.handler.getOutboundFederation();
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, beforeTheTimeout, "the probe timeout must count from the resumption"),
+            () -> assertEquals(FMUCFederation.Phase.WAITING, outbound.getPhase(), "a probe not answered for the probe timeout after the resumption must be given up"),
+            () -> assertEquals(FMUCCause.PROBE_TIMEOUT, outbound.getLastCause(), "the failure must be recorded as the probe timeout"));
+    }
+
+    /**
+     * A probe that was handed over while the session was detached waits in that session. When the session ends without
+     * being resumed, the room does not wait out the probe timeout on it: it treats the end as a close and probes at
+     * once, with a new probe, whose answer confirms the link. A late answer to the probe that waited confirms nothing.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void probeQueuedInADetachedSessionDoesNotWaitForTheFullTimeout() {
+        // Arrange
+        federateAndConfirm();
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(Duration.ofSeconds(10));
+        final IQ held = h.probesTo(NORTH).get(0);
+
+        // Act: Openfire ends the session unresumed, and reports it as destroyed.
+        h.outgoingSessions.remove(NORTH.getDomain());
+        final boolean changed = h.handler.serverSessionClosed(NORTH.getDomain(), true);
+        final List<IQ> probes = h.probesTo(NORTH);
+        h.answerProbe(held);
+        final boolean pendingAfterTheLateAnswer = h.handler.getOutboundFederation().hasPendingProbe();
+
+        // Assert
+        assertAll(
+            () -> assertTrue(changed, "the end of the session must change the room"),
+            () -> assertEquals(2, probes.size(), "the room must probe at once when the session ends unresumed: " + describe(probes)),
+            () -> assertNotEquals(held.getID(), probes.get(probes.size() - 1).getID(), "the new probe must have an identifier of its own"),
+            () -> assertTrue(pendingAfterTheLateAnswer, "an answer to the probe that waited in the session must confirm nothing"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "the federation stays Federated until the new probe decides"));
+        h.answerProbe(probes.get(probes.size() - 1));
+        assertFalse(h.handler.getOutboundFederation().hasPendingProbe(), "the answer to the new probe must confirm the link");
+    }
+
+    /**
+     * A detached session whose detach timeout has passed can no longer be resumed: the deadlines run as without Stream
+     * Management, from when the session was found detached.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void sessionThatCanNoLongerBeResumedHoldsNothing() {
+        // Arrange
+        federateAndConfirm();
+
+        // Act
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.DETACHED);
+        h.elapse(Duration.ofSeconds(1));
+        final int probesOnTheDetach = h.probesTo(NORTH).size();
+        h.elapse(h.settings.get().probeTimeout());
+
+        // Assert
+        final FMUCFederation outbound = h.handler.getOutboundFederation();
+        assertAll(
+            () -> assertEquals(1, probesOnTheDetach, "a session that is found detached is a close: the room probes at once"),
+            () -> assertEquals(FMUCFederation.Phase.WAITING, outbound.getPhase(), "nothing is held once the session can no longer be resumed: the probe is given up after the probe timeout"),
+            () -> assertEquals(FMUCCause.PROBE_TIMEOUT, outbound.getLastCause(), "the failure must be recorded as the probe timeout"));
+    }
+
+    /**
+     * A session that is no longer found at all ends the hold, also when its end was not reported, so that a missed
+     * report never keeps the deadlines from passing.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void sessionThatIsNoLongerFoundEndsTheHold() {
+        // Arrange
+        holdFor(LONG_HOLD);
+        federateAndConfirm();
+        outgoingSessionToNorthIs(FMUCLinkCloseSource.SessionState.RESUMABLE);
+        h.elapse(h.settings.get().probeTimeout().multipliedBy(2));
+
+        // Act
+        h.outgoingSessions.remove(NORTH.getDomain());
+        h.elapse(h.settings.get().probeTimeout().plusSeconds(1));
+
+        // Assert
+        assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "once the session is no longer found, the probe timeout runs again");
     }
 }

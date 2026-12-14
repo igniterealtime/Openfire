@@ -19,7 +19,7 @@ import org.dom4j.DocumentHelper;
 import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.XMPPServer;
-import org.jivesoftware.openfire.muc.spi.FMUCHandler;
+import org.jivesoftware.openfire.muc.spi.FederationStatus;
 import org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator;
 import org.jivesoftware.openfire.muc.spi.MultiUserChatServiceImpl;
 import org.jivesoftware.util.XMPPDateTimeFormat;
@@ -232,7 +232,7 @@ public class MUCRoomFederatedOccupantTest
         //noinspection deprecation
         XMPPServer.setInstance(server);
         MultiUserChatManager.MASTER_KEY.setValue("a-site-key-for-occupant-ids");
-        FMUCHandler.FMUC_ENABLED.setValue(true);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
         final MultiUserChatServiceImpl service = new MultiUserChatServiceImpl(1L, "talk", null, false);
         lenient().when(manager.getMultiUserChatService(anyString())).thenReturn(service);
         try {
@@ -276,13 +276,13 @@ public class MUCRoomFederatedOccupantTest
             final Method stop = coordinator.getClass().getDeclaredMethod("stop");
             stop.setAccessible(true);
             stop.invoke(coordinator);
-            FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+            FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
             Fixtures.clearExistingProperties();
         }
     }
 
     private static List<JID> peersOf(final MUCRoom room) {
-        return FMUCServiceCoordinator.of(room.getMUCService()).getFederationStatus(room).stream().map(FMUCHandler.FederationStatus::getPeer).toList();
+        return FMUCServiceCoordinator.of(room.getMUCService()).getFederationStatus(room).stream().map(FederationStatus::getPeer).toList();
     }
 
     @Test

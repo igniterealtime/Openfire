@@ -36,21 +36,17 @@ import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import java.io.Serializable;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -64,8 +60,8 @@ import java.util.stream.Collectors;
  * describes and the FMUC profile of Openfire (doc/plans/2026-11-28-fmuc-federated-muc-rework.md) specifies.
  *
  * A handler is built for a room for each call, over the room and the state that the coordinator of the room's service
- * ({@link FMUCServiceCoordinator}) keeps for it by room address; it is the only class that the room, the MUC service
- * and the admin console call for FMUC. It classifies each stanza that another node sends, applies the rules of the
+ * ({@link FMUCServiceCoordinator}) keeps for it by room address. The room, the MUC service and the admin console reach
+ * it only through that coordinator, so it is not part of the public API. It classifies each stanza that another node sends, applies the rules of the
  * profile, and drives the state of the room's federations: the one with the room that this room joins (its outbound
  * peer) and those with the rooms that join it. That state is held in {@link FMUCState}; deadlines are kept by each
  * {@link FMUCFederation} and acted on when the ticker of the room's service ({@link FMUCTicker}, owned by its
@@ -76,23 +72,9 @@ import java.util.stream.Collectors;
  *
  * Every method that changes state is to be invoked while holding the lock of the room.
  */
-public class FMUCHandler
+class FMUCHandler
 {
     private static final Logger Log = LoggerFactory.getLogger( FMUCHandler.class );
-
-    public static final SystemProperty<Boolean> FMUC_ENABLED = SystemProperty.Builder.ofType(Boolean.class)
-        .setKey("xmpp.muc.room.fmuc.enabled")
-        .setDynamic(true)
-        .setDefaultValue(false)
-        .addListener( isEnabled -> XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatServices().forEach(
-            service -> {
-                final FMUCServiceCoordinator coordinator = FMUCServiceCoordinator.of( service );
-                if ( coordinator != null ) {
-                    coordinator.fmucSwitched();
-                }
-            }
-        ))
-        .build();
 
     /**
      * How long a joining room waits, without any progress of the answer, for a complete answer to a join request.
@@ -167,7 +149,7 @@ public class FMUCHandler
     /**
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
-    public static final QName FMUC = FMUCStanzas.FMUC;
+    static final QName FMUC = FMUCStanzas.FMUC;
 
     /**
      * The element of a presence that marks it as a request to join a room (XEP-0045).
@@ -998,134 +980,6 @@ public class FMUCHandler
     }
 
     /**
-     * A read-only snapshot of one federation of a room, as the admin console shows it (R71).
-     */
-    public static final class FederationStatus implements Serializable
-    {
-        private static final long serialVersionUID = 1L;
-
-        private final JID peer;
-        private final boolean outbound;
-        private final String state;
-        private final Long secondsSinceLastReceived;
-        private final String lastCause;
-        private final Long secondsUntilNextAttempt;
-        private final int occupants;
-
-        private FederationStatus( @Nonnull final JID peer, final boolean outbound, @Nonnull final String state, @Nullable final Long secondsSinceLastReceived, @Nullable final String lastCause, @Nullable final Long secondsUntilNextAttempt, final int occupants )
-        {
-            this.peer = peer;
-            this.outbound = outbound;
-            this.state = state;
-            this.secondsSinceLastReceived = secondsSinceLastReceived;
-            this.lastCause = lastCause;
-            this.secondsUntilNextAttempt = secondsUntilNextAttempt;
-            this.occupants = occupants;
-        }
-
-        /**
-         * Returns the state that the page shows for a federation: its phase from the profile's model.
-         *
-         * @param federation the federation.
-         * @return the state, in lower case: joining, federated, waiting or interrupted.
-         */
-        @Nonnull
-        static String stateOf( @Nonnull final FMUCFederation federation )
-        {
-            return federation.getPhase().name().toLowerCase( Locale.ROOT );
-        }
-
-        static FederationStatus of( @Nonnull final FMUCFederation federation, final int occupants, @Nonnull final Instant now )
-        {
-            final Instant lastReceived = federation.getLastReceived();
-            final Instant nextAttempt = federation.getPhase() == FMUCFederation.Phase.WAITING ? federation.getNextAttempt() : null;
-            return new FederationStatus(
-                federation.getPeer(),
-                federation.getRole() == FMUCFederation.Role.JOINING,
-                stateOf( federation ),
-                lastReceived == null ? null : Math.max( 0, Duration.between( lastReceived, now ).getSeconds() ),
-                federation.getLastCause(),
-                nextAttempt == null ? null : Math.max( 0, Duration.between( now, nextAttempt ).getSeconds() ),
-                occupants );
-        }
-
-        /**
-         * @return the bare address of the other room.
-         */
-        @Nonnull
-        public JID getPeer() {
-            return peer;
-        }
-
-        /**
-         * @return true when this room joins the other room (its outbound peer); false when the other room joined this one.
-         */
-        public boolean isOutbound() {
-            return outbound;
-        }
-
-        /**
-         * @return the state from the profile's model, in lower case: joining, federated, waiting or interrupted.
-         */
-        @Nonnull
-        public String getState() {
-            return state;
-        }
-
-        /**
-         * @return how many seconds ago anything was last received from the other room, or null when nothing was.
-         */
-        @Nullable
-        public Long getSecondsSinceLastReceived() {
-            return secondsSinceLastReceived;
-        }
-
-        /**
-         * @return the reason for the last change of state, or null when there is none.
-         */
-        @Nullable
-        public String getLastCause() {
-            return lastCause;
-        }
-
-        /**
-         * @return the key in openfire_i18n.properties of the text with which the admin console shows the reason for the
-         * last change of state, or null when there is none. The text takes {@link #getLastCauseParameters()}.
-         */
-        @Nullable
-        public String getLastCauseKey() {
-            final FMUCCause.Description description = FMUCCause.describe( lastCause );
-            return description == null ? null : description.key();
-        }
-
-        /**
-         * @return the details of the reason for the last change of state, in the order in which the text of
-         * {@link #getLastCauseKey()} takes them; empty when there is no reason or it has no details. A detail can come
-         * from the other room (the reason it gave for a refusal), so the page escapes it.
-         */
-        @Nonnull
-        public List<String> getLastCauseParameters() {
-            final FMUCCause.Description description = FMUCCause.describe( lastCause );
-            return description == null ? List.of() : description.parameters();
-        }
-
-        /**
-         * @return in how many seconds this room next asks to join the other room, or null when no attempt is scheduled.
-         */
-        @Nullable
-        public Long getSecondsUntilNextAttempt() {
-            return secondsUntilNextAttempt;
-        }
-
-        /**
-         * @return how many occupants the room knows through the other room.
-         */
-        public int getOccupants() {
-            return occupants;
-        }
-    }
-
-    /**
      * Starts federation, which will cause a federation attempt with the outbound ('joined') node, if one is configured,
      * and there currently are occupants in the room.
      */
@@ -1335,24 +1189,6 @@ public class FMUCHandler
             }
             updateTicker();
             return CompletableFuture.completedFuture(null);
-        }
-    }
-
-    /**
-     * Informs the handler that a user joins the room.
-     *
-     * @param occupantData The occupant data in which the user is joining the room.
-     * @param includeInbound ignored.
-     * @param includeOutbound false to do nothing.
-     * @return A completed future.
-     * @deprecated The join of a user is sent to every federated node when the room propagates the user's presence, so
-     * the flags have no meaning any more. Use {@link #join(MUCOccupant)}.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    protected Future<?> join(@Nonnull MUCOccupant occupantData, final boolean includeInbound, final boolean includeOutbound )
-    {
-        synchronized ( state ) {
-            return includeOutbound ? join( occupantData ) : CompletableFuture.completedFuture(null);
         }
     }
 
@@ -2664,7 +2500,7 @@ public class FMUCHandler
      */
     private boolean isEnabled()
     {
-        if ( !room.isFederationEnabled() || !FMUC_ENABLED.getValue() ) {
+        if ( !room.isFederationEnabled() || !FMUCServiceCoordinator.FMUC_ENABLED.getValue() ) {
             local.clusteringWarned = false;
             return false;
         }
@@ -2703,7 +2539,7 @@ public class FMUCHandler
      */
     private void forgetWhenSwitchedOff()
     {
-        if ( !room.isFederationEnabled() || !FMUC_ENABLED.getValue() ) {
+        if ( !room.isFederationEnabled() || !FMUCServiceCoordinator.FMUC_ENABLED.getValue() ) {
             forget.run();
         }
     }
@@ -2727,7 +2563,7 @@ public class FMUCHandler
      */
     private boolean isStoppedByClustering()
     {
-        return room.isFederationEnabled() && FMUC_ENABLED.getValue() && room.isClusteringStarted();
+        return room.isFederationEnabled() && FMUCServiceCoordinator.FMUC_ENABLED.getValue() && room.isClusteringStarted();
     }
 
     /**
@@ -2781,105 +2617,8 @@ public class FMUCHandler
     }
 
     // ================================================================================================================
-    // Static helpers and read-only views, kept for callers outside this class
+    // Used by the synchroniser, and by an administrator stopping a join
     // ================================================================================================================
-
-    /**
-     * Removes FMUC child elements from the stanza, if such an element exists.
-     *
-     * @param stanza The stanza from which an FMUC child element is to be removed.
-     * @param <S> Type of stanza
-     * @return A copy of the stanza, without FMUC child element.
-     */
-    public static <S extends Packet> S createCopyWithoutFMUC( S stanza )
-    {
-        return FMUCStanzas.strip( stanza );
-    }
-
-    /**
-     * Parses the JID from an FMUC stanza.
-     *
-     * More specifically, this method returns the JID representation of the 'from' attribute value of the 'fmuc' child
-     * element in the stanza. A runtime exception is thrown when no such value exists, or when that value is not a
-     * valid JID.
-     *
-     * @param stanza An FMUC stanza
-     * @return A JID.
-     * @throws RuntimeException when no valid JID value is found in the 'from' attribute of the FMUC child element.
-     */
-    public static JID getFMUCFromJID( @Nonnull final Packet stanza )
-    {
-        return FMUCStanzas.getFMUCFromJID( stanza );
-    }
-
-    public static boolean isSubject( @Nonnull final Packet stanza )
-    {
-        return FMUCStanzas.isSubject( stanza );
-    }
-
-    public static boolean isFMUCReject( @Nonnull final Packet stanza )
-    {
-        return FMUCStanzas.isFMUCReject( stanza );
-    }
-
-    public static boolean isFMUCJoinRequest( @Nonnull Packet stanza )
-    {
-        return FMUCStanzas.isFMUCJoinRequest( stanza );
-    }
-
-    /**
-     * Returns a read-only view of the federation with the room that this room joins, when it is Federated.
-     *
-     * @return the view, or null when the room is not federated with the room that it joins.
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public OutboundJoin getOutboundJoin() {
-        synchronized ( state ) {
-            final FMUCFederation outbound = state.getOutbound();
-            if ( outbound == null || outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
-                return null;
-            }
-            final FMUCMode mode = room.getOutboundMode() == null ? FMUCMode.MasterMaster : room.getOutboundMode();
-            return new OutboundJoin( outbound.getPeer(), mode, addressesThrough( outbound.getPeer() ) );
-        }
-    }
-
-    /**
-     * Returns a read-only view of the join with the room that this room joins, while that join is in progress.
-     *
-     * @return the view, or null when no join is in progress.
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public OutboundJoinProgress getOutboundJoinProgress() {
-        synchronized ( state ) {
-            final FMUCFederation outbound = state.getOutbound();
-            if ( outbound == null || outbound.getPhase() != FMUCFederation.Phase.JOINING ) {
-                return null;
-            }
-            return new OutboundJoinProgress( outbound.getPeer(), CompletableFuture.completedFuture( Collections.emptyList() ) );
-        }
-    }
-
-    /**
-     * Returns read-only views of the federations with the rooms that joined this room.
-     *
-     * @return the views.
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public Collection<InboundJoin> getInboundJoins() {
-        synchronized ( state ) {
-            final List<InboundJoin> result = new ArrayList<>();
-            for ( final FMUCFederation inbound : state.getInbound() ) {
-                if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
-                    result.add( new InboundJoin( inbound.getPeer(), addressesThrough( inbound.getPeer() ) ) );
-                }
-            }
-            return result;
-        }
-    }
 
     Set<JID> addressesThrough( @Nonnull final JID node )
     {
@@ -2901,187 +2640,6 @@ public class FMUCHandler
                 endOutbound( outbound, FMUCCause.STOPPED_BY_ADMINISTRATOR, true );
             }
             updateTicker();
-        }
-    }
-
-    /**
-     * A read-only view of a federation with another room.
-     */
-    abstract static class RemoteFMUCNode implements Serializable
-    {
-        private final JID peer;
-
-        /**
-         * The real addresses of the occupants of the room that are known through this node.
-         */
-        protected final Set<JID> occupants;
-
-        RemoteFMUCNode( @Nonnull final JID peer, @Nonnull final Set<JID> occupants ) {
-            this.peer = peer.asBareJID();
-            this.occupants = Collections.unmodifiableSet( new HashSet<>( occupants ) );
-        }
-
-        public JID getPeer() {
-            return peer;
-        }
-
-        public boolean wantsStanzasSentBy( @Nonnull final MUCOccupant sender ) {
-            return !peer.equals( sender.getFmucNode() );
-        }
-
-        public Set<JID> getOccupants() {
-            return occupants;
-        }
-    }
-
-    /**
-     * A read-only view of a federation with a room that joined this room.
-     *
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public static class InboundJoin extends RemoteFMUCNode
-    {
-        public InboundJoin( @Nonnull final JID peer )
-        {
-            this( peer, Collections.emptySet() );
-        }
-
-        InboundJoin( @Nonnull final JID peer, @Nonnull final Set<JID> occupants )
-        {
-            super( peer, occupants );
-        }
-    }
-
-    /**
-     * A read-only view of the configuration of the federation with the room that this room joins.
-     *
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public static class OutboundJoinConfiguration
-    {
-        private final FMUCMode mode;
-        private final JID peer;
-
-        public OutboundJoinConfiguration( @Nonnull final JID peer, @Nonnull final FMUCMode mode ) {
-            this.mode = mode;
-            this.peer = peer;
-        }
-
-        public FMUCMode getMode()
-        {
-            return mode;
-        }
-
-        public JID getPeer()
-        {
-            return peer;
-        }
-
-        @Override
-        public boolean equals( final Object o )
-        {
-            if ( this == o ) { return true; }
-            if ( o == null || getClass() != o.getClass() ) { return false; }
-            final OutboundJoinConfiguration that = (OutboundJoinConfiguration) o;
-            return mode == that.mode &&
-                peer.equals(that.peer);
-        }
-
-        @Override
-        public int hashCode()
-        {
-            return Objects.hash(mode, peer);
-        }
-
-        @Override
-        public String toString()
-        {
-            return "OutboundJoinConfiguration{" +
-                "peer=" + peer +
-                ", mode=" + mode +
-                '}';
-        }
-    }
-
-    /**
-     * A read-only view of the federation with the room that this room joins.
-     *
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public static class OutboundJoin extends RemoteFMUCNode
-    {
-        private final FMUCMode mode;
-
-        public OutboundJoin( @Nonnull OutboundJoinConfiguration configuration ) {
-            this( configuration.getPeer(), configuration.getMode() );
-        }
-
-        public OutboundJoin( @Nonnull final JID peer, @Nonnull final FMUCMode mode ) {
-            this( peer, mode, Collections.emptySet() );
-        }
-
-        OutboundJoin( @Nonnull final JID peer, @Nonnull final FMUCMode mode, @Nonnull final Set<JID> occupants ) {
-            super( peer, occupants );
-            this.mode = mode;
-        }
-
-        public FMUCMode getMode()
-        {
-            return mode;
-        }
-
-        public OutboundJoinConfiguration getConfiguration() {
-            return new OutboundJoinConfiguration(getPeer(), getMode() );
-        }
-    }
-
-    /**
-     * A read-only view of a join with the room that this room joins, while that join is in progress.
-     *
-     * @deprecated A read-only view of state that is no longer held in this form, kept for one minor release.
-     */
-    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
-    public static class OutboundJoinProgress implements Serializable
-    {
-        private final JID peer;
-        private final transient CompletableFuture<List<Packet>> callback;
-
-        public OutboundJoinProgress( @Nonnull final JID peer, @Nonnull final CompletableFuture<List<Packet>> callback )
-        {
-            this.peer = peer.asBareJID();
-            this.callback = callback;
-        }
-
-        public JID getPeer() {
-            return peer;
-        }
-
-        public CompletableFuture<List<Packet>> getCallback() {
-            return callback;
-        }
-
-        public List<Packet> getResponses() {
-            return Collections.emptyList();
-        }
-
-        public boolean isJoinComplete() {
-            return false;
-        }
-
-        public boolean isRejected() {
-            return false;
-        }
-
-        public String getRejectionMessage()
-        {
-            throw new IllegalStateException( "Cannot get rejection message, as rejection did not occur." );
-        }
-
-        public boolean isSuccessful() {
-            return false;
         }
     }
 }

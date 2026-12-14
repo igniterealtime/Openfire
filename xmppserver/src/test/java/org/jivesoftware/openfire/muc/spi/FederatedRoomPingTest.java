@@ -105,13 +105,13 @@ public class FederatedRoomPingTest
 
     @AfterAll
     public static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 
     @BeforeEach
     public void createFederatedRoom() throws Exception {
-        FMUCHandler.FMUC_ENABLED.setValue(true);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
         service = new MultiUserChatServiceImpl(1L, "talk", null, false);
         room = new MUCRoom(service, "harbour-" + UUID.randomUUID());
         room.addFirstOwner(ADA.asBareJID());
@@ -138,7 +138,7 @@ public class FederatedRoomPingTest
 
     @AfterEach
     public void tearDown() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         service.getFmucCoordinator().stop();
         routed.clear();
     }

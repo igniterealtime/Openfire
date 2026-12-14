@@ -17,7 +17,6 @@ package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
 import org.jivesoftware.openfire.cluster.ClusterManager;
-import org.jivesoftware.openfire.muc.spi.FMUCHandler;
 import org.jivesoftware.openfire.muc.spi.FMUCMode;
 import org.jivesoftware.openfire.muc.spi.FMUCRoom;
 import org.jivesoftware.util.XMPPDateTimeFormat;
@@ -36,7 +35,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Gives {@link FMUCHandler} what it needs from a {@link MUCRoom}.
+ * Gives the FMUC handler of package {@code org.jivesoftware.openfire.muc.spi} what it needs from a {@link MUCRoom}.
  *
  * This is the one class that performs the operations of federated group chat (XEP-0289) on a room: admitting, updating,
  * renaming and removing the occupants that another node announces, and applying the messages, subjects and history

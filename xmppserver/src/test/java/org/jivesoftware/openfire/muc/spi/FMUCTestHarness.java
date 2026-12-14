@@ -85,7 +85,7 @@ import static org.mockito.Mockito.mock;
  * deliver, go to {@code processPeerError}; answers to probes, an undeliverable probe among them, go to
  * {@code processProbeAnswer}.
  *
- * FMUC is switched on and off for the server with {@link FMUCHandler#FMUC_ENABLED}, and for the room with
+ * FMUC is switched on and off for the server with {@link FMUCServiceCoordinator#FMUC_ENABLED}, and for the room with
  * {@link FMUCRoom#isFederationEnabled()}. A test that changes a setting of the room, or either switch, then calls
  * {@code applyConfigurationChanges}. A room that is destroyed is {@code stop}; an administrator who stops a
  * federation is {@code stopOutbound}, {@code stopInbound(JID)} or {@code stopInbound()}.
@@ -231,21 +231,21 @@ final class FMUCTestHarness
         doReturn(router).when(server).getPacketRouter();
         //noinspection deprecation
         XMPPServer.setInstance(server);
-        FMUCHandler.FMUC_ENABLED.setValue(true);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
     }
 
     /**
      * Sets the server-wide switch of FMUC.
      */
     static void setFmucEnabledForServer(boolean enabled) {
-        FMUCHandler.FMUC_ENABLED.setValue(enabled);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(enabled);
     }
 
     /**
      * Restores the properties that {@link #startServer()} set.
      */
     static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 

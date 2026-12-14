@@ -189,7 +189,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * @param session the session.
      */
     private void closed(final Session session) {
-        if (!FMUCHandler.FMUC_ENABLED.getValue() || stopped) {
+        if (!FMUCServiceCoordinator.FMUC_ENABLED.getValue() || stopped) {
             return;
         }
         final Set<String> domains = domainsOf(session);

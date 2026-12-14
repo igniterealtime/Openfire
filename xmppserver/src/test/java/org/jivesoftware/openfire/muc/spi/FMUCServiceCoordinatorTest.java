@@ -134,13 +134,13 @@ public class FMUCServiceCoordinatorTest
 
     @AfterAll
     public static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 
     @BeforeEach
     public void createTwoServices() {
-        FMUCHandler.FMUC_ENABLED.setValue(true);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
         routed.clear();
         releaseWest = new CountDownLatch(0);
         westBlocked = new CountDownLatch(1);
@@ -156,7 +156,7 @@ public class FMUCServiceCoordinatorTest
         releaseWest.countDown();
         serviceA.shutdown();
         serviceB.shutdown();
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         routed.clear();
     }
 
@@ -262,7 +262,7 @@ public class FMUCServiceCoordinatorTest
         final MUCRoom room = federatedRoom(serviceA);
         federateWithOutboundPeer(room);
         final String gone = "gone-" + UUID.randomUUID();
-        FMUCHandler.FMUC_ENABLED.setValue(false);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(false);
 
         // Act
         final Throwable thrown;
@@ -289,7 +289,7 @@ public class FMUCServiceCoordinatorTest
         try (final MockedConstruction<FMUCState> states = mockConstruction(FMUCState.class)) {
             room.send(groupchatMessageOf(room, "said with federation off for the room"), room.getSelfRepresentation());
             room.setFmucEnabled(true);
-            FMUCHandler.FMUC_ENABLED.setValue(false);
+            FMUCServiceCoordinator.FMUC_ENABLED.setValue(false);
             room.send(groupchatMessageOf(room, "said with FMUC off for the server"), room.getSelfRepresentation());
             created = states.constructed().size();
         }

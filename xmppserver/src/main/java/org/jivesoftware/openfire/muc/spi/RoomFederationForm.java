@@ -40,37 +40,37 @@ public final class RoomFederationForm
     /**
      * The outbound peer is not a valid address.
      */
-    public static final String OUTBOUND_INVALID = "outbound_invalid";
+    static final String OUTBOUND_INVALID = "outbound_invalid";
 
     /**
      * The outbound peer is not a bare room address.
      */
-    public static final String OUTBOUND_NOT_BARE_ROOM = "outbound_not_bare_room";
+    static final String OUTBOUND_NOT_BARE_ROOM = "outbound_not_bare_room";
 
     /**
      * The outbound peer is the room itself.
      */
-    public static final String OUTBOUND_SELF = "outbound_self";
+    static final String OUTBOUND_SELF = "outbound_self";
 
     /**
      * The outbound peer is also on the list of rooms that may join the room.
      */
-    public static final String OUTBOUND_PERMITTED = "outbound_permitted";
+    static final String OUTBOUND_PERMITTED = "outbound_permitted";
 
     /**
      * A line of the list of rooms that may join the room is not a valid address.
      */
-    public static final String PERMITTED_INVALID = "permitted_invalid";
+    static final String PERMITTED_INVALID = "permitted_invalid";
 
     /**
      * A line of the list of rooms that may join the room is not a bare room address.
      */
-    public static final String PERMITTED_NOT_BARE_ROOM = "permitted_not_bare_room";
+    static final String PERMITTED_NOT_BARE_ROOM = "permitted_not_bare_room";
 
     /**
      * The list of rooms that may join the room names the room itself.
      */
-    public static final String PERMITTED_SELF = "permitted_self";
+    static final String PERMITTED_SELF = "permitted_self";
 
     private final JID outboundPeer;
     private final Set<JID> permittedRooms;

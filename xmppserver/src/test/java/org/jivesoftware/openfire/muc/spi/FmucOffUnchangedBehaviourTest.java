@@ -142,7 +142,7 @@ public class FmucOffUnchangedBehaviourTest
 
     @AfterAll
     public static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 
@@ -151,7 +151,7 @@ public class FmucOffUnchangedBehaviourTest
         if (listener != null) {
             MUCEventDispatcher.removeListener(listener);
         }
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         log.clear();
         routed.clear();
     }
@@ -162,7 +162,7 @@ public class FmucOffUnchangedBehaviourTest
     }
 
     private void createRoom(final Off off, final String name) throws Exception {
-        FMUCHandler.FMUC_ENABLED.setValue(off.serverSwitch);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(off.serverSwitch);
         service = new MultiUserChatServiceImpl(1L, "talk", null, false);
         room = new MUCRoom(service, name);
         room.addFirstOwner(ADA.asBareJID());
@@ -456,7 +456,7 @@ public class FmucOffUnchangedBehaviourTest
     @EnumSource(Off.class)
     public void testShutdownOfAServiceThatNeverUsedFmuc(final Off off) throws Exception {
         // Arrange
-        FMUCHandler.FMUC_ENABLED.setValue(off.serverSwitch);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(off.serverSwitch);
         final int sessionListenersBefore = listenerCount(ServerSessionEventDispatcher.class);
         final int mucListenersBefore = listenerCount(MUCEventDispatcher.class);
         final int clusterListenersBefore = listenerCount(ClusterManager.class);

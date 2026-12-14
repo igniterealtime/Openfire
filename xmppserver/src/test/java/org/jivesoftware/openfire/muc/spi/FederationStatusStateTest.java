@@ -54,7 +54,7 @@ public class FederationStatusStateTest
         final FMUCFederation federation = new FMUCFederation(PEER, FMUCFederation.Role.JOINED);
         federation.joinCompleted(NOW);
 
-        final FMUCHandler.FederationStatus status = FMUCHandler.FederationStatus.of(federation, 1, NOW);
+        final FederationStatus status = FederationStatus.of(federation, 1, NOW);
 
         assertEquals("federated", status.getState(), "a federation whose link works is shown as federated");
     }
@@ -64,7 +64,7 @@ public class FederationStatusStateTest
         final FMUCFederation joining = federatedAfterAFailure(FMUCFederation.Role.JOINING, SETTINGS);
         final FMUCFederation joined = federatedAfterAFailure(FMUCFederation.Role.JOINED, SETTINGS);
 
-        assertEquals("waiting", FMUCHandler.FederationStatus.of(joining, 1, NOW.plusSeconds(2)).getState(), "the joining side is shown as waiting after a failure");
-        assertEquals("interrupted", FMUCHandler.FederationStatus.of(joined, 1, NOW.plusSeconds(2)).getState(), "the joined side is shown as interrupted after a failure");
+        assertEquals("waiting", FederationStatus.of(joining, 1, NOW.plusSeconds(2)).getState(), "the joining side is shown as waiting after a failure");
+        assertEquals("interrupted", FederationStatus.of(joined, 1, NOW.plusSeconds(2)).getState(), "the joined side is shown as interrupted after a failure");
     }
 }

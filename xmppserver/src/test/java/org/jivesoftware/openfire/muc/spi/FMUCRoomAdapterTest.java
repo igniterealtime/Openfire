@@ -106,13 +106,13 @@ public class FMUCRoomAdapterTest
         doReturn(router).when(server).getPacketRouter();
         //noinspection deprecation
         XMPPServer.setInstance(server);
-        FMUCHandler.FMUC_ENABLED.setValue(true);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(true);
         MultiUserChatManager.MASTER_KEY.setValue("a-site-key-for-occupant-ids");
     }
 
     @AfterAll
     public static void stopServer() {
-        FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(FMUCServiceCoordinator.FMUC_ENABLED.getDefaultValue());
         Fixtures.clearExistingProperties();
     }
 

@@ -111,7 +111,7 @@ final class FMUCFederation implements Serializable
     /**
      * Something that the caller must do as the result of an event.
      */
-    sealed interface Action permits Send, SendProbe, JoinTimedOut, RetryJoin, Interrupted, Lost {}
+    sealed interface Action permits Send, SendProbe, JoinTimedOut, RetryJoin, Interrupted, Lost, CloseStalledSession {}
 
     /**
      * Send this stanza to the peer.
@@ -150,6 +150,16 @@ final class FMUCFederation implements Serializable
      * @param cause the reason for the loss.
      */
     record Lost(String cause) implements Action {}
+
+    /**
+     * A probe went unanswered for the probe timeout, and the federation failed (R91): close the outgoing
+     * server-to-server session to the peer's domain, so that what the room sends next, which is at first the join
+     * that re-establishes the federation, goes over a new connection. A session that was closed since the probe was
+     * sent is left alone: the probe went over the session that was closed.
+     *
+     * @param probeSentAt when the probe that went unanswered was handed over for sending.
+     */
+    record CloseStalledSession(Instant probeSentAt) implements Action {}
 
     private final JID peer;
     private final Role role;
@@ -720,7 +730,9 @@ final class FMUCFederation implements Serializable
      * a probe instead, and the join request follows its answer ({@link #probeAnswered(String, Instant)}). A probe that
      * is not answered is one more failed attempt (R14).
      *
-     * While Federated: a probe that was not answered within the probe timeout is a failure (R55); otherwise, when no
+     * While Federated: a probe that was not answered within the probe timeout is a failure (R55), after which the caller
+     * closes the outgoing session to the peer's server, so that the room starts again on a new connection (R91,
+     * {@link CloseStalledSession}); otherwise, when no
      * probe awaits its answer, a probe is due once the confirmation delay has passed since the first stanza that no
      * probe covers (R54), or once nothing has been received from the peer, nor confirmed by it, for the probe interval
      * (R58). The caller sends the probe; the federation records it as sent at this time.
@@ -774,9 +786,13 @@ final class FMUCFederation implements Serializable
         if (phase == Phase.FEDERATED) {
             if (supervisor.hasPendingProbe()) {
                 if (supervisor.isProbeOverdue(now, s)) {
-                    // The probe is no longer answerable (R54).
+                    // The probe is no longer answerable (R54). Its timeout does not pass while the deadlines are held
+                    // (R90), so any hold has ended: the connection that it went over may be stalled, and the room
+                    // starts again on a new one (R91).
+                    final Instant probeSentAt = supervisor.getProbeSentAt();
                     clearProbes();
                     actions.addAll(failure(FMUCCause.PROBE_TIMEOUT, now, s));
+                    actions.add(new CloseStalledSession(probeSentAt));
                 }
             } else if (foundDetached || isProbeDue(now, s)) {
                 actions.add(probe(now));
@@ -836,7 +852,26 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out: a SendProbe, or nothing.
      */
     List<Action> serverSessionClosed(Instant now, boolean outgoing) {
-        final boolean probeLost = outgoing && supervisor.outgoingSessionEnded(now);
+        return serverSessionClosed(now, outgoing, null);
+    }
+
+    /**
+     * Records that a server-to-server session with the peer's server closed, as
+     * {@link #serverSessionClosed(Instant, boolean)} does. When this server closed that outgoing session because a probe
+     * sent over it went unanswered (R91), a probe that awaits its answer and was sent no later than that close went
+     * over the closed connection, and is lost with it too: it is replaced by a new probe at once, which goes over a new
+     * connection, so that several rooms federated with rooms of one server do not each wait out the probe timeout on a
+     * connection that one of them found stalled.
+     *
+     * @param now the current time.
+     * @param outgoing whether the session that closed was the outgoing session of this server.
+     * @param closedForStallAt when this server closed the session because a probe went unanswered, or null when it
+     * closed for any other reason.
+     * @return the actions to carry out: a SendProbe, or nothing.
+     */
+    List<Action> serverSessionClosed(Instant now, boolean outgoing, Instant closedForStallAt) {
+        final boolean probeLost = outgoing && (supervisor.outgoingSessionEnded(now)
+            | (closedForStallAt != null && supervisor.isProbeSentBy(closedForStallAt)));
         if (phase == Phase.FEDERATED && (probeLost || !supervisor.hasPendingProbe())) {
             return List.of(probe(now));
         }

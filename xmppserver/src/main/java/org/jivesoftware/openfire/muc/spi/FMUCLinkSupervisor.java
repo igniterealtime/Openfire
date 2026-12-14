@@ -470,6 +470,28 @@ final class FMUCLinkSupervisor implements Serializable
     }
 
     /**
+     * Returns when the probe that awaits its answer was handed over for sending.
+     *
+     * @return the time, or null when no probe awaits its answer.
+     */
+    @Nullable
+    Instant getProbeSentAt()
+    {
+        return probeSentAt;
+    }
+
+    /**
+     * Returns whether a probe awaits its answer that was handed over for sending no later than the given time.
+     *
+     * @param at a time.
+     * @return true when a probe awaits its answer and was handed over at or before that time.
+     */
+    boolean isProbeSentBy( @Nonnull final Instant at )
+    {
+        return probeId != null && probeSentAt != null && !probeSentAt.isAfter( at );
+    }
+
+    /**
      * Records that the probe that awaits its answer was answered.
      *
      * @return the time at which that probe was handed over for sending, or null when none awaited its answer.

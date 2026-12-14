@@ -2756,6 +2756,75 @@ public class FMUCHandlerTest
             assertTrue(h.room.given.isEmpty(), "the room remembers both keys for the last 1000 messages it accepted: the oldest and the newest of them are both still recognised: " + h.room.events);
         }
 
+        @ParameterizedTest(name = "with an identity: {0}")
+        @ValueSource(booleans = {true, false})
+        @Tag("fmuc-R28")
+        public void testMessageThatLeftAFullHistoryIsNotDeliveredAgainWhenThePeerSendsItBack(boolean withIdentity) {
+            // Arrange: the room's memory of messages is rebuilt from its history (after a restart, or when federation
+            // was switched off and on again). The history keeps three messages and holds three, so older messages that
+            // the room delivered have left it, among them Fay's, which the room no longer recognises by either key.
+            h.room.historyLimit = 3;
+            for (final int secondsAgo : new int[] {300, 200, 150}) {
+                h.room.store(FMUCTestHarness.message("<message type='groupchat' from='" + ROOM + "/Gil' id='g-" + secondsAgo + "'><body>Gil, " + secondsAgo + " s ago</body>"
+                    + "<delay xmlns='urn:xmpp:delay' from='" + ROOM.toBareJID() + "' stamp='" + stamp(START.minusSeconds(secondsAgo)) + "'/></message>"));
+            }
+            h.acceptJoinFrom(WEST, "Cy");
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            h.forget();
+
+            // Act: the room it joins answers with Fay's message, which it holds, and with one that this room never held.
+            h.receive(h.peerHistory(NORTH, "Fay", NORTH + "/Fay", "m-0", "Said before the history filled", withIdentity ? UUID.randomUUID().toString() : null, START.minusSeconds(400)));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-9", "Said on the north side", UUID.randomUUID().toString(), START.minusSeconds(100)));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(List.of("Said on the north side"), bodiesGivenToRoom(), "a message older than the oldest that a full history holds may be one the room delivered before, so it is neither merged nor delivered again; a newer one that the room never held is: " + h.room.events),
+                () -> assertEquals(List.of("Said on the north side"), bodies(chatTo(WEST)), "only the message that the room accepted is passed on to the other node: " + describe(h.sentTo(WEST))));
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testRoomThatKeepsNoHistoryTakesNoMessageOlderThanItsMemory() {
+            // Arrange: a room that keeps no history holds nothing from which to rebuild its memory of messages, so it
+            // cannot tell which earlier messages it delivered.
+            h.room.historyLimit = 0;
+            h.room.outboundPeer = NORTH;
+            h.localJoins("Ada");
+            h.forget();
+
+            // Act
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-1", "Said before this room's memory began", UUID.randomUUID().toString(), START.minusSeconds(60)));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            h.clock.advance(Duration.ofSeconds(5));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "m-2", "Said since, and sent again", UUID.randomUUID().toString(), START.plusSeconds(2)));
+
+            // Assert
+            assertEquals(List.of("Said since, and sent again"), bodiesGivenToRoom(), "a room that keeps no history takes no history older than the time from which it remembers messages, and does take later messages: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testMessageThatLeftTheMemoryOfAThousandIsNotDeliveredAgain() {
+            // Arrange: 1001 messages, a second apart, so that the first has left the memory of the last 1000.
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final Instant first = h.now();
+            final String firstOrigin = UUID.randomUUID().toString();
+            for (int i = 0; i <= 1000; i++) {
+                h.receive(h.peerMessage(WEST, "Cy", cy, "m-" + i, "message " + i, i == 0 ? firstOrigin : UUID.randomUUID().toString()));
+                h.clock.advance(Duration.ofSeconds(1));
+            }
+            h.forget();
+
+            // Act: the first message comes back as history, followed by history that the room never held.
+            h.receive(h.peerHistory(WEST, "Cy", cy, "m-0", "message 0", firstOrigin, first));
+            h.receive(h.peerHistory(WEST, "Hal", "hal@west.example/phone", "h-1", "never held", UUID.randomUUID().toString(), first.plusSeconds(500)));
+
+            // Assert
+            assertEquals(List.of("never held"), bodiesGivenToRoom(), "a message that the room accepted no later than the oldest it has forgotten may be one it delivered, so it is not delivered again; a later one that it never held is: " + h.room.events);
+        }
+
         @Test
         @Tag("fmuc-R28")
         @Tag("fmuc-needs-R35")
@@ -3588,6 +3657,59 @@ public class FMUCHandlerTest
         }
 
         @Test
+        @Tag("fmuc-R14")
+        @Tag("fmuc-R54")
+        public void testLateResultToTheProbeThatFailedLetsTheRoomAskToJoinWithoutProbingFirst() {
+            // Arrange
+            final IQ probe = northFailedOnAnUnansweredProbe();
+
+            // Act
+            h.answerProbe(probe);
+            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, h.joinRequestsTo(NORTH).size(), "a result that arrives after the probe timed out shows that the peer can be reached: the room asks to join again at the retry: " + describe(h.sentTo(NORTH))),
+                () -> assertTrue(h.probesTo(NORTH).isEmpty(), "it does not probe the link first: " + describe(h.sentTo(NORTH))));
+        }
+
+        @Test
+        @Tag("fmuc-R14")
+        @Tag("fmuc-R54")
+        public void testProbeThatFailedAndComesBackAsServiceUnavailableMakesTheRoomProbeBeforeAskingToJoin() {
+            // Arrange
+            final IQ probe = northFailedOnAnUnansweredProbe();
+
+            // Act: Stream Management returns a request that it held unacknowledged, when the session ends without being
+            // resumed, as 'service-unavailable' from the address it was sent to (as R91's close of the session does).
+            h.returnUndelivered(probe, PacketError.Condition.service_unavailable);
+            h.elapse(h.settings.get().retryInitial().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(h.joinRequestsTo(NORTH).isEmpty(), "'service-unavailable' in answer to a probe that already timed out does not show that the peer can be reached: no join request is sent at the retry: " + describe(h.sentTo(NORTH))),
+                () -> assertEquals(1, h.probesTo(NORTH).size(), "the room probes the link first, as when nothing was heard from the peer: " + describe(h.sentTo(NORTH))));
+        }
+
+        /**
+         * The room under test joined NORTH, and a probe that followed a message went unanswered for the probe timeout:
+         * the room is Waiting, and nothing was heard from NORTH since.
+         *
+         * @return the probe that went unanswered.
+         */
+        private IQ northFailedOnAnUnansweredProbe() {
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(1));
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the unanswered probe must leave the joining node Waiting");
+            h.forget();
+            return probe;
+        }
+
+        @Test
         @Tag("fmuc-R55")
         public void testProbeThatIsNotAnsweredInterruptsTheFederationOfAJoinedNode() {
             final MUCOccupant ada = h.localJoins("Ada");
@@ -4310,6 +4432,66 @@ public class FMUCHandlerTest
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an answered probe confirms the link: the federation stands"),
                 () -> assertTrue(h.room.events.isEmpty(), "occupants see no change: " + h.room.events));
+        }
+
+        @Test
+        @Tag("fmuc-R91")
+        public void testUnansweredProbeClosesTheOutgoingSessionToThePeersServer() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            settle(NORTH);
+            h.localSays(ada, "m1", "Hello");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            final Instant sentAt = h.now();
+
+            // Act
+            h.elapse(h.settings.get().probeTimeout().minusSeconds(2));
+            final List<FMUCTestHarness.StalledClose> beforeTheTimeout = List.copyOf(h.stalledCloses);
+            h.elapse(Duration.ofSeconds(4));
+
+            // Assert
+            assertAll(
+                () -> assertTrue(beforeTheTimeout.isEmpty(), "nothing is closed while the probe may still be answered"),
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "scenario: the unanswered probe is a failure"),
+                () -> assertEquals(List.of(new FMUCTestHarness.StalledClose(NORTH.getDomain(), sentAt)), h.stalledCloses, "the outgoing session to the peer's server, over which the probe went, is closed once, so that the room joins again over a new connection"));
+        }
+
+        @Test
+        @Tag("fmuc-R91")
+        public void testUnansweredProbeOfAJoinedRoomClosesTheOutgoingSessionToThePeersServer() {
+            // Arrange
+            final MUCOccupant ada = h.localJoins("Ada");
+            h.acceptJoinFrom(WEST, "Cy");
+            settle(WEST);
+            h.localSays(ada, "m1", "Hello");
+            assertNotNull(h.elapseUntilProbe(WEST, Duration.ofSeconds(30)), "scenario: a probe must follow the message");
+
+            // Act
+            h.elapse(h.settings.get().probeTimeout().plusSeconds(2));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.INTERRUPTED, inboundPhase(WEST), "scenario: the unanswered probe is a failure"),
+                () -> assertEquals(List.of(WEST.getDomain()), h.stalledCloses.stream().map(FMUCTestHarness.StalledClose::peerDomain).toList(), "the joined room closes its outgoing session too, so that its answer to the next join goes over a new connection"));
+        }
+
+        @Test
+        @Tag("fmuc-R91")
+        public void testMessageReturnedUndeliveredClosesNoSession() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            h.localSays(ada, "m1", "Hello");
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
+
+            // Act
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+            h.elapse(h.settings.get().retryInitial().plus(h.settings.get().probeTimeout()).plusSeconds(5));
+
+            // Assert
+            assertAll(
+                () -> assertNotEquals(Phase.FEDERATED, outboundPhase(), "scenario: the returned message is a failure"),
+                () -> assertTrue(h.stalledCloses.isEmpty(), "a failure other than an unanswered probe of a Federated link closes no session: " + h.stalledCloses));
         }
 
         @Test

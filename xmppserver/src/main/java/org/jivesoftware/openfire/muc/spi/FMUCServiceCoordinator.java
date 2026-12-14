@@ -299,6 +299,22 @@ public final class FMUCServiceCoordinator
     }
 
     /**
+     * Closes the outgoing server-to-server session from the service to a peer server's domain over which a probe went
+     * unanswered (R91), unless it was closed since the probe was sent; see
+     * {@link FMUCLinkCloseSource#closeStalledOutgoingSession(String, Instant, Instant)}. Takes no lock of this
+     * coordinator or of Openfire's session handling, so that a room can ask for it while holding its own lock.
+     *
+     * @param peerDomain the domain of the peer room's address.
+     * @param probeSentAt when the probe that went unanswered was handed over for sending.
+     * @param now the current time, as the room's handler reads it.
+     * @return true when a session is closed; false also while the coordinator is not started.
+     */
+    boolean closeStalledOutgoingSession(@Nonnull final String peerDomain, @Nonnull final Instant probeSentAt, @Nonnull final Instant now) {
+        final FMUCLinkCloseSource source = linkCloseSource;
+        return source != null && source.closeStalledOutgoingSession(peerDomain, probeSentAt, now);
+    }
+
+    /**
      * Returns what the rooms of the service have waiting to be written to a peer server, for whatever supervises the
      * links to that server: how many stanzas wait, how many of them are repair stanzas, whether a window of repair
      * stanzas awaits the peer's confirmation, and whether the bound on what may wait is reached.

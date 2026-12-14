@@ -211,6 +211,30 @@ final class FMUCTestHarness
     volatile Function<String, FMUCLinkCloseSource.SessionState> outgoingSessionSource = domain -> outgoingSessions.getOrDefault(domain, FMUCLinkCloseSource.SessionState.NONE);
 
     /**
+     * A request of the handler to close the outgoing session to a peer server's domain, because a probe sent over it at
+     * the given time went unanswered (R91).
+     *
+     * @param peerDomain the domain of the peer room's address.
+     * @param probeSentAt when the probe that went unanswered was handed over for sending.
+     */
+    record StalledClose(String peerDomain, Instant probeSentAt) {}
+
+    /**
+     * The requests to close a stalled outgoing session that the handler made, in order, when {@link #stalledSessions}
+     * is the recording default.
+     */
+    final List<StalledClose> stalledCloses = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /**
+     * Where the handler asks for a stalled outgoing session to be closed: by default, recorded in
+     * {@link #stalledCloses}, unless a test closes it through a session listener instead.
+     */
+    volatile FMUCLinkCloseSource.StalledSessionCloser stalledSessions = (peerDomain, probeSentAt, now) -> {
+        stalledCloses.add(new StalledClose(peerDomain, probeSentAt));
+        return true;
+    };
+
+    /**
      * The properties of the room's group chat service, in memory.
      */
     final Map<String, String> serviceProperties = new ConcurrentHashMap<>();
@@ -295,7 +319,8 @@ final class FMUCTestHarness
 
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
         transmitter = new FMUCTransmitter(outbox, clock, source, Runnable::run, windowSize, queueBound);
-        handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks, domain -> outgoingSessionSource.apply(domain));
+        handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks, domain -> outgoingSessionSource.apply(domain),
+            (peerDomain, probeSentAt, now) -> stalledSessions.closeStalledOutgoingSession(peerDomain, probeSentAt, now));
     }
 
     /**

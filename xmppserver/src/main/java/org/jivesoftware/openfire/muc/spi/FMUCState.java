@@ -289,7 +289,39 @@ final class FMUCState implements Serializable
     }
 
     /**
-     * Remembers a message, forgetting the oldest once more than {@link #REMEMBERED_MESSAGES} are remembered.
+     * The latest original time of a message that the room may have delivered and no longer recognises, or null when
+     * the room recognises every message it delivered (R28).
+     */
+    private Instant forgottenUntil;
+
+    /**
+     * Returns the latest original time of a message that the room may have delivered and no longer recognises: a
+     * message from a node whose original time is not later than this may be one that the room delivered, and is not
+     * taken (R28).
+     *
+     * @return the time, or null when the room recognises every message it delivered.
+     */
+    @Nullable
+    Instant getForgottenUntil() {
+        return forgottenUntil;
+    }
+
+    /**
+     * Records that the room may have delivered messages up to a time, by their original time, that it no longer
+     * recognises. The time only moves forward.
+     *
+     * @param time the latest original time of such a message.
+     */
+    void forgetUntil(@Nonnull final Instant time) {
+        if (forgottenUntil == null || time.isAfter(forgottenUntil)) {
+            forgottenUntil = time;
+        }
+    }
+
+    /**
+     * Remembers a message, forgetting the oldest once more than {@link #REMEMBERED_MESSAGES} are remembered. The
+     * original time of a forgotten message is no later than the time at which the room accepted it, so that time
+     * bounds what the room no longer recognises.
      *
      * @param message what is remembered of the message.
      */
@@ -311,6 +343,9 @@ final class FMUCState implements Serializable
             }
             if (oldest.fallbackKey() != null) {
                 byFallbackKey.remove(oldest.fallbackKey(), oldest);
+            }
+            if (oldest.acceptedAt() != null) {
+                forgetUntil(oldest.acceptedAt());
             }
         }
     }

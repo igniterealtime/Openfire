@@ -23,6 +23,7 @@ import org.xmpp.packet.Packet;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -48,7 +49,9 @@ import java.util.function.Supplier;
  * Repairs are paced. Openfire gives no view of what a server-to-server connection still has to write, so repairs are
  * written a window at a time: after a window of repair stanzas, a ping is sent to the peer's service, and no further
  * repair stanza to that server is written until the ping is answered, or the probe timeout of the FMUC settings has
- * passed. The link therefore never has more than about one window of repair traffic ahead of a live stanza. Repairs are
+ * passed. A ping that is not answered within a third of that timeout is sent once more, with an id of its own, and an
+ * answer to either releases the next window (see REPEAT_FRACTION for why). The link therefore never has more than
+ * about one window of repair traffic ahead of a live stanza. Repairs are
  * written one after the other, in the order in which they started, so that the first is complete as soon as the link
  * allows, rather than all of them late.
  *
@@ -98,6 +101,19 @@ final class FMUCPeerTransmit
      * The prefix of the id of every probe that follows a window, by which its answer is recognised.
      */
     static final String WINDOW_PROBE_ID_PREFIX = "fmuc-window-";
+
+    /**
+     * The part of the probe timeout after which a window probe that is not answered is written once more. The probe is
+     * the last thing written to the connection until it is answered, so when the segment that carries it is lost, TCP
+     * has no later data whose acknowledgement shows the loss, and resends it only when its retransmission timer
+     * expires. On a slow link with a window queued, that timer has grown with the round trip to tens of seconds, and
+     * the next window, released at the probe timeout, comes too late: the probe timeout of the rooms (R83) counts
+     * from the same confirmation, and has passed too. The repeat is later data: its arrival shows the loss, which TCP
+     * then repairs within about a round trip. A third leaves two thirds of the timeout for the repeat to cross the
+     * rest of a window (which takes about twenty seconds at 2.4 kbit/s, measured from the start of the window), for
+     * the resent probe and for the answer.
+     */
+    static final int REPEAT_FRACTION = 3;
 
     /**
      * What a stanza is, for scheduling.
@@ -206,6 +222,14 @@ final class FMUCPeerTransmit
      */
     private String outstandingProbe;
     private Instant probeDeadline;
+
+    /**
+     * When the outstanding probe is written once more if it is still not answered (see REPEAT_FRACTION), or null when
+     * it was repeated or none is outstanding; and the id of the repeat, whose answer confirms the window as the
+     * answer to the probe does. Guarded by this.
+     */
+    private Instant repeatAt;
+    private String repeatedProbe;
 
     /**
      * The address of the service whose rooms send through this scheduler, taken from the repair stanza written last.
@@ -366,25 +390,34 @@ final class FMUCPeerTransmit
         repairs.clear();
         queued = live.size();
         queuedRepairs = 0;
-        outstandingProbe = null;
-        probeDeadline = null;
+        clearProbe();
         writtenInWindow = 0;
     }
 
     /**
-     * Records that the peer answered a probe. When it is the probe that is outstanding, the next window may be
-     * written; an answer to an earlier probe changes nothing.
+     * Forgets the outstanding probe and its repeat. To be invoked while holding the monitor.
+     */
+    private void clearProbe()
+    {
+        outstandingProbe = null;
+        probeDeadline = null;
+        repeatAt = null;
+        repeatedProbe = null;
+    }
+
+    /**
+     * Records that the peer answered a probe. When it is the probe that is outstanding, or its repeat, the next window
+     * may be written; an answer to an earlier probe changes nothing.
      *
      * @param probeId the id of the probe that was answered.
      * @return true when the answer was to the outstanding probe.
      */
     synchronized boolean confirm( @Nullable final String probeId )
     {
-        if ( outstandingProbe == null || !outstandingProbe.equals( probeId ) ) {
+        if ( outstandingProbe == null || probeId == null || !( outstandingProbe.equals( probeId ) || probeId.equals( repeatedProbe ) ) ) {
             return false;
         }
-        outstandingProbe = null;
-        probeDeadline = null;
+        clearProbe();
         writtenInWindow = 0;
         return true;
     }
@@ -423,14 +456,15 @@ final class FMUCPeerTransmit
 
     /**
      * Returns the time at which {@link #drain()} is to be invoked again although nothing was handed over: when the
-     * outstanding probe times out, after which the next window is written or the scheduler is idle.
+     * outstanding probe is to be repeated, and then when it times out, after which the next window is written or the
+     * scheduler is idle.
      *
      * @return the time, or null when nothing waits for time to pass.
      */
     @Nullable
     synchronized Instant wakeAt()
     {
-        return probeDeadline;
+        return repeatAt != null ? repeatAt : probeDeadline;
     }
 
     /**
@@ -500,12 +534,17 @@ final class FMUCPeerTransmit
         }
         if ( outstandingProbe != null ) {
             if ( now.isBefore( probeDeadline ) ) {
+                if ( repeatAt != null && !now.isBefore( repeatAt ) && localService != null ) {
+                    repeatAt = null;
+                    repeatedProbe = WINDOW_PROBE_ID_PREFIX + UUID.randomUUID();
+                    Log.debug( "'{}' has not answered the probe that followed a window of repair stanzas within a third of the probe timeout. The probe is sent once more.", peerDomain );
+                    return FMUCStanzas.probe( localService, new JID( peerDomain ), repeatedProbe );
+                }
                 return null;
             }
             // A peer that does not answer slows the repairs down to a window for each timeout, but cannot stop them.
             Log.info( "'{}' did not answer within the probe timeout the probe that followed a window of repair stanzas. The next window is sent.", peerDomain );
-            outstandingProbe = null;
-            probeDeadline = null;
+            clearProbe();
             writtenInWindow = 0;
         }
         if ( writtenInWindow > 0 && lastRepairWrittenAt != null && !now.isBefore( lastRepairWrittenAt.plus( settings.forPeer( peerDomain ).probeTimeout() ) ) ) {
@@ -515,7 +554,9 @@ final class FMUCPeerTransmit
         }
         if ( writtenInWindow >= windowSize && localService != null ) {
             outstandingProbe = WINDOW_PROBE_ID_PREFIX + UUID.randomUUID();
-            probeDeadline = now.plus( settings.forPeer( peerDomain ).probeTimeout() );
+            final Duration probeTimeout = settings.forPeer( peerDomain ).probeTimeout();
+            probeDeadline = now.plus( probeTimeout );
+            repeatAt = now.plus( probeTimeout.dividedBy( REPEAT_FRACTION ) );
             // From the service to the peer's service: neither end has a room that the ping could change.
             return FMUCStanzas.probe( localService, new JID( peerDomain ), outstandingProbe );
         }

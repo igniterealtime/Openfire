@@ -63,10 +63,10 @@ public class FMUCFederationTest
 
     /**
      * The defaults of the profile: join timeout 30 s, retry 5 s to 1 min, confirmation delay 5 s, probe interval 5 min,
-     * probe timeout 30 s, link timeout 2 min.
+     * probe timeout 30 s, link timeout 10 s. Tests read the durations from here rather than repeat
+     * them, so that each states its rule in terms of the setting.
      */
     private static final FMUCSettings S = FMUCSettings.defaults();
-
 
     private Instant now = T0;
 
@@ -327,7 +327,7 @@ public class FMUCFederationTest
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         final Instant probeSent = probes.get(0).at();
         now = now.plusSeconds(1);
-        federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now, S);
+        federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now);
         now = now.plusSeconds(100);
         federation.failure("returned as an error", now, S);
         federation.joinRequested(now.plusSeconds(5), S);
@@ -528,7 +528,7 @@ public class FMUCFederationTest
         now = now.plusSeconds(3);
 
         // Act
-        federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now, S);
+        federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now);
 
         // Assert
         assertAll(
@@ -548,11 +548,10 @@ public class FMUCFederationTest
         elapse(federation, S.confirmDelay().plusSeconds(2), S);
 
         // Act
-        final List<Action> actions = federation.probeAnswered("not-a-probe-of-this-federation", now, S);
+        federation.probeAnswered("not-a-probe-of-this-federation", now);
 
         // Assert
         assertAll(
-            () -> assertTrue(actions.isEmpty(), "an answer whose identifier matches no pending probe must cause nothing"),
             () -> assertEquals(confirmedAtJoin, federation.getLastConfirmed(), "an answer whose identifier matches no pending probe must not confirm the link"),
             () -> assertEquals(Link.CONFIRMING, federation.getLink(), "the link must still await confirmation"));
     }
@@ -570,7 +569,7 @@ public class FMUCFederationTest
         elapse(federation, S.probeTimeout().plusSeconds(3), S);
 
         // Act
-        federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now, S);
+        federation.probeAnswered(((FMUCFederation.SendProbe) probes.get(0).action()).id(), now);
 
         // Assert
         assertAll(
@@ -586,7 +585,7 @@ public class FMUCFederationTest
         federation.stanzaToSend(stanza("one"), now, S);
         final List<Timed> first = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, first.size(), "scenario: a probe must follow the first stanza");
-        federation.probeAnswered(((FMUCFederation.SendProbe) first.get(0).action()).id(), now, S);
+        federation.probeAnswered(((FMUCFederation.SendProbe) first.get(0).action()).id(), now);
         final List<Timed> quiet = elapse(federation, Duration.ofSeconds(30), S);
 
         // Act
@@ -796,6 +795,124 @@ public class FMUCFederationTest
             () -> assertEquals(1, of(late, FMUCFederation.Lost.class).size(), "when the link timeout has passed since the end notice without a join completing, the link is lost"));
     }
 
+    // --- Both sides of the grace, to the tick -----------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R57")
+    public void testLinkTimeoutDefaultsToTenSeconds() {
+        assertEquals(Duration.ofSeconds(10), FMUCSettings.defaults().linkTimeout(), "the link timeout is short by default (ten seconds), so that an outage longer than a connection that is re-made at once is shown for what it is");
+    }
+
+    @Test
+    @Tag("fmuc-R57")
+    @Tag("fmuc-R59")
+    public void testJoiningNodeKeepsThePeersOccupantsOneTickBeforeTheLinkTimeoutAndLosesTheLinkAtIt() {
+        // Arrange
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        now = now.plusSeconds(60);
+        final Instant failedAt = now;
+        federation.failure("probe not answered", now, S);
+
+        // Act
+        final List<Timed> beforeTheTimeout = elapse(federation, S.linkTimeout().minusSeconds(1), S);
+        final List<Timed> atTheTimeout = elapse(federation, Duration.ofSeconds(1), S);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(of(beforeTheTimeout, FMUCFederation.Lost.class).isEmpty(), "one tick before the link timeout has passed since the failure, the peer's occupants are still listed"),
+            () -> assertEquals(1, of(atTheTimeout, FMUCFederation.Lost.class).size(), "at the tick at which the link timeout has passed since the failure, the link is lost and the peer's occupants are removed"),
+            () -> assertEquals(failedAt.plus(S.linkTimeout()), of(atTheTimeout, FMUCFederation.Lost.class).get(0).at(), "the link timeout is counted from the failure"));
+    }
+
+    @Test
+    @Tag("fmuc-R57")
+    @Tag("fmuc-R59")
+    public void testJoinedNodeKeepsThePeersOccupantsOneTickBeforeTheLinkTimeoutAndLosesTheLinkAtIt() {
+        // Arrange
+        final FMUCFederation federation = federated(Role.JOINED, S);
+        now = now.plusSeconds(60);
+        final Instant failedAt = now;
+        federation.failure("probe not answered", now, S);
+
+        // Act
+        final List<Timed> beforeTheTimeout = elapse(federation, S.linkTimeout().minusSeconds(1), S);
+        final Phase phaseBeforeTheTimeout = federation.getPhase();
+        final List<Timed> atTheTimeout = elapse(federation, Duration.ofSeconds(1), S);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(of(beforeTheTimeout, FMUCFederation.Lost.class).isEmpty(), "one tick before the link timeout has passed since the failure, the peer's occupants are still listed"),
+            () -> assertEquals(Phase.INTERRUPTED, phaseBeforeTheTimeout, "until then the joined node waits, Interrupted, to be joined again"),
+            () -> assertEquals(1, of(atTheTimeout, FMUCFederation.Lost.class).size(), "at the tick at which the link timeout has passed since the failure, the link is lost and the peer's occupants are removed"),
+            () -> assertEquals(failedAt.plus(S.linkTimeout()), of(atTheTimeout, FMUCFederation.Lost.class).get(0).at(), "the link timeout is counted from the failure"),
+            () -> assertEquals(Phase.NOT_FEDERATED, federation.getPhase(), "a joined node then forgets the federation"));
+    }
+
+    @Test
+    @Tag("fmuc-R57")
+    @Tag("fmuc-R59")
+    public void testJoiningNodeKeepsThePeersOccupantsOneTickBeforeTheLinkTimeoutAfterAnEndNoticeAndLosesTheLinkAtIt() {
+        // Arrange
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        now = now.plusSeconds(60);
+        final Instant endedAt = now;
+        federation.ended("end notice received", true, true, now, S);
+
+        // Act
+        final List<Timed> beforeTheTimeout = elapse(federation, S.linkTimeout().minusSeconds(1), S);
+        final List<Timed> atTheTimeout = elapse(federation, Duration.ofSeconds(1), S);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(of(beforeTheTimeout, FMUCFederation.Lost.class).isEmpty(), "one tick before the link timeout has passed since the end notice, the peer's occupants are still listed"),
+            () -> assertEquals(1, of(atTheTimeout, FMUCFederation.Lost.class).size(), "at the tick at which the link timeout has passed since the end notice, the link is lost"),
+            () -> assertEquals(endedAt.plus(S.linkTimeout()), of(atTheTimeout, FMUCFederation.Lost.class).get(0).at(), "the link timeout is counted from the end notice"));
+    }
+
+    @Test
+    @Tag("fmuc-R57")
+    public void testJoinThatCompletesOneTickBeforeTheLinkTimeoutKeepsTheLink() {
+        // Arrange
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        now = now.plusSeconds(60);
+        federation.failure("probe not answered", now, S);
+        final List<Timed> beforeTheJoin = elapse(federation, S.linkTimeout().minusSeconds(1), S);
+        assertFalse(of(beforeTheJoin, FMUCFederation.RetryJoin.class).isEmpty(), "scenario: the joining node must have joined again within the link timeout");
+
+        // Act
+        federation.joinCompleted(now);
+        final List<Timed> later = elapse(federation, S.linkTimeout().plusSeconds(2), S);
+
+        // Assert
+        assertAll(
+            () -> assertNull(federation.getLinkDeadline(), "a join that completes within the link timeout clears the link deadline"),
+            () -> assertTrue(of(later, FMUCFederation.Lost.class).isEmpty(), "a federation re-established one tick before the link timeout is not lost: the peer's occupants are never removed"),
+            () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "the federation is Federated again"));
+    }
+
+    @Test
+    @Tag("fmuc-R59")
+    @Tag("fmuc-R14")
+    public void testJoinThatCompletesAfterTheLossMakesTheFederationFederatedAgain() {
+        // Arrange
+        final FMUCFederation federation = federated(Role.JOINING, S);
+        now = now.plusSeconds(60);
+        federation.failure("probe not answered", now, S);
+        final List<Timed> untilTheLoss = elapse(federation, S.linkTimeout(), S);
+        assertEquals(1, of(untilTheLoss, FMUCFederation.Lost.class).size(), "scenario: the link must be lost at the link timeout");
+        assertEquals(Phase.JOINING, federation.getPhase(), "scenario: the join that the retry started must still be in progress when the link is lost");
+
+        // Act
+        federation.joinCompleted(now);
+        final List<Timed> later = elapse(federation, S.linkTimeout().plusSeconds(2), S);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Phase.FEDERATED, federation.getPhase(), "a join that completes after the loss establishes the federation again"),
+            () -> assertNull(federation.getLinkDeadline(), "there is no link deadline left"),
+            () -> assertTrue(of(later, FMUCFederation.Lost.class).isEmpty(), "nothing more is lost: the occupants that the join admits again stay"));
+    }
+
     @Test
     @Tag("fmuc-R54")
     public void testFederationSurvivesSerialisation() throws Exception {
@@ -825,4 +942,27 @@ public class FMUCFederationTest
             () -> assertEquals(federation.getLastConfirmed(), copy.getLastConfirmed(), "the time last confirmed must survive serialisation"));
     }
 
+    // --- A failure interrupts at once (R56) -------------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R56")
+    public void aFailureInterruptsAtOnce() {
+        // Arrange
+        final FMUCFederation joining = federated(Role.JOINING, S);
+        final FMUCFederation joined = federated(Role.JOINED, S);
+        joining.stanzaToSend(stanza("one"), now, S);
+        joined.stanzaToSend(stanza("one"), now, S);
+
+        // Act
+        final List<Action> joiningActions = joining.failure("message returned: remote-server-timeout", now, S);
+        final List<Action> joinedActions = joined.failure("message returned: remote-server-timeout", now, S);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, actionsOf(joiningActions, FMUCFederation.Interrupted.class).size(), "a failure interrupts the joining side at once"),
+            () -> assertEquals(1, actionsOf(joinedActions, FMUCFederation.Interrupted.class).size(), "a failure interrupts the joined side at once"),
+            () -> assertEquals(Phase.WAITING, joining.getPhase(), "the joining side waits to join again"),
+            () -> assertEquals(Phase.INTERRUPTED, joined.getPhase(), "the joined side waits to be joined"),
+            () -> assertEquals(List.of(Link.CONFIRMED, Link.CONFIRMING), List.of(Link.values()), "a link is confirmed or awaiting confirmation: no state keeps a federation standing after a failure"));
+    }
 }

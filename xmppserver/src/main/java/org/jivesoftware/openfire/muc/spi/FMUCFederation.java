@@ -517,13 +517,13 @@ final class FMUCFederation implements Serializable
     /**
      * Decides what to do with a stanza that the local room wants to send to the peer.
      *
-     * @param stanza the stanza.
-     * @param now the current time.
-     * @param s the settings.
      * While Federated the stanza is sent, and the link awaits confirmation: a probe follows once the confirmation delay
      * has passed since the first stanza that no probe covers (R54). Otherwise nothing is sent (R56), and nothing is
      * kept for sending again.
      *
+     * @param stanza the stanza.
+     * @param now the current time.
+     * @param s the settings.
      * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
     List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
@@ -563,40 +563,51 @@ final class FMUCFederation implements Serializable
      *
      * @param id the stanza identifier of the answer.
      * @param now the current time.
-     * @param s the settings.
-     * @return the actions to carry out.
      */
-    List<Action> probeAnswered(String id, Instant now, FMUCSettings s) {
-        if (!isProbePending(id)) {
-            return List.of();
+    void probeAnswered(String id, Instant now) {
+        if (pendingProbeId == null || !pendingProbeId.equals(id)) {
+            return;
         }
-        lastConfirmed = pendingProbeSentAt;
         lastReceived = now;
         // The link works both ways: a deadline kept after the peer joined again is no longer needed.
         linkDeadline = null;
         linkDeadlineGraced = false;
+        lastConfirmed = pendingProbeSentAt;
         pendingProbeId = null;
         pendingProbeSentAt = null;
         link = firstUncoveredSentAt == null ? Link.CONFIRMED : Link.CONFIRMING;
-        return List.of();
     }
 
     /**
-     * Records a failure of the link (R55). A Federated federation is interrupted (R56): the joining side becomes
-     * Waiting and joins again after the initial retry interval, the joined side becomes Interrupted and waits to be
-     * joined. The link deadline is set, so that the peer's occupants stay listed until the link timeout has passed
-     * since this failure (R57, R59). A failure in any other phase changes nothing: in particular a further failure of
-     * the same outage does not move the link deadline.
+     * Records a failure of the link (R55). A Federated federation is interrupted at once (R56): the joining side
+     * becomes Waiting and joins again after the initial retry interval, the joined side becomes Interrupted and waits
+     * to be joined. The link deadline is set, so that the peer's occupants stay listed until the link timeout has
+     * passed since this failure (R57, R59). A failure in any other phase changes nothing: in particular a further
+     * failure of the same outage does not move the link deadline.
      *
      * @param cause the reason for the failure.
      * @param now the current time.
      * @param s the settings.
-     * @return the actions to carry out: Interrupted when the federation was Federated, otherwise nothing.
+     * @return the actions to carry out: Interrupted when the federation was Federated and is interrupted, otherwise
+     * nothing.
      */
     List<Action> failure(String cause, Instant now, FMUCSettings s) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
+        return interrupt(cause, now, s);
+    }
+
+    /**
+     * Interrupts a Federated federation (R56): see {@link #failure(String, Instant, FMUCSettings)}. The federation is
+     * re-established by a join.
+     *
+     * @param cause the reason for the interruption.
+     * @param now the current time.
+     * @param s the settings.
+     * @return the Interrupted action.
+     */
+    private List<Action> interrupt(String cause, Instant now, FMUCSettings s) {
         if (linkDeadline == null) {
             linkDeadline = now.plus(s.linkTimeout());
             linkDeadlineGraced = false;
@@ -634,14 +645,12 @@ final class FMUCFederation implements Serializable
         if (phase == Phase.FEDERATED) {
             if (pendingProbeId != null) {
                 if (!now.isBefore(pendingProbeSentAt.plus(s.probeTimeout()))) {
+                    // The probe is no longer answerable (R54).
+                    clearProbes();
                     actions.addAll(failure("a probe was not answered within the probe timeout", now, s));
                 }
             } else if (isProbeDue(now, s)) {
-                pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
-                pendingProbeSentAt = now;
-                // The probe covers everything sent before it.
-                firstUncoveredSentAt = null;
-                actions.add(new SendProbe(pendingProbeId));
+                actions.add(probe(now));
             }
         }
         if (phase == Phase.JOINING && joinDeadline != null && !now.isBefore(joinDeadline)) {
@@ -661,10 +670,40 @@ final class FMUCFederation implements Serializable
             if (role == Role.JOINED) {
                 phase = Phase.NOT_FEDERATED;
                 lastCause = cause;
-            }
+                    }
             actions.add(new Lost(cause));
         }
         return actions;
+    }
+
+    /**
+     * Records that a server-to-server session with the peer's server closed (R58). A Federated federation for which no
+     * probe awaits its answer probes the link at once, so that a peer whose server stopped or crashed is found out
+     * without waiting for the probe interval. The probe awaits its answer as any other: unanswered within the probe
+     * timeout it is a failure (R55), answered it confirms the link (R54). In any other phase nothing is done.
+     *
+     * @param now the current time.
+     * @return the actions to carry out: a SendProbe, or nothing.
+     */
+    List<Action> serverSessionClosed(Instant now) {
+        if (phase != Phase.FEDERATED || pendingProbeId != null) {
+            return List.of();
+        }
+        return List.of(probe(now));
+    }
+
+    /**
+     * Records that a probe is sent now, covering everything sent before it, and returns the action that sends it.
+     *
+     * @param now the current time.
+     * @return the SendProbe action.
+     */
+    private SendProbe probe(Instant now) {
+        pendingProbeId = FMUCStanzas.PROBE_ID_PREFIX + UUID.randomUUID();
+        pendingProbeSentAt = now;
+        // The probe covers everything sent before it.
+        firstUncoveredSentAt = null;
+        return new SendProbe(pendingProbeId);
     }
 
     /**

@@ -117,6 +117,11 @@ final class FMUCFakeRoom implements FMUCRoom
     boolean semiAnonymous;
 
     /**
+     * Who may send private messages in the room: "anyone", "participants", "moderators" or "none".
+     */
+    String privateMessagePolicy = "anyone";
+
+    /**
      * The number of messages that the history of the room keeps.
      */
     int historyLimit = 25;
@@ -404,6 +409,11 @@ final class FMUCFakeRoom implements FMUCRoom
     @Override
     public boolean isSemiAnonymous() {
         return semiAnonymous;
+    }
+
+    @Override
+    public String getPrivateMessagePolicy() {
+        return privateMessagePolicy;
     }
 
     @Override

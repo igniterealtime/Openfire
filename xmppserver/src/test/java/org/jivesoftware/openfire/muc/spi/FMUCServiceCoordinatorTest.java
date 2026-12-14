@@ -27,6 +27,8 @@ import org.jivesoftware.openfire.disco.IQDiscoItemsHandler;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatManager;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
+import org.jivesoftware.openfire.session.LocalIncomingServerSession;
 import org.jivesoftware.openfire.session.LocalOutgoingServerSession;
 import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.jivesoftware.openfire.streammanagement.StreamManager;
@@ -200,20 +202,13 @@ public class FMUCServiceCoordinatorTest
         }
     }
 
-    private static List<JID> endNoticesSentTo(final JID... addresses) throws InterruptedException {
+    private static List<JID> endNoticesSentTo(final JID... addresses) {
         final Set<JID> wanted = Set.of(addresses);
-        final long until = System.currentTimeMillis() + 5_000;
-        List<JID> found;
-        do {
+        return FMUCTestHarness.awaitFromAnotherThread(() -> {
             synchronized (routed) {
-                found = routed.stream().filter(FMUCTestHarness::isEndNotice).map(Packet::getTo).filter(wanted::contains).distinct().collect(Collectors.toList());
+                return routed.stream().filter(FMUCTestHarness::isEndNotice).map(Packet::getTo).filter(wanted::contains).distinct().collect(Collectors.toList());
             }
-            if (found.size() == wanted.size()) {
-                return found;
-            }
-            Thread.sleep(20);
-        } while (System.currentTimeMillis() < until);
-        return found;
+        }, found -> found.size() == wanted.size());
     }
 
     @Test
@@ -262,6 +257,80 @@ public class FMUCServiceCoordinatorTest
             () -> assertEquals(0, ticksOfB.stream().filter(self::equals).count(), "a run of the ticker of service A must not tell the room of service B the time"));
     }
 
+    @Test
+    public void roomThatGetsADeadlineAfterItsServiceShutDownIsToldTheTimeOnlyOnceTheServiceStartsAgain() throws Exception {
+        // Arrange: service A shut down.
+        final MUCRoom roomA = federatedRoom(serviceA);
+        final List<Thread> ticks = watchTicks(roomA);
+        serviceA.shutdown();
+
+        // Act: a room of the service gets a deadline, time passes, and the parts of the service are started again.
+        federateWithOutboundPeer(roomA);
+        Thread.sleep(2_500);
+        final int ticksWhileShutDown = ticks.size();
+        serviceA.getFmucCoordinator().start();
+        final long until = System.currentTimeMillis() + 5_000;
+        while (ticks.isEmpty() && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Set.of(roomA.getJID()), Set.copyOf(serviceA.getFmucCoordinator().getTicker().getRooms()), "scenario: the room is registered with the ticker"),
+            () -> assertEquals(0, ticksWhileShutDown, "a room that registers after its service shut down must not start the ticker again"),
+            () -> assertFalse(ticks.isEmpty(), "the room must be told the time once the service is started again"));
+    }
+
+    @Test
+    public void tickerKnowsWhichRoomsHaveAPeerOnADomain() throws Exception {
+        // Arrange: a room of service A is Federated with a room on the conference service of North.
+        final MUCRoom roomA = federatedRoom(serviceA);
+        federateWithOutboundPeer(roomA);
+        final FMUCTicker ticker = serviceA.getFmucCoordinator().getTicker();
+
+        // Act
+        final Set<JID> onThePeersDomain = Set.copyOf(ticker.roomsWithPeerOn(Set.of("elsewhere.example", NORTH.getDomain().toUpperCase())));
+        final Set<JID> onTheParentDomain = Set.copyOf(ticker.roomsWithPeerOn(Set.of("north.example")));
+        final Set<JID> ofAnotherService = Set.copyOf(serviceB.getFmucCoordinator().getTicker().roomsWithPeerOn(Set.of(NORTH.getDomain())));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Set.of(roomA.getJID()), onThePeersDomain, "a room with a deadline is found by the domain of its peer room's address, in any case"),
+            () -> assertEquals(Set.of(), onTheParentDomain, "a domain on which the room has no peer room finds nothing"),
+            () -> assertEquals(Set.of(), ofAnotherService, "the ticker of another service does not know the room"));
+    }
+
+    @Test
+    public void closedSessionOfADomainWithoutAPeerRoomBuildsNoHandler() throws Exception {
+        // Arrange: a room of service A is Federated with North; every handler that the coordinator builds is counted.
+        final MUCRoom roomA = federatedRoom(serviceA);
+        federateWithOutboundPeer(roomA);
+        final List<JID> built = Collections.synchronizedList(new ArrayList<>());
+        serviceA.getFmucCoordinator().decorateHandlers((address, handler) -> {
+            built.add(address);
+            return handler;
+        });
+        final LocalIncomingServerSession unrelated = mock(LocalIncomingServerSession.class, withSettings().lenient());
+        doReturn(List.of("unrelated.example")).when(unrelated).getValidatedDomains();
+        final LocalIncomingServerSession fromNorth = mock(LocalIncomingServerSession.class, withSettings().lenient());
+        doReturn(List.of(NORTH.getDomain())).when(fromNorth).getValidatedDomains();
+
+        // Act: a session of a domain that no room is federated with ends, and then one of the peer's domain.
+        ServerSessionEventDispatcher.dispatchLifecycleEvent(unrelated, ServerSessionEventDispatcher.EventType.session_destroyed);
+        Thread.sleep(300);
+        final List<JID> builtForTheUnrelatedSession = new ArrayList<>(built);
+        ServerSessionEventDispatcher.dispatchLifecycleEvent(fromNorth, ServerSessionEventDispatcher.EventType.session_destroyed);
+        final long until = System.currentTimeMillis() + 5_000;
+        while (built.isEmpty() && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+
+        // Assert
+        assertAll(
+            () -> assertEquals(List.of(), builtForTheUnrelatedSession, "a session that served no domain on which a room has a peer must not have a handler built for any room"),
+            () -> assertEquals(List.of(roomA.getJID()), new ArrayList<>(built), "scenario: a session of the peer's domain reaches the room's handler"));
+    }
+
     private static FMUCFederation.Phase outboundPhaseOf(final MUCRoom room) {
         return new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).getOutboundFederation().getPhase();
     }
@@ -297,10 +366,7 @@ public class FMUCServiceCoordinatorTest
         streamManager.onClose(XMPPServer.getInstance().getPacketRouter(), new JID(Fixtures.XMPP_DOMAIN));
 
         // Assert: the room is told away from the thread that closed the session.
-        final long until = System.currentTimeMillis() + 5_000;
-        while (outboundPhaseOf(roomA) == FMUCFederation.Phase.FEDERATED && System.currentTimeMillis() < until) {
-            Thread.sleep(20);
-        }
+        FMUCTestHarness.awaitFromAnotherThread(() -> outboundPhaseOf(roomA), phase -> phase != FMUCFederation.Phase.FEDERATED);
         assertAll(
             () -> assertEquals(FMUCFederation.Phase.WAITING, outboundPhaseOf(roomA), "a presence of a room that Stream Management dropped unacknowledged must interrupt that room's federation with the room it was sent to, so that a join repairs it"),
             () -> assertEquals(FMUCFederation.Phase.FEDERATED, outboundPhaseOf(roomB), "the federation of a room of another service, which sent nothing that was dropped, must stand"));

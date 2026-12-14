@@ -5363,6 +5363,121 @@ public class FMUCHandlerTest
                 () -> assertEquals(List.of("lost on the way", "said during the outage"), bodies(chatTo(NORTH)), "messages from the joining side are sent from its history"),
                 () -> assertTrue(chatTo(NORTH).stream().allMatch(message -> message.getChildElement("delay", DELAY_NS) != null), "they are sent as delayed messages"));
         }
+
+        /**
+         * One sender of the joined side, across a failure and the join that repairs it: a live message before the
+         * failure, two said while the joining side was not federated (during the outage, and after the link returned but
+         * before the join completed), which arrive as history in the answer, one said live while the answer is arriving,
+         * and one said after the join. The room is given them in the order in which they were said.
+         */
+        @Test
+        @Tag("fmuc-R36")
+        @Tag("fmuc-R76")
+        public void testOneSenderOfTheJoinedSideIsGivenToTheRoomInTheOrderSaidAcrossAFailureAndAJoin() {
+            // Arrange: Ben speaks live, then the link fails.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.clock.advance(Duration.ofSeconds(10));
+            final Instant saidBefore = h.now();
+            final String beforeIdentity = UUID.randomUUID().toString();
+            h.receive(h.peerMessage(NORTH, "Ben", BEN, "b0", "before the outage", beforeIdentity));
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m1", "lost on the way");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the failure interrupts the federation");
+            final Instant saidDuringTheOutage = h.now().plusSeconds(1);
+            final Instant saidBeforeTheJoinCompleted = h.now().plusSeconds(3);
+
+            // Act: the room joins again; the answer carries Ben's history, and Ben speaks live during it and after it.
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sent()));
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "b0", "before the outage", beforeIdentity, saidBefore));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "b1", "during the outage", UUID.randomUUID().toString(), saidDuringTheOutage));
+            h.receive(h.peerHistory(NORTH, "Ben", BEN, "b2", "after the link returned", UUID.randomUUID().toString(), saidBeforeTheJoinCompleted));
+            h.receive(h.peerMessage(NORTH, "Ben", BEN, "b3", "while the answer arrived", UUID.randomUUID().toString()));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            h.clock.advance(Duration.ofSeconds(1));
+            h.receive(h.peerMessage(NORTH, "Ben", BEN, "b4", "after the join", UUID.randomUUID().toString()));
+
+            // Assert
+            assertAll(
+                () -> assertEquals(Phase.FEDERATED, outboundPhase(), "scenario: the join must complete"),
+                () -> assertEquals(List.of("before the outage", "during the outage", "after the link returned", "while the answer arrived", "after the join"), bodiesGivenToRoom(),
+                    "one sender's messages are given to the room once each, in the order in which they were said: live, then the answer's history, then what was held during the answer, then live: " + h.room.events));
+        }
+
+        /**
+         * One sender of the joining side, as the joined room receives it across a failure: a live message, then the join
+         * request of the joining room, the answer, and what it sends back (said during the outage and after the link
+         * returned), then a live message. The room is given them in the order in which they were said.
+         */
+        @Test
+        @Tag("fmuc-R36")
+        @Tag("fmuc-R63")
+        public void testOneSenderOfTheJoiningSideIsGivenToTheRoomInTheOrderSaidAcrossAJoinAndWhatItSendsBack() {
+            // Arrange: Cy, through WEST, speaks live.
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            h.clock.advance(Duration.ofSeconds(10));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "c0", "before the outage", UUID.randomUUID().toString()));
+            final Instant saidDuringTheOutage = h.now().plusSeconds(5);
+            final Instant saidBeforeTheJoinCompleted = h.now().plusSeconds(20);
+            h.clock.advance(Duration.ofSeconds(30));
+
+            // Act: WEST joins again, is answered, sends back what Cy said meanwhile, and Cy speaks live.
+            h.receive(h.joinRequest(WEST, "Cy", cy));
+            assertEquals(1, subjectsTo(WEST).size(), "scenario: the joining room must be answered: " + describe(h.sentTo(WEST)));
+            h.receive(h.peerHistory(WEST, "Cy", cy, "c1", "during the outage", UUID.randomUUID().toString(), saidDuringTheOutage));
+            h.receive(h.peerHistory(WEST, "Cy", cy, "c2", "after the link returned", UUID.randomUUID().toString(), saidBeforeTheJoinCompleted));
+            h.clock.advance(Duration.ofSeconds(1));
+            h.receive(h.peerMessage(WEST, "Cy", cy, "c3", "after the join", UUID.randomUUID().toString()));
+
+            // Assert
+            assertEquals(List.of("before the outage", "during the outage", "after the link returned", "after the join"), bodiesGivenToRoom(),
+                "one sender's messages are given to the room once each, in the order in which they were said: live, then what was sent back after the join, then live: " + h.room.events);
+        }
+
+        /**
+         * One local sender of the joining side, as the room sends to the peer across a failure: a live message, one said
+         * during the outage, one said after the link returned but before the join completed, and one said after the join.
+         * The two of the middle are sent back after the join, before the last, so the peer receives all four in the order
+         * in which they were said.
+         */
+        @Test
+        @Tag("fmuc-R63")
+        @Tag("fmuc-R82")
+        public void testOneLocalSenderIsSentToThePeerInTheOrderSaidAcrossAFailureAndAJoin() {
+            // Arrange: Ada speaks live, then the link fails on what she says next.
+            final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m0", "before the outage");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            h.answerProbe(probe);
+            final List<String> sentBeforeTheOutage = bodies(chatTo(NORTH));
+            h.forget();
+            h.clock.advance(Duration.ofSeconds(10));
+            h.localSays(ada, "m1", "during the outage");
+            assertEquals(1, chatTo(NORTH).size(), "scenario: the message must be sent");
+            h.returnUndelivered(chatTo(NORTH).get(0), PacketError.Condition.remote_server_timeout);
+            assertEquals(Phase.WAITING, outboundPhase(), "scenario: the failure interrupts the federation");
+            h.forget();
+
+            // Act: the link returns and the room asks to join again; Ada speaks before the answer completes, and after.
+            h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(2));
+            assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the joining node must join again: " + describe(h.sent()));
+            h.clock.advance(Duration.ofSeconds(1));
+            h.localSays(ada, "m2", "after the link returned");
+            h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+            h.receive(h.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            h.clock.advance(Duration.ofSeconds(1));
+            h.localSays(ada, "m3", "after the join");
+
+            // Assert: the message that came back undelivered never reached the peer, so it is left out of what was sent.
+            final List<String> received = new ArrayList<>(sentBeforeTheOutage);
+            received.addAll(bodies(chatTo(NORTH)));
+            assertEquals(List.of("before the outage", "during the outage", "after the link returned", "after the join"), received,
+                "the peer is sent one sender's messages once each, in the order in which they were said: live, then what is sent back after the join, then live: " + describe(h.sentTo(NORTH)));
+        }
     }
 
     // ================================================================================================================

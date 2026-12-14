@@ -3414,8 +3414,8 @@ class FMUCHandler
     }
 
     /**
-     * Registers the room with the ticker of its service while any of its federations has a deadline, and deregisters it
-     * when none has.
+     * Registers the room with the ticker of its service while any of its federations has a deadline, with the domains
+     * of the rooms that it has a federation with, and deregisters it when none has.
      */
     private void updateTicker()
     {
@@ -3424,9 +3424,30 @@ class FMUCHandler
             return;
         }
         if ( hasDeadlines() ) {
-            t.register( room.getJID() );
+            t.register( room.getJID(), peerDomains() );
         } else {
             t.deregister( room.getJID() );
+        }
+    }
+
+    /**
+     * Returns the domains of the addresses of the rooms that the room has a federation with, in any phase.
+     *
+     * @return the domains, possibly none.
+     */
+    @Nonnull
+    private Set<String> peerDomains()
+    {
+        synchronized ( state ) {
+            final Set<String> domains = new HashSet<>();
+            final FMUCFederation outbound = state.getOutbound();
+            if ( outbound != null ) {
+                domains.add( outbound.getPeer().getDomain() );
+            }
+            for ( final FMUCFederation inbound : state.getInbound() ) {
+                domains.add( inbound.getPeer().getDomain() );
+            }
+            return domains;
         }
     }
 

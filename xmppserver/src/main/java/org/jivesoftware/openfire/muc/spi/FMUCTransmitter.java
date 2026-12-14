@@ -49,7 +49,10 @@ import java.util.function.Supplier;
  * room process a stanza in the middle of sending its own. The general task engine runs a task that its pool refuses on
  * the caller's thread, which is why FMUC does not use it for sending.
  *
- * The thread is created when the first stanza is handed over, and again after {@link #shutdown()} when another is. One
+ * The thread is created when the first stanza is handed over. After {@link #shutdown()} no thread is created, and
+ * nothing is written, until {@link #start()} is invoked: a stanza that is handed over meanwhile waits, within the bound
+ * on what may wait for its peer server, so that a room that sends after its service shut down does not bring the
+ * thread back. One
  * thread writes for every peer server of the service: handing a stanza to the server's router does not wait for the
  * peer, so one slow peer does not hold up the others. A scheduler is kept for a peer server only while something waits
  * for that server, so that stanzas to many servers (a refusal goes to whichever room asked) leave nothing behind.
@@ -94,6 +97,11 @@ final class FMUCTransmitter
      * The thread of this sender, or null when none is running or the caller gave an executor. Guarded by this.
      */
     private ScheduledThreadPoolExecutor ownExecutor;
+
+    /**
+     * True from {@link #shutdown()} until {@link #start()}: nothing is written meanwhile. Guarded by this.
+     */
+    private boolean stopped;
 
     /**
      * The scheduler of each peer server for which something waits, by the domain of the peer's service. A scheduler is
@@ -369,7 +377,13 @@ final class FMUCTransmitter
             return;
         }
         try {
-            executor().execute( this::drainAll );
+            final Executor executor = executor();
+            if ( executor == null ) {
+                // The sender is shut down. The stanza stays queued, and is written once the sender is started again.
+                runRequested.set( false );
+                return;
+            }
+            executor.execute( this::drainAll );
         } catch ( final RejectedExecutionException e ) {
             // The executor is shutting down. The stanza stays queued and is written by the next run, if any.
             runRequested.set( false );
@@ -379,11 +393,14 @@ final class FMUCTransmitter
 
     /**
      * Returns the executor that runs the writing: the one that the caller gave, or this sender's own thread, which is
-     * created when there is none.
+     * created when there is none; or null when the sender is shut down, so that no thread is created after a shutdown.
      */
-    @Nonnull
+    @Nullable
     private synchronized Executor executor()
     {
+        if ( stopped ) {
+            return null;
+        }
         if ( givenExecutor != null ) {
             return givenExecutor;
         }
@@ -450,25 +467,47 @@ final class FMUCTransmitter
     }
 
     /**
+     * Has the sender write again after a {@link #shutdown()}: the service was initialised again. What was handed over
+     * since the shutdown is written. Does nothing for a sender that was not shut down.
+     */
+    void start()
+    {
+        synchronized ( this ) {
+            if ( !stopped ) {
+                return;
+            }
+            stopped = false;
+        }
+        if ( !transmits.isEmpty() ) {
+            requestRun();
+        }
+    }
+
+    /**
      * Stops the thread once the stanzas that were already handed over are written, waiting a few seconds for them.
      * Repair stanzas that are not yet written are dropped, as nothing can wait for the peer to confirm them; the live
      * stanzas that waited behind them (a leave, an end notice) are written. A stanza that is handed over afterwards
-     * starts the sender again.
+     * waits, and starts no thread: it is written once {@link #start()} is invoked.
      */
     void shutdown()
     {
         transmits.values().forEach( FMUCPeerTransmit::abandonRepairs );
         arranged.clear();
-        if ( givenExecutor != null ) {
-            if ( !transmits.isEmpty() ) {
-                requestRun();
-            }
-            return;
-        }
         final ScheduledThreadPoolExecutor current;
         synchronized ( this ) {
+            stopped = true;
             current = ownExecutor;
             ownExecutor = null;
+        }
+        if ( givenExecutor != null ) {
+            if ( !transmits.isEmpty() ) {
+                try {
+                    givenExecutor.execute( this::drainAll );
+                } catch ( final RejectedExecutionException e ) {
+                    Log.debug( "The executor that sends FMUC stanzas takes no more work." );
+                }
+            }
+            return;
         }
         if ( current == null ) {
             return;

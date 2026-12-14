@@ -177,7 +177,8 @@ public final class FMUCServiceCoordinator
     /**
      * Starts the parts that run on their own: the source of server-to-server closes, and the ticker when a room of the
      * service has a deadline (otherwise it schedules its task once one has). The send thread starts when a room first
-     * queues a stanza.
+     * queues a stanza. After {@link #stop()}, the ticker and the sender do nothing until this is invoked again: a room
+     * that gets a deadline or queues a stanza while the service is shut down starts neither.
      */
     synchronized void start() {
         // R58: a closed server-to-server session makes a Federated room of this service probe its peer. The source
@@ -186,19 +187,21 @@ public final class FMUCServiceCoordinator
         // are acted on by the task engine, not by the thread that closes the connection, and only rooms in memory are
         // looked at. R90: the source also reports the state of the outgoing session to each peer server.
         if (linkCloseSource == null) {
-            linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::getRooms,
+            linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::roomsWithPeerOn,
                 service::getChatRoomLock, rooms::get, this::handlerFor, service::syncChatRoom, TaskEngine.getInstance()::submit);
             linkCloseSource.start();
             // R66: Stream Management returns no error for a presence that it gives up on. It tells this listener instead.
             RequestingStreamManager.addDroppedStanzaListener(droppedStanzaListener);
         }
         ticker.start();
+        transmitter.start();
     }
 
     /**
      * Stops the parts of this service: the source of server-to-server closes, the ticker, and the sender, once the
      * live stanzas that the rooms queued are sent (repair stanzas that still wait for the peer are dropped). The parts
-     * of other services are not affected. First, each room writes its high-water mark (R64).
+     * of other services are not affected. First, each room writes its high-water mark (R64). What a room queues
+     * afterwards waits, and is sent only if the service is started again.
      */
     void stop() {
         storeHighWaterMarks();

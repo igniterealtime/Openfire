@@ -16,6 +16,8 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.apache.logging.log4j.Level;
+import org.awaitility.Awaitility;
+import org.awaitility.core.ConditionTimeoutException;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
@@ -53,6 +55,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -136,6 +140,35 @@ final class FMUCTestHarness
     static final Instant START = Instant.parse("2026-11-28T10:00:00Z");
 
     private static final DateTimeFormatter XEP_0082 = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
+
+    /**
+     * The longest that a test waits for what another thread does, such as the FMUC send thread sending what a room
+     * handed it after the room's lock was released.
+     */
+    static final Duration ANOTHER_THREAD_WAIT = Duration.ofSeconds(5);
+
+    /**
+     * Waits for what another thread does: reads a value until it meets a condition, for at most
+     * {@link #ANOTHER_THREAD_WAIT}, and returns the last value read, whether or not it met the condition, so that the
+     * test's own assertion says what was missing.
+     *
+     * @param read reads the value, such as the stanzas sent so far that a test looks for.
+     * @param done whether the value is what the test waits for.
+     * @return the last value read.
+     */
+    static <T> T awaitFromAnotherThread(Supplier<T> read, Predicate<T> done) {
+        final AtomicReference<T> last = new AtomicReference<>();
+        try {
+            Awaitility.await().atMost(ANOTHER_THREAD_WAIT).pollInSameThread().pollInterval(Duration.ofMillis(10)).until(() -> {
+                final T value = read.get();
+                last.set(value);
+                return done.test(value);
+            });
+        } catch (ConditionTimeoutException e) {
+            // The caller asserts on the last value, which says what did not happen in time.
+        }
+        return last.get();
+    }
 
     /**
      * A clock that stands still until a test moves it.

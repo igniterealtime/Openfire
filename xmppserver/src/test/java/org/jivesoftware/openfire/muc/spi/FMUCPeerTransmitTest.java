@@ -643,11 +643,11 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
-    public void shutdownWritesWhatWasSubmittedAndTheSenderCanBeUsedAgain() throws Exception {
+    public void shutdownWritesWhatWasSubmittedAndNothingMoreUntilTheSenderIsStartedAgain() throws Exception {
         // Arrange
         final List<String> order = new CopyOnWriteArrayList<>();
         final CountDownLatch second = new CountDownLatch(1);
-        final FMUCTransmitter transmitter = new FMUCTransmitter("conference", stanza -> {
+        final FMUCTransmitter transmitter = new FMUCTransmitter("stopped-sender", stanza -> {
             order.add(stanza.getID());
             if ("second".equals(stanza.getID())) {
                 second.countDown();
@@ -657,16 +657,26 @@ public class FMUCPeerTransmitTest
         try {
             transmitter.submit(message(ROOM_A, PEER_A, "first"), Traffic.LIVE);
 
-            // Act
+            // Act: the sender shuts down, a room hands over one more stanza, and then the sender is started again.
             transmitter.shutdown();
             final List<String> writtenByTheShutdown = new ArrayList<>(order);
-            transmitter.submit(message(ROOM_A, PEER_A, "second"), Traffic.LIVE);
+            final boolean taken = transmitter.submit(message(ROOM_A, PEER_A, "second"), Traffic.LIVE);
+            final boolean writtenWhileShutDown = second.await(500, TimeUnit.MILLISECONDS);
+            final List<String> threadsWhileShutDown = Thread.getAllStackTraces().keySet().stream()
+                .filter(Thread::isAlive).map(Thread::getName)
+                .filter(name -> name.startsWith(FMUCTransmitter.THREAD_NAME_PREFIX + "stopped-sender")).collect(Collectors.toList());
+            final int waitingWhileShutDown = transmitter.backlog(PEER_DOMAIN).queued();
+            transmitter.start();
 
             // Assert
             final boolean secondWritten = second.await(5, TimeUnit.SECONDS);
             assertAll(
                 () -> assertEquals(List.of("first"), writtenByTheShutdown, "a shutdown waits for the stanzas that were already submitted to be written"),
-                () -> assertTrue(secondWritten, "a stanza submitted after a shutdown starts the sender again"));
+                () -> assertTrue(taken, "a stanza submitted after a shutdown is taken"),
+                () -> assertFalse(writtenWhileShutDown, "a stanza submitted after a shutdown is not written while the sender is shut down"),
+                () -> assertEquals(List.of(), threadsWhileShutDown, "a stanza submitted after a shutdown starts no thread"),
+                () -> assertEquals(1, waitingWhileShutDown, "it waits"),
+                () -> assertTrue(secondWritten, "it is written once the sender is started again"));
         } finally {
             transmitter.shutdown();
         }

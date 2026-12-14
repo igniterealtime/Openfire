@@ -185,16 +185,11 @@ public class FederatedRoomKickTest
     }
 
     /** Waits for a presence that the FMUC send thread sends to WEST, as it sends after the room returns. */
-    private Presence awaitPresenceToWest(final Predicate<Presence> matching) throws InterruptedException {
-        final long until = System.currentTimeMillis() + 5_000;
-        while (System.currentTimeMillis() < until) {
-            final List<Presence> found = routedTo(WEST, true).stream().filter(Presence.class::isInstance).map(Presence.class::cast).filter(matching).collect(Collectors.toList());
-            if (!found.isEmpty()) {
-                return found.get(0);
-            }
-            Thread.sleep(20);
-        }
-        return null;
+    private Presence awaitPresenceToWest(final Predicate<Presence> matching) {
+        final List<Presence> found = FMUCTestHarness.awaitFromAnotherThread(
+            () -> routedTo(WEST, true).stream().filter(Presence.class::isInstance).map(Presence.class::cast).filter(matching).collect(Collectors.toList()),
+            presences -> !presences.isEmpty());
+        return found.isEmpty() ? null : found.get(0);
     }
 
     private static List<String> statusCodes(final Presence presence) {
@@ -276,10 +271,7 @@ public class FederatedRoomKickTest
             + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='none'><actor nick='Ada'/><reason>Out</reason></item><status code='307'/></x></presence>");
 
         // Assert
-        final long until = System.currentTimeMillis() + 5_000;
-        while (isOccupant("Cy") && System.currentTimeMillis() < until) {
-            Thread.sleep(20);
-        }
+        FMUCTestHarness.awaitFromAnotherThread(() -> isOccupant("Cy"), present -> !present);
         final List<Presence> leaveShownToAda = routedTo(ADA, false).stream().filter(Presence.class::isInstance).map(Presence.class::cast)
             .filter(presence -> presence.getType() == Presence.Type.unavailable && presence.getFrom() != null && "Cy".equals(presence.getFrom().getResource()))
             .collect(Collectors.toList());

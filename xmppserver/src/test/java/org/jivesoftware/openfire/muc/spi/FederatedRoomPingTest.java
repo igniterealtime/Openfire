@@ -164,14 +164,9 @@ public class FederatedRoomPingTest
     }
 
     /** Waits for what the FMUC send thread sends, as it sends after the service returns. */
-    private List<Packet> sentByFmucTo(final JID address) throws InterruptedException {
-        final long until = System.currentTimeMillis() + 5_000;
-        List<Packet> found = routedTo(address).stream().filter(FMUCTestHarness::isEndNotice).collect(Collectors.toList());
-        while (found.isEmpty() && System.currentTimeMillis() < until) {
-            Thread.sleep(20);
-            found = routedTo(address).stream().filter(FMUCTestHarness::isEndNotice).collect(Collectors.toList());
-        }
-        return found;
+    private List<Packet> sentByFmucTo(final JID address) {
+        return FMUCTestHarness.awaitFromAnotherThread(() -> routedTo(address).stream().filter(FMUCTestHarness::isEndNotice).collect(Collectors.toList()),
+            found -> !found.isEmpty());
     }
 
     @Test

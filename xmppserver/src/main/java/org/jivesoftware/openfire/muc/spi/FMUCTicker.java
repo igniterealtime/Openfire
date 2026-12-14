@@ -25,7 +25,13 @@ import org.xmpp.packet.JID;
 import javax.annotation.Nonnull;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimerTask;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +46,12 @@ import java.util.concurrent.locks.Lock;
  * its own, owned by its FMUC coordinator (FMUCServiceCoordinator), and one repeating task serves every room of that
  * service; it is scheduled when the first room registers and cancelled when none is left or the service shuts down,
  * so that a service on which no room has a deadline (FMUC switched off, or no federation in progress) runs no timer.
+ * Once the service has shut down, no task is scheduled until the service is started again: a room that registers
+ * meanwhile is kept, and is told the time from then on.
+ *
+ * A room registers with the domains of the rooms that it has a federation with, so that whatever acts on an event of
+ * one peer server (a server-to-server session that closed) finds the rooms that the event concerns without taking
+ * the lock of any other room ({@link #roomsWithPeerOn(Collection)}).
  *
  * For each registered room the task takes the room's lock, has the coordinator build an FMUC handler over the room's
  * state, calls {@link FMUCHandler#tick(Instant)}, makes the change visible to the cluster and releases the lock. A room
@@ -67,14 +79,20 @@ final class FMUCTicker
     private final FMUCServiceCoordinator coordinator;
 
     /**
-     * The addresses of the rooms that have a deadline.
+     * The addresses of the rooms that have a deadline, each with the domains, in lower case, of the rooms that it has
+     * a federation with. The set of domains of a room is replaced, never changed.
      */
-    private final Set<JID> rooms = ConcurrentHashMap.newKeySet();
+    private final Map<JID, Set<String>> rooms = new ConcurrentHashMap<>();
 
     /**
      * The repeating task, or null when none is scheduled. Guarded by this.
      */
     private TimerTask task;
+
+    /**
+     * True from when the service shut down until it is started again: no task is scheduled meanwhile. Guarded by this.
+     */
+    private boolean stopped;
 
     /**
      * True while a run of the task is in progress. The task engine starts a run every period whether or not the
@@ -99,14 +117,18 @@ final class FMUCTicker
      * after it shut down.
      */
     void start() {
+        synchronized (this) {
+            stopped = false;
+        }
         schedule();
     }
 
     /**
-     * Cancels the repeating task, if one is scheduled: the service shut down. The rooms stay registered; a room that
-     * registers later, or {@link #start()}, schedules the task again.
+     * Cancels the repeating task, if one is scheduled: the service shut down. The rooms stay registered, and a room
+     * can still register, but no task is scheduled until {@link #start()} is invoked.
      */
     synchronized void stop() {
+        stopped = true;
         if (task != null) {
             TaskEngine.getInstance().cancelScheduledTask(task);
             task = null;
@@ -114,12 +136,18 @@ final class FMUCTicker
     }
 
     /**
-     * Registers a room that has a deadline, so that it is told the time.
+     * Registers a room that has a deadline, so that it is told the time, or replaces the domains that a registered
+     * room has peers on.
      *
      * @param room the bare address of a room of the service.
+     * @param peerDomains the domains of the addresses of the rooms that the room has a federation with, in any phase.
      */
-    void register(@Nonnull final JID room) {
-        if (rooms.add(room.asBareJID())) {
+    void register(@Nonnull final JID room, @Nonnull final Collection<String> peerDomains) {
+        final Set<String> domains = new HashSet<>();
+        for (final String domain : peerDomains) {
+            domains.add(domain.toLowerCase(Locale.ROOT));
+        }
+        if (rooms.put(room.asBareJID(), Set.copyOf(domains)) == null) {
             schedule();
         }
     }
@@ -130,7 +158,7 @@ final class FMUCTicker
      * @param room the bare address of the room.
      */
     void deregister(@Nonnull final JID room) {
-        if (rooms.remove(room.asBareJID())) {
+        if (rooms.remove(room.asBareJID()) != null) {
             cancelWhenIdle();
         }
     }
@@ -143,11 +171,38 @@ final class FMUCTicker
      */
     @Nonnull
     Set<JID> getRooms() {
-        return Collections.unmodifiableSet(rooms);
+        return Collections.unmodifiableSet(rooms.keySet());
+    }
+
+    /**
+     * Returns the rooms that have a deadline and a federation, in any phase, with a room on one of the given domains.
+     * Takes no lock, of a room or otherwise, and builds no handler, so that it can be invoked for every
+     * server-to-server session that closes, by the thread that closes it.
+     *
+     * @param domains domains of peer servers, in any case, each compared with the domain of the address of a peer
+     *                room (for example a conference service of the other server).
+     * @return the bare addresses of the rooms, possibly none.
+     */
+    @Nonnull
+    Collection<JID> roomsWithPeerOn(@Nonnull final Collection<String> domains) {
+        if (rooms.isEmpty() || domains.isEmpty()) {
+            return List.of();
+        }
+        final Set<String> wanted = new HashSet<>();
+        for (final String domain : domains) {
+            wanted.add(domain.toLowerCase(Locale.ROOT));
+        }
+        final List<JID> result = new ArrayList<>();
+        for (final Map.Entry<JID, Set<String>> entry : rooms.entrySet()) {
+            if (!Collections.disjoint(entry.getValue(), wanted)) {
+                result.add(entry.getKey());
+            }
+        }
+        return result;
     }
 
     private synchronized void schedule() {
-        if (task == null && !rooms.isEmpty()) {
+        if (task == null && !stopped && !rooms.isEmpty()) {
             task = new TimerTask() {
                 @Override
                 public void run() {
@@ -174,7 +229,7 @@ final class FMUCTicker
             return;
         }
         try {
-            for (final JID room : rooms) {
+            for (final JID room : rooms.keySet()) {
                 try {
                     tick(room);
                 } catch (final Exception e) {

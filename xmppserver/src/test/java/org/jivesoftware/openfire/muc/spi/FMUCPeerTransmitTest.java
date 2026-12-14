@@ -343,7 +343,82 @@ public class FMUCPeerTransmitTest
             () -> assertEquals(WINDOW, writtenBeforeTheTimeout, "nothing more is written while the probe may still be answered"),
             () -> assertTrue(wakesAtTheTimeout, "the scheduler asks to be run again when the probe times out"),
             () -> assertEquals(ids("repair", 1, WINDOW * 2), repairs, "when the probe timeout has passed without an answer the next window is written, so that a peer that never answers slows a repair down but cannot stop it"),
-            () -> assertEquals(2, windowProbes().size(), "the second window is followed by a probe of its own"));
+            () -> assertEquals(3, windowProbes().size(), "the first window is followed by its probe and the repeat of that probe, and the second window by a probe of its own"));
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void windowProbeIsWrittenOnceMoreWhenItIsNotAnsweredWithinAThirdOfTheProbeTimeout() {
+        // Arrange
+        submitRepair(ROOM_A, PEER_A, "repair", WINDOW * 2, Traffic.JOIN_ANSWER);
+        transmit.drain();
+        final Duration repeatAfter = FMUCSettings.defaults().probeTimeout().dividedBy(3);
+        final String first = windowProbes().get(0).getID();
+
+        // Act: the peer has not answered.
+        final boolean wakesForTheRepeat = START.plus(repeatAfter).equals(transmit.wakeAt());
+        clock.advance(repeatAfter.minusSeconds(1));
+        transmit.drain();
+        final int probesBeforeTheRepeat = windowProbes().size();
+        clock.advance(Duration.ofSeconds(1));
+        transmit.drain();
+        final List<Packet> probes = windowProbes();
+        clock.advance(Duration.ofSeconds(5));
+        transmit.drain();
+        final int probesLater = windowProbes().size();
+
+        // Assert
+        assertAll(
+            () -> assertTrue(wakesForTheRepeat, "the scheduler asks to be run again when a third of the probe timeout has passed, so that it can repeat the probe"),
+            () -> assertEquals(1, probesBeforeTheRepeat, "the probe is not repeated earlier: " + written()),
+            () -> assertEquals(2, probes.size(), "a window probe that is not answered within a third of the probe timeout is written once more, so that a lost last segment of the window is followed by later data on the connection, which TCP needs to see the loss without waiting for its retransmission timer: " + written()),
+            () -> assertNotEquals(first, probes.get(1).getID(), "the repeat has an id of its own"),
+            () -> assertEquals(WINDOW, writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX).size(), "no repair stanza is written with the repeat: the window still waits for an answer"),
+            () -> assertEquals(2, probesLater, "the probe is repeated once only"));
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void answerToEitherTheWindowProbeOrItsRepeatReleasesTheNextWindow() {
+        for (final int answered : new int[] {0, 1}) {
+            // Arrange: the probe and its repeat are written.
+            outbox.sent.clear();
+            final FMUCPeerTransmit scheduler = new FMUCPeerTransmit(PEER_DOMAIN, outbox, clock, FMUCSettings::defaults, WINDOW, 1000);
+            for (int i = 1; i <= WINDOW * 2; i++) {
+                scheduler.submit(message(ROOM_A, PEER_A, "repair-" + i), Traffic.JOIN_ANSWER);
+            }
+            scheduler.drain();
+            clock.advance(FMUCSettings.defaults().probeTimeout().dividedBy(3));
+            scheduler.drain();
+            final List<Packet> probes = windowProbes();
+            assertEquals(2, probes.size(), "scenario: the probe must have been repeated: " + written());
+
+            // Act
+            final boolean confirmed = scheduler.confirm(probes.get(answered).getID());
+            scheduler.drain();
+
+            // Assert
+            final int which = answered;
+            assertAll(
+                () -> assertTrue(confirmed, "an answer to " + (which == 0 ? "the probe" : "its repeat") + " confirms the window"),
+                () -> assertEquals(WINDOW * 2, writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX).size(), "the next window is written once " + (which == 0 ? "the probe" : "its repeat") + " is answered: " + written()));
+        }
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void windowProbeThatIsAnsweredInTimeIsNotRepeated() {
+        // Arrange
+        submitRepair(ROOM_A, PEER_A, "repair", WINDOW + 1, Traffic.JOIN_ANSWER);
+        transmit.drain();
+
+        // Act
+        answerLastWindowProbe();
+        clock.advance(FMUCSettings.defaults().probeTimeout());
+        transmit.drain();
+
+        // Assert
+        assertEquals(1, windowProbes().size(), "a window probe that was answered is not written again: " + written());
     }
 
     @Test
@@ -753,5 +828,164 @@ public class FMUCPeerTransmitTest
             () -> assertEquals(WINDOW + 11, answerStanzas.size(), "the second request drops the seven unsent stanzas of the first answer and is answered in full: " + FMUCTestHarness.describe(answerStanzas)),
             () -> assertEquals(1, subjects, "only the second answer is completed by its subject: " + FMUCTestHarness.describe(answerStanzas)),
             () -> assertTrue(answerStanzas.get(answerStanzas.size() - 1) instanceof Message, "the subject that completes the answer is written last: " + FMUCTestHarness.describe(answerStanzas)));
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void schedulerWithAnUnansweredWindowProbeAndNothingToWriteAsksToBeRunWhenTheProbeTimesOut() {
+        // Arrange: a window was written and its probe awaits its answer, and the rest of the repair is discarded.
+        submitRepair(ROOM_A, PEER_A, "repair", WINDOW * 2, Traffic.JOIN_ANSWER);
+        transmit.drain();
+        final Duration timeout = FMUCSettings.defaults().probeTimeout();
+        final Duration repeatAfter = timeout.dividedBy(FMUCPeerTransmit.REPEAT_FRACTION);
+        assertEquals(WINDOW, transmit.discardRepairs(ROOM_A, PEER_A), "scenario: the rest of the repair is discarded");
+
+        // Act: the time at which the probe would be repeated passes, with no repair left that waits for its answer.
+        clock.advance(repeatAfter.plusSeconds(1));
+        transmit.drain();
+        final java.time.Instant wakeAfterTheRepeatTime = transmit.wakeAt();
+        final boolean idleBeforeTheTimeout = transmit.isIdle();
+        clock.advance(timeout);
+        transmit.drain();
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, windowProbes().size(), "scenario: the probe is not repeated, as nothing waits for its answer"),
+            () -> assertFalse(idleBeforeTheTimeout, "scenario: the scheduler is kept until the probe times out"),
+            () -> assertEquals(START.plus(timeout), wakeAfterTheRepeatTime, "the scheduler asks to be run when the probe times out, not at a time that has passed, so that it is forgotten then"),
+            () -> assertTrue(transmit.isIdle(), "once the probe has timed out the scheduler can be forgotten"));
+    }
+
+    /**
+     * A clock that a test moves while the thread of a sender reads it.
+     */
+    private static final class SharedClock extends java.time.Clock
+    {
+        private final java.util.concurrent.atomic.AtomicReference<java.time.Instant> now = new java.util.concurrent.atomic.AtomicReference<>(START);
+
+        void set(final java.time.Instant instant) {
+            now.set(instant);
+        }
+
+        @Override
+        public java.time.ZoneId getZone() {
+            return java.time.ZoneOffset.UTC;
+        }
+
+        @Override
+        public java.time.Clock withZone(final java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public java.time.Instant instant() {
+            return now.get();
+        }
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void nextWindowIsWrittenWhenTheClockDidNotReachTheProbeTimeoutAtTheArrangedRun() throws Exception {
+        // Arrange: a sender with a thread of its own and a short probe timeout. A window is written and its probe is
+        // not answered. The clock does not move, as when it was set back, so the run that the sender arranged for the
+        // time of the repeat, and any run after it, finds that time not yet reached.
+        final SharedClock shared = new SharedClock();
+        final FMUCSettings defaults = FMUCSettings.defaults();
+        final FMUCSettings quick = new FMUCSettings(defaults.joinTimeout(), defaults.retryInitial(), defaults.retryMax(), defaults.confirmDelay(), defaults.probeInterval(), Duration.ofMillis(150), defaults.linkTimeout());
+        final List<String> order = new CopyOnWriteArrayList<>();
+        final CountDownLatch nextWindow = new CountDownLatch(1);
+        final int window = FMUCPeerTransmit.WINDOW_SIZE;
+        final FMUCTransmitter transmitter = new FMUCTransmitter("conference", stanza -> {
+            order.add(stanza.getID());
+            if (("repair-" + (window + 1)).equals(stanza.getID())) {
+                nextWindow.countDown();
+            }
+        }, shared, () -> quick);
+
+        try {
+            for (int i = 1; i <= window + 1; i++) {
+                transmitter.submit(message(ROOM_A, PEER_A, "repair-" + i), Traffic.JOIN_ANSWER);
+            }
+            final boolean writtenEarly = nextWindow.await(400, TimeUnit.MILLISECONDS);
+
+            // Act: the clock passes the probe timeout only now, after the arranged run.
+            shared.set(START.plus(Duration.ofSeconds(1)));
+
+            // Assert
+            assertFalse(writtenEarly, "scenario: the next window waits for the probe to be answered or to time out: " + order);
+            assertTrue(nextWindow.await(5, TimeUnit.SECONDS), "a run that came before the clock reached the time it was arranged for is arranged again, so that the next window is written once the probe has timed out: " + order);
+        } finally {
+            transmitter.shutdown();
+        }
+    }
+
+    @Test
+    @Tag("fmuc-R82")
+    public void peerServerWhoseQueueNeverEmptiesDoesNotKeepTheSenderFromAnotherPeerServer() {
+        // Arrange: rooms keep sending to two peer servers, a new stanza to a server for each one written to it, so that
+        // neither queue is found empty for a long time.
+        final int each = 1000;
+        final java.util.Map<String, Integer> submitted = new java.util.HashMap<>();
+        final List<String> domains = new ArrayList<>();
+        final FMUCTransmitter[] sender = new FMUCTransmitter[1];
+        final FMUCOutbox feeding = stanza -> {
+            final String domain = stanza.getTo().getDomain();
+            domains.add(domain);
+            final int count = submitted.merge(domain, 1, Integer::sum);
+            if (count <= each) {
+                sender[0].submit(message(ROOM_A, new JID("anchor@" + domain), "live-" + count), Traffic.LIVE);
+            }
+        };
+        final DeferringExecutor executor = new DeferringExecutor();
+        sender[0] = new FMUCTransmitter(feeding, clock, FMUCSettings::defaults, executor, WINDOW, 100);
+        submitted.put(NORTH.getDomain(), 1);
+        submitted.put(WEST.getDomain(), 1);
+        sender[0].submit(message(ROOM_A, PEER_A, "live-0"), Traffic.LIVE);
+        sender[0].submit(message(ROOM_A, new JID("anchor@" + WEST.getDomain()), "live-0"), Traffic.LIVE);
+
+        // Act
+        for (int i = 0; i < 10 * each && !executor.tasks.isEmpty(); i++) {
+            executor.runAll();
+        }
+
+        // Assert
+        final int firstToNorth = domains.indexOf(NORTH.getDomain());
+        final int firstToWest = domains.indexOf(WEST.getDomain());
+        assertAll(
+            () -> assertEquals(2 * each, domains.size(), "scenario: everything is written in the end"),
+            () -> assertTrue(Math.max(firstToNorth, firstToWest) <= FMUCTransmitter.BATCH, "the sender turns to the other peer server after a bounded number of stanzas, however many wait for the first: the first stanza to the second server was written after " + Math.max(firstToNorth, firstToWest) + " others"));
+    }
+
+    @Test
+    @Tag("fmuc-R83")
+    public void windowPingOfAServerWithoutAFederatedRoomIsNotRecordedAsProgress() {
+        // Arrange: only NORTH's service has a room that a room of this service is federated with.
+        final FMUCTransmitter sender = new FMUCTransmitter(outbox, clock, FMUCSettings::defaults, Runnable::run, WINDOW, 1000);
+        sender.recordLinkProgressOnlyFor(domain -> PEER_DOMAIN.equals(domain));
+        final IQ fromAStranger = windowPing("stranger.example");
+        final IQ fromThePeer = windowPing(PEER_DOMAIN);
+        final IQ answerOfAStranger = IQ.createResultIQ(windowPing("other.example"));
+        answerOfAStranger.setFrom(new JID("other.example"));
+
+        // Act
+        final boolean strangerRecognised = sender.windowPingReceived(fromAStranger);
+        sender.windowPingReceived(fromThePeer);
+        sender.confirm(answerOfAStranger);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(strangerRecognised, "the ping is still recognised as a window ping, and is answered as any ping"),
+            () -> assertNull(sender.linkProgress("stranger.example"), "nothing is remembered for a server that no room of the service is federated with, so that such servers cannot fill what is remembered"),
+            () -> assertNull(sender.linkProgress("other.example"), "nor for a server that sends what looks like the answer to a window ping"),
+            () -> assertEquals(START, sender.linkProgress(PEER_DOMAIN), "the ping of a peer server is progress on its link"));
+    }
+
+    private static IQ windowPing(final String fromDomain) {
+        final IQ ping = new IQ(IQ.Type.get);
+        ping.setID(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX + java.util.UUID.randomUUID());
+        ping.setFrom(new JID(fromDomain));
+        ping.setTo(new JID(ROOM.getDomain()));
+        ping.setChildElement("ping", "urn:xmpp:ping");
+        return ping;
     }
 }

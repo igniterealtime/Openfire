@@ -102,6 +102,10 @@ class FMUCMessageIdentity
      * when FMUC is first used for the room) the messages that the history holds are remembered by the keys they still
      * carry. A message stored before a restart, or before this profile existed, has no identity of its own and is
      * recognised by its second key. Where such a message came from is not known.
+     *
+     * A history that holds as many messages as the room keeps may have lost older messages that the room delivered,
+     * which it can then no longer recognise: those are no later, by their original time, than the oldest message it
+     * holds. A room that keeps no history can recognise no message that it delivered before now.
      */
     private void ensureMemory()
     {
@@ -109,7 +113,18 @@ class FMUCMessageIdentity
             return;
         }
         state.memoryBuilt();
-        for ( final Message stored : room.getHistory( null ) ) {
+        final List<Message> history = room.getHistory( null );
+        final int keeps = room.getHistoryLimit();
+        if ( keeps <= 0 ) {
+            state.forgetUntil( clock.instant() );
+        } else if ( !history.isEmpty() && history.size() >= keeps ) {
+            final Message oldest = history.get( 0 );
+            final Instant original = FMUCStanzas.delayStamp( oldest ) != null ? FMUCStanzas.delayStamp( oldest ) : FMUCStanzas.acceptedStamp( oldest );
+            if ( original != null ) {
+                state.forgetUntil( original );
+            }
+        }
+        for ( final Message stored : history ) {
             if ( stored.getBody() == null ) {
                 continue;
             }
@@ -315,6 +330,13 @@ class FMUCMessageIdentity
             final String identity = parsed.originId();
             if ( remembered( identity, message ) != null ) {
                 Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+                continue;
+            }
+            final Instant forgottenUntil = state.getForgottenUntil();
+            if ( forgottenUntil != null && parsed.delayStamp() != null && !parsed.delayStamp().isAfter( forgottenUntil ) ) {
+                // R28: the room may have delivered a message this old and no longer recognise it, because it has left
+                // the room's history or its memory of messages. Delivering it again would show it twice.
+                Log.debug( "(room: '{}'): Dropping a history message from '{}' dated {}, no later than {}: the room may have delivered it and no longer recognises it: {}", room.getJID(), node, parsed.delayStamp(), forgottenUntil, message.toXML() );
                 continue;
             }
             final String refusal = handler.peerPolicy().historyRefusal( node, parsed );

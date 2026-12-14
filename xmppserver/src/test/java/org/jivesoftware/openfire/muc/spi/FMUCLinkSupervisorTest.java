@@ -387,6 +387,51 @@ public class FMUCLinkSupervisorTest
             () -> assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "once the windows stop for the join timeout, the join times out"));
     }
 
+    /**
+     * NORTH's server sends this service the ping that follows a window of its own repair stanzas.
+     */
+    private void northsServerSendsAWindowPing() {
+        final IQ ping = new IQ(IQ.Type.get, FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX + java.util.UUID.randomUUID());
+        ping.setFrom(new JID(NORTH.getDomain()));
+        ping.setTo(new JID(h.room.getJID().getDomain()));
+        ping.setChildElement("ping", "urn:xmpp:ping");
+        assertTrue(h.transmitter.windowPingReceived(ping), "scenario: the ping must be recognised as one that follows a window");
+    }
+
+    /**
+     * The window pings of the peer's server arrive over the connection from that server. They show that an answer may
+     * wait behind a window of its repair, not that what this room sent arrives: when the connection to the peer's
+     * server has stalled, its pings keep coming for as long as it has repairs to send, as no answer to them reaches it
+     * either. They give a probe one further probe timeout, and no more.
+     */
+    @Test
+    @Tag("fmuc-R83")
+    @Tag("fmuc-R55")
+    public void windowPingsOfThePeersServerDoNotKeepAnUnansweredProbeFromTimingOut() {
+        // Arrange: the idle probe of the room awaits its answer.
+        federateAndConfirm();
+        assertNotNull(h.elapseUntilProbe(NORTH, h.settings.get().probeInterval().plusSeconds(2)), "scenario: the idle link is probed");
+        final Duration probeTimeout = h.settings.get().probeTimeout();
+
+        // Act: the probe is never answered, and the peer's server sends a window ping every third of the probe timeout.
+        final Duration step = probeTimeout.dividedBy(3);
+        FMUCFederation.Phase afterOneTimeout = null;
+        for (int i = 0; i < 9; i++) {
+            h.elapse(step);
+            northsServerSendsAWindowPing();
+            if (i == 3) {
+                afterOneTimeout = h.handler.getOutboundFederation().getPhase();
+            }
+        }
+        final FMUCFederation.Phase afterOneProbeTimeout = afterOneTimeout;
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, afterOneProbeTimeout, "a window ping of the peer's server is progress: the answer to the probe may wait behind that window"),
+            () -> assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(), "a probe that is unanswered for two probe timeouts is given up, however long the peer's server goes on sending window pings"),
+            () -> assertEquals(1, h.stalledCloses.size(), "the outgoing session that the probe went over is closed (R91): " + h.stalledCloses));
+    }
+
     // --- An outgoing session that Stream Management can resume (R90) ------------------------------------------------
 
     /**

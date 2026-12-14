@@ -32,6 +32,7 @@ import org.jivesoftware.openfire.server.RemoteServerManager;
 import org.jivesoftware.openfire.session.LocalOutgoingServerSession;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -44,6 +45,7 @@ import org.xmpp.packet.JID;
 
 import java.security.cert.Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -593,5 +595,175 @@ public class FederationServerSessionListenerTest
             () -> assertEquals(FMUCLinkCloseSource.SessionState.DETACHED, expired, "a detached session with no time left can no longer be resumed"),
             () -> assertEquals(FMUCLinkCloseSource.SessionState.NONE, otherDomain, "a session to another domain is not reported for this one"),
             () -> assertEquals(FMUCLinkCloseSource.SessionState.NONE, destroyed, "a destroyed session is no longer reported"));
+    }
+
+    // --- Closing an outgoing session that a probe found stalled (R91) -----------------------------------------------
+
+    /**
+     * Closes a session as Openfire does when it is asked to: its connection closes, which tells the close listeners.
+     */
+    private static void closesItsConnectionWhenClosed(LocalOutgoingServerSession session, FakeConnection connection) {
+        doAnswer(invocation -> {
+            connection.close();
+            return null;
+        }).when(session).close();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testStalledOutgoingSessionToThePeersDomainIsClosed() {
+        // Arrange
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        final FakeConnection otherConnection = new FakeConnection();
+        final LocalOutgoingServerSession other = outgoingOn(otherConnection, WEST.getDomain());
+        listener.sessionCreated(session);
+        listener.sessionCreated(other);
+        final LocalIncomingServerSession incoming = incomingValidatedFor(NORTH.getDomain());
+        listener.sessionCreated(incoming);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        final boolean closed = listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+
+        // Assert
+        assertTrue(closed, "a stalled session to the peer's domain is closed");
+        verify(session, times(1).description("the outgoing session to the peer's domain is closed, so that the next stanza opens a new connection")).close();
+        verify(other, never().description("an outgoing session to another domain is left alone")).close();
+        verify(incoming, never().description("the incoming session from the peer's server is left alone: the peer closes its own outgoing session when its probe goes unanswered")).close();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R90")
+    public void testDetachedOutgoingSessionIsNotClosed() {
+        // Arrange: Stream Management detached the session, and Openfire may still resume it.
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        doReturn(null).when(session).getConnection();
+        doReturn(true).when(session).isDetached();
+        doReturn(Duration.ofMinutes(1)).when(session).getTimeLeftWhileDetached();
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        final boolean closed = listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+
+        // Assert
+        assertFalse(closed, "a detached session has no connection to stall: nothing is closed");
+        verify(session, never().description("a session that Openfire may resume keeps what it holds for the resumption, which a close would discard")).close();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R66")
+    public void testStalledSessionWithStreamManagementIsAbandonedBeforeItIsClosed() {
+        // Arrange: Stream Management is enabled on the stalled session, and its stream could be resumed.
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        final RequestingStreamManager streamManager = mock(RequestingStreamManager.class);
+        doReturn(streamManager).when(session).getStreamManager();
+        final List<String> calls = new ArrayList<>();
+        doAnswer(invocation -> calls.add("abandon")).when(streamManager).abandon();
+        doAnswer(invocation -> calls.add("close")).when(session).close();
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        final boolean closed = listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now());
+
+        // Assert: what was written to the stalled connection may still arrive, so it is not sent again over a new one,
+        // where the peer would receive it twice; and the stream that the close ends is not resumed.
+        assertTrue(closed, "scenario: the stalled session is closed");
+        assertEquals(List.of("abandon", "close"), calls, "the stream of the stalled session is abandoned, so that it is not resumed "
+            + "and what it did not get acknowledged is not sent again, and only then is the session closed");
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testSessionIsClosedOnceForTheProbesOfSeveralRooms() {
+        // Arrange: the probes of three rooms went over the same session, and went unanswered one after the other.
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final Instant firstProbe = h.now();
+        h.elapse(Duration.ofSeconds(1));
+        final Instant secondProbe = h.now();
+        h.elapse(Duration.ofSeconds(1));
+        final Instant thirdProbe = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        final boolean first = listener.closeStalledOutgoingSession(NORTH.getDomain(), firstProbe, h.now());
+        h.elapse(Duration.ofSeconds(1));
+        final boolean second = listener.closeStalledOutgoingSession(NORTH.getDomain(), secondProbe, h.now());
+        h.elapse(Duration.ofSeconds(1));
+        final boolean third = listener.closeStalledOutgoingSession(NORTH.getDomain(), thirdProbe, h.now());
+
+        // Assert
+        assertAll(
+            () -> assertTrue(first, "the first unanswered probe closes the session"),
+            () -> assertFalse(second, "a probe sent before that close went over the session already closed: nothing more is closed"),
+            () -> assertFalse(third, "a probe sent before that close went over the session already closed: nothing more is closed"));
+        verify(session, times(1).description("the session is closed once, however many rooms' probes went over it")).close();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testNewSessionIsClosedWhenAProbeSentOverItGoesUnanswered() {
+        // Arrange: the session was closed for a stall, and a new one opened, over which a later probe went unanswered.
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final Instant firstProbe = h.now();
+        h.elapse(Duration.ofSeconds(30));
+        assertTrue(listener.closeStalledOutgoingSession(NORTH.getDomain(), firstProbe, h.now()), "scenario: the first session is closed");
+        listener.sessionDestroyed(session);
+        h.elapse(Duration.ofSeconds(5));
+        final FakeConnection newConnection = new FakeConnection();
+        final LocalOutgoingServerSession newSession = outgoingOn(newConnection, NORTH.getDomain());
+        listener.sessionCreated(newSession);
+        final Instant laterProbe = h.now();
+        h.elapse(Duration.ofSeconds(30));
+
+        // Act
+        final boolean closed = listener.closeStalledOutgoingSession(NORTH.getDomain(), laterProbe, h.now());
+
+        // Assert
+        assertTrue(closed, "a probe sent after the last close went over the new session, which is closed in its turn");
+        verify(newSession, times(1).description("the new session is closed")).close();
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    public void testProbeOfAnotherRoomOverTheClosedSessionIsSentAgainAtOnce() {
+        // Arrange: the room under test is federated with NORTH and its probe awaits its answer; the probe of another
+        // room with NORTH went unanswered, sent earlier over the same session.
+        h.federateWithNorth();
+        settle(NORTH);
+        listener.start();
+        h.outgoingSessionSource = listener::outgoingSessionTo;
+        final FakeConnection connection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingOn(connection, NORTH.getDomain());
+        closesItsConnectionWhenClosed(session, connection);
+        ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_created);
+        final Instant otherRoomsProbe = h.now();
+        h.elapse(h.settings.get().probeInterval().plusSeconds(1));
+        final List<IQ> pending = h.probesTo(NORTH);
+        assertEquals(1, pending.size(), "scenario: the idle probe of the room under test awaits its answer: " + describe(pending));
+        h.elapse(Duration.ofSeconds(5));
+
+        // Act
+        listener.closeStalledOutgoingSession(NORTH.getDomain(), otherRoomsProbe, h.now());
+
+        // Assert
+        final List<IQ> probes = h.probesTo(NORTH);
+        assertAll(
+            () -> assertEquals(2, probes.size(), "the probe that went over the closed session is lost with it, and is sent again at once: " + describe(probes)),
+            () -> assertNotEquals(pending.get(0).getID(), probes.get(1).getID(), "the new probe replaces the one that was lost"),
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "the room stays Federated"));
     }
 }

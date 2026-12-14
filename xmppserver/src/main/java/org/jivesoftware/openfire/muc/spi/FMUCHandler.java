@@ -243,6 +243,17 @@ class FMUCHandler
         PacketError.Condition.remote_server_timeout );
 
     /**
+     * The error conditions with which an answer to a probe that is no longer pending does not show that the peer can
+     * be reached (R14, R54): those of LINK_FAILURES, and 'service-unavailable', with which Stream Management returns
+     * a probe that it held unacknowledged when the session that carried it ends without being resumed (as after the
+     * close of R91). This server, not the peer's, sends that error, from the address the probe was sent to.
+     */
+    private static final Set<PacketError.Condition> NOT_FROM_THE_PEER = EnumSet.of(
+        PacketError.Condition.remote_server_not_found,
+        PacketError.Condition.remote_server_timeout,
+        PacketError.Condition.service_unavailable );
+
+    /**
      * The further error conditions that are a failure of the link when a presence or message comes back with them
      * (R55).
      */
@@ -298,6 +309,12 @@ class FMUCHandler
      * (R90).
      */
     private final Function<String, FMUCLinkCloseSource.SessionState> outgoingSessions;
+
+    /**
+     * Closes the outgoing server-to-server session from the room's service to a peer server's domain over which a
+     * probe went unanswered (R91).
+     */
+    private final FMUCLinkCloseSource.StalledSessionCloser stalledSessions;
 
     /**
      * Everything that FMUC remembers for the room: the state that the coordinator of the room's service keeps for it,
@@ -367,6 +384,7 @@ class FMUCHandler
             }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
             this.ticker = () -> null;
             this.outgoingSessions = peerDomain -> FMUCLinkCloseSource.SessionState.NONE;
+            this.stalledSessions = (peerDomain, probeSentAt, now) -> false;
             this.strippedPresenceExtensions = () -> null;
             this.marks = FMUCHighWaterMarkStore.NONE;
         } else {
@@ -377,6 +395,7 @@ class FMUCHandler
             this.transmitter = coordinator.getTransmitter();
             this.ticker = coordinator::getTicker;
             this.outgoingSessions = coordinator::outgoingSessionTo;
+            this.stalledSessions = coordinator::closeStalledOutgoingSession;
             this.strippedPresenceExtensions = coordinator::getStrippedPresenceExtensions;
             this.marks = coordinator.getHighWaterMarks();
         }
@@ -448,6 +467,24 @@ class FMUCHandler
      * @param outgoingSessions returns the state of the outgoing session to a peer server's domain (R90).
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks, @Nonnull Function<String, FMUCLinkCloseSource.SessionState> outgoingSessions) {
+        this( room, outbox, clock, settings, transmitter, marks, outgoingSessions, (peerDomain, probeSentAt, now) -> false );
+    }
+
+    /**
+     * Creates a handler as {@link #FMUCHandler(FMUCRoom, FMUCOutbox, Clock, FMUCSettings.Source, FMUCTransmitter,
+     * FMUCHighWaterMarkStore, Function)} does, that asks the given closer to close the outgoing session to a peer
+     * server over which a probe went unanswered (R91).
+     *
+     * @param room what the handler needs from the room for which it operates.
+     * @param outbox answers an IQ request while FMUC is off, which is not queued.
+     * @param clock the source of the current time.
+     * @param settings the source of the durations and limits that govern the federations with each peer server.
+     * @param transmitter takes the stanzas that the handler sends to other FMUC nodes.
+     * @param marks where the room's high-water mark is kept across a restart.
+     * @param outgoingSessions returns the state of the outgoing session to a peer server's domain (R90).
+     * @param stalledSessions closes the outgoing session to a peer server's domain over which a probe went unanswered.
+     */
+    FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull FMUCSettings.Source settings, @Nonnull FMUCTransmitter transmitter, @Nonnull FMUCHighWaterMarkStore marks, @Nonnull Function<String, FMUCLinkCloseSource.SessionState> outgoingSessions, @Nonnull FMUCLinkCloseSource.StalledSessionCloser stalledSessions) {
         this.marks = marks;
         this.room = room;
         this.outbox = outbox;
@@ -455,6 +492,7 @@ class FMUCHandler
         this.settings = settings;
         this.transmitter = transmitter;
         this.outgoingSessions = outgoingSessions;
+        this.stalledSessions = stalledSessions;
         this.ticker = () -> null;
         this.strippedPresenceExtensions = () -> null;
         this.state = new FMUCState();
@@ -672,8 +710,9 @@ class FMUCHandler
     }
 
     /**
-     * Carries out an action about the link of a federation: sends a probe (R14, R54, R58), or records that the
-     * federation was interrupted (R56).
+     * Carries out an action about the link of a federation: sends a probe (R14, R54, R58), records that the federation
+     * was interrupted (R56), or closes the outgoing session to the peer's server over which a probe went unanswered
+     * (R91).
      *
      * @param federation the federation that returned the action.
      * @param action the action.
@@ -685,6 +724,12 @@ class FMUCHandler
             send( FMUCStanzas.probe( room.getJID(), federation.getPeer(), ((FMUCFederation.SendProbe) action).id() ) );
         } else if ( action instanceof FMUCFederation.Interrupted ) {
             logInterrupted( federation, ((FMUCFederation.Interrupted) action).cause() );
+        } else if ( action instanceof FMUCFederation.CloseStalledSession close ) {
+            // R91: the connection that the unanswered probe went over may be stalled; what the room sends next opens a
+            // new one. The source logs the close, once for all the rooms whose probes went over that connection.
+            if ( !stalledSessions.closeStalledOutgoingSession( federation.getPeer().getDomain(), close.probeSentAt(), clock.instant() ) ) {
+                Log.debug( "(room: '{}'): No outgoing server-to-server session to '{}' was closed after the probe went unanswered: none has a connection, or it was closed since the probe was sent.", room.getJID(), federation.getPeer().getDomain() );
+            }
         }
     }
 
@@ -803,7 +848,8 @@ class FMUCHandler
      *
      * A result, or an error that shows that the peer's server received the probe, confirms the link as of the time the
      * probe was sent. An answer whose identifier matches no pending probe, or that arrives after the probe timed out,
-     * is ignored.
+     * confirms nothing; to a room that is Waiting it shows that the peer can be reached (R14), unless it is an error
+     * that this server returns in the peer's name (NOT_FROM_THE_PEER).
      *
      * @param answer the answer (a result or an error).
      * @return true when the answer came from a room with which the local room has a federation, so that it is not to be
@@ -821,7 +867,7 @@ class FMUCHandler
             final PacketError.Condition condition = answer.getType() == IQ.Type.error ? conditionOf( answer ) : null;
             if ( !federation.isProbePending( answer.getID() ) ) {
                 Log.debug( "(room: '{}'): Ignoring an answer from '{}' that matches no pending probe: {}", room.getJID(), answer.getFrom(), answer.toXML() );
-                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && ( condition == null || !LINK_FAILURES.contains( condition ) ) ) {
+                if ( federation.getPhase() == FMUCFederation.Phase.WAITING && ( condition == null || !NOT_FROM_THE_PEER.contains( condition ) ) ) {
                     // It confirms nothing, but it came from the peer's server: a room that waits to join again into a
                     // link that it had not heard from need not wait any longer (R14). After a silent outage the
                     // answers to the probes sent during it arrive together, the pending one not always among them.
@@ -882,6 +928,22 @@ class FMUCHandler
      * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
      */
     boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing) {
+        return serverSessionClosed( domain, outgoing, null );
+    }
+
+    /**
+     * Acts on a server-to-server session that closed, as {@link #serverSessionClosed(String, boolean)} does. When this
+     * server closed that outgoing session because a probe sent over it went unanswered (R91), a probe of this room that
+     * awaits its answer and was sent no later than that close went over the closed connection: it is lost, and the room
+     * sends a new probe at once in its place.
+     *
+     * @param domain a domain that the session that closed served.
+     * @param outgoing whether the session was an outgoing session of this server.
+     * @param closedForStallAt when this server closed the session because a probe went unanswered, or null when it
+     *                         closed for any other reason.
+     * @return true when a probe was sent, so that the room needs to be synchronised with the cluster.
+     */
+    boolean serverSessionClosed(@Nonnull final String domain, final boolean outgoing, @Nullable final Instant closedForStallAt) {
         synchronized ( state ) {
             if ( !isEnabled() ) {
                 return false;
@@ -898,7 +960,7 @@ class FMUCHandler
                     continue;
                 }
                 final boolean wasHeld = federation.isHeldForResumption();
-                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing );
+                final List<FMUCFederation.Action> actions = federation.serverSessionClosed( now, outgoing, closedForStallAt );
                 if ( !actions.isEmpty() ) {
                     Log.debug( "(room: '{}'): A server-to-server session for '{}' closed. Probing the link to '{}'.", room.getJID(), domain, federation.getPeer() );
                     changed = true;

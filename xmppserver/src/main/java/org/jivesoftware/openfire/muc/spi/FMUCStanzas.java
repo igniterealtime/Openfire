@@ -32,7 +32,9 @@ import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
@@ -68,6 +70,11 @@ final class FMUCStanzas
     private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
 
     /**
+     * The element in which a room gives a message its unique and stable identifier (XEP-0359).
+     */
+    private static final QName STANZA_ID = QName.get("stanza-id", "urn:xmpp:sid:0");
+
+    /**
      * Characters that end a line in some log viewers although they are not control characters.
      */
     private static final char LINE_SEPARATOR = (char) 0x2028;
@@ -98,6 +105,16 @@ final class FMUCStanzas
     /**
      * The form of a UUID, which an 'origin_id' must have to be read (R28).
      */
+    /**
+     * The legacy form of the time of a delayed-delivery element (XEP-0091), which the examples of XEP-0289 use.
+     */
+    private static final Pattern LEGACY_DELAY_FORM = Pattern.compile("\\d{8}T\\d{2}:\\d{2}:\\d{2}");
+
+    /**
+     * Reads the legacy form of the time of a delayed-delivery element (XEP-0091), which is in UTC.
+     */
+    private static final DateTimeFormatter LEGACY_DELAY_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HH:mm:ss");
+
     private static final Pattern UUID_FORM = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private FMUCStanzas() {
@@ -309,7 +326,7 @@ final class FMUCStanzas
         final JID from = message.getFrom();
         final Element delay = delayElement(message);
         final boolean delayed = delay != null;
-        final Instant delayStamp = delayed ? readInstant(delay.attributeValue("stamp")) : null;
+        final Instant delayStamp = delayed ? readDelayInstant(delay.attributeValue("stamp")) : null;
         final String originId = readOriginId(fmuc);
 
         if (message.getType() == Message.Type.groupchat) {
@@ -479,6 +496,23 @@ final class FMUCStanzas
     }
 
     /**
+     * Reads the time of a delayed-delivery element: a XEP-0082 date and time, or the legacy XEP-0091 form
+     * (CCYYMMDDThh:mm:ss, in UTC) that the examples of XEP-0289 use. Returns null when the value is missing or cannot be
+     * parsed.
+     */
+    private static Instant readDelayInstant(final String value) {
+        final Instant instant = readInstant(value);
+        if (instant != null || value == null || !LEGACY_DELAY_FORM.matcher(value).matches()) {
+            return instant;
+        }
+        try {
+            return LocalDateTime.parse(value, LEGACY_DELAY_FORMAT).toInstant(ZoneOffset.UTC);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
      * Reads a XEP-0082 date and time, returning null when the value is missing or cannot be parsed (R49).
      */
     private static Instant readInstant(final String value) {
@@ -490,6 +524,74 @@ final class FMUCStanzas
         } catch (DateTimeParseException e) {
             return null;
         }
+    }
+
+    /**
+     * Builds the message with which a node sends a message that its room holds to another node: as history in the
+     * answer to a join request (R35), as a message sent back after a join (R63), or as history passed on (R36). It is
+     * a groupchat message from its author's occupant address in the local room, with its original time as one
+     * delayed-delivery element from the local room, and an 'fmuc' element that names its author and carries the time
+     * at which the local room accepted it and, when the room has it, its identity.
+     *
+     * @param stored the message as the room holds it, with a delayed-delivery element that states its original time.
+     * @param room the bare address of the local room.
+     * @param to the address to send it to.
+     * @param author the real address of its author, or its occupant address where the room did not record that.
+     * @param acceptedAt the time at which the local room accepted it.
+     * @param identityOrNull the identity of the message, or null when the room has none.
+     * @return the message to send.
+     */
+    static Message storedMessage(@Nonnull final Message stored, @Nonnull final JID room, @Nonnull final JID to, @Nonnull final JID author,
+                                 @Nonnull final Instant acceptedAt, final String identityOrNull) {
+        final Instant original = delayStamp(stored);
+        final Message result = strip(stored);
+        result.setType(Message.Type.groupchat);
+        result.setFrom(new JID(room.getNode(), room.getDomain(), stored.getFrom() == null ? null : stored.getFrom().getResource()));
+        result.setTo(to);
+        withDelay(result, original == null ? acceptedAt : original, room);
+        return enrich(result, author, acceptedAt, identityOrNull);
+    }
+
+    /**
+     * Gives a message one delayed-delivery element (XEP-0203), from a room, in place of every such element that it
+     * carries (the legacy form included).
+     *
+     * @param message the message, which is changed.
+     * @param stamp the time to state.
+     * @param room the address of the room that the element is from.
+     */
+    static void withDelay(@Nonnull final Message message, @Nonnull final Instant stamp, @Nonnull final JID room) {
+        message.getElement().elements(QName.get("delay", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        message.getElement().elements(QName.get("x", DELAY_NAMESPACE)).forEach(message.getElement()::remove);
+        message.getElement().addElement(QName.get("delay", DELAY_NAMESPACE))
+            .addAttribute("from", room.toBareJID())
+            .addAttribute("stamp", XMPPDateTimeFormat.format(Date.from(stamp)));
+    }
+
+    /**
+     * Returns the time stated by the delayed-delivery element (XEP-0203, or the legacy form) of a message.
+     *
+     * @param message the message.
+     * @return the time, or null when the message has no such element or its time cannot be read.
+     */
+    static Instant delayStamp(@Nonnull final Message message) {
+        final Element delay = delayElement(message);
+        return delay == null ? null : readDelayInstant(delay.attributeValue("stamp"));
+    }
+
+    /**
+     * Returns the time at which a room accepted a message of its own history, as far as the message itself tells it:
+     * the time of its last delayed-delivery element. A message that the room stored carries one, the time it was
+     * stored; one reloaded from the conversation log after a restart carries the delay elements of the stanza that was
+     * logged (for history merged from another node, its original time) followed by the one that the reload adds, which
+     * states the time it was logged, that is, accepted.
+     *
+     * @param stored a message of the room's history.
+     * @return the time, or null when the message has no delayed-delivery element whose time can be read.
+     */
+    static Instant acceptedStamp(@Nonnull final Message stored) {
+        final List<Element> delays = stored.getElement().elements(QName.get("delay", DELAY_NAMESPACE));
+        return delays.isEmpty() ? delayStamp(stored) : readDelayInstant(delays.get(delays.size() - 1).attributeValue("stamp"));
     }
 
     private static String readOriginId(@Nonnull final Element fmuc) {
@@ -511,6 +613,24 @@ final class FMUCStanzas
      * @return the join request.
      */
     static Presence joinRequest(JID fromOccupant, JID toOccupant, Presence own, JID realAddress, Instant stamp, Instant sinceOrNull, boolean includeRealJid) {
+        return joinRequest(fromOccupant, toOccupant, own, realAddress, stamp, sinceOrNull, null, includeRealJid);
+    }
+
+    /**
+     * Builds the presence with which a joining node asks to federate, as {@link #joinRequest(JID, JID, Presence, JID,
+     * Instant, Instant, boolean)} does, with a limit on the number of history messages that it asks for (R7).
+     *
+     * @param fromOccupant the address of the occupant in the local room.
+     * @param toOccupant the address of the same nickname in the peer room.
+     * @param own the occupant's own presence.
+     * @param realAddress the real address of the occupant.
+     * @param stamp the time at which the local room accepted the presence.
+     * @param sinceOrNull the time since which history is requested, or null for no 'since'.
+     * @param maxStanzasOrNull the largest number of history messages requested, or null for no 'maxstanzas'.
+     * @param includeRealJid true when the real address may be included in the 'muc#user' item.
+     * @return the join request.
+     */
+    static Presence joinRequest(JID fromOccupant, JID toOccupant, Presence own, JID realAddress, Instant stamp, Instant sinceOrNull, Integer maxStanzasOrNull, boolean includeRealJid) {
         final Presence request = strip(own);
         request.setType(null);
         request.setFrom(fromOccupant);
@@ -532,8 +652,14 @@ final class FMUCStanzas
         }
 
         final Element muc = request.getElement().addElement(QName.get("x", MUC_NAMESPACE));
-        if (sinceOrNull != null) {
-            muc.addElement("history").addAttribute("since", XMPPDateTimeFormat.format(Date.from(sinceOrNull)));
+        if (sinceOrNull != null || maxStanzasOrNull != null) {
+            final Element history = muc.addElement("history");
+            if (maxStanzasOrNull != null) {
+                history.addAttribute("maxstanzas", Integer.toString(maxStanzasOrNull));
+            }
+            if (sinceOrNull != null) {
+                history.addAttribute("since", XMPPDateTimeFormat.format(Date.from(sinceOrNull)));
+            }
         }
 
         final Element item = request.getElement().addElement(QName.get("x", MUC_USER_NAMESPACE)).addElement("item");
@@ -682,7 +808,14 @@ final class FMUCStanzas
      * @return the identity of the message when it is in the form of a UUID, otherwise empty.
      */
     static Optional<String> originId(Message message) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (message == null) {
+            return Optional.empty();
+        }
+        final List<Element> fmucs = message.getElement().elements(FMUC);
+        if (fmucs.size() != 1) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(readOriginId(fmucs.get(0)));
     }
 
     /**
@@ -693,37 +826,60 @@ final class FMUCStanzas
      * @return the key, or empty when the message has no 'id' attribute.
      */
     static Optional<String> fallbackKey(Message message) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (message == null || message.getID() == null || message.getFrom() == null || message.getFrom().getResource() == null) {
+            return Optional.empty();
+        }
+        final String nickname = message.getFrom().getResource();
+        final String id = message.getID();
+        final String body = message.getBody() == null ? "" : message.getBody();
+        // Each part is preceded by its length, so that no two different triples give the same key.
+        return Optional.of(nickname.length() + ":" + nickname + "|" + id.length() + ":" + id + "|" + body);
+    }
+
+    /**
+     * Returns the identity that a room gave a message as the 'id' of its own stanza-id (XEP-0359), when that is in the
+     * form of a UUID.
+     *
+     * @param message the message.
+     * @param room the bare address of the room.
+     * @return the identity, or null when the message carries none of the room's own, or one that is not a UUID.
+     */
+    static String ownStanzaId(@Nonnull final Message message, @Nonnull final JID room) {
+        final String by = room.toBareJID();
+        for (final Element sid : message.getElement().elements(STANZA_ID)) {
+            if (by.equals(sid.attributeValue("by"))) {
+                final String id = sid.attributeValue("id");
+                return id != null && UUID_FORM.matcher(id).matches() ? id : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Sets the stanza-id (XEP-0359) of a room on a message: every stanza-id of that room is removed, and one with the
+     * given identity is added when there is one (R28). A stanza-id of another entity is left as it is.
+     *
+     * @param message the message, which is changed.
+     * @param room the bare address of the room.
+     * @param identityOrNull the identity of the message, or null to leave the message without a stanza-id of the room.
+     */
+    static void setOwnStanzaId(@Nonnull final Message message, @Nonnull final JID room, final String identityOrNull) {
+        final String by = room.toBareJID();
+        final Iterator<Element> sids = message.getElement().elementIterator(STANZA_ID);
+        while (sids.hasNext()) {
+            if (by.equals(sids.next().attributeValue("by"))) {
+                sids.remove();
+            }
+        }
+        if (identityOrNull != null) {
+            final Element sid = message.getElement().addElement(STANZA_ID);
+            sid.addAttribute("id", identityOrNull);
+            sid.addAttribute("by", by);
+        }
     }
 
     // The methods below hold the stanza building and parsing of FMUCHandler as it was before FMUCStanzas existed. They
     // were moved here unchanged, and are replaced by the methods above as the behaviour of FMUCHandler is reworked.
-
-    /**
-     * Adds an FMUC child element to the stanza, if such an element does not yet exist.
-     *
-     * This method provides the functionally opposite implementation of {@link #strip(Packet)}.
-     *
-     * @param stanza The stanza to which an FMUC child element is to be added.
-     * @param sender Representation of the originator of the stanza.
-     * @param <S> Type of stanza
-     * @return A copy of the stanza, with an added FMUC child element.
-     */
-    @SuppressWarnings("unchecked")
-    static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull JID sender )
-    {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        result.getElement().addElement( FMUC ).addAttribute( "from", sender.toString() );
-
-        return result;
-    }
 
     /**
      * Creates an error response to an IQ request that cannot be processed.
@@ -764,28 +920,6 @@ final class FMUCStanzas
 
         final JID userJID = new JID( fromValue );
         return userJID;
-    }
-
-    /**
-     * Creates the stanza with which a joined node sends a message from its history, or its subject, to a joining
-     * node, when it accepts a join request.
-     *
-     * @param message The message as it is stored by the room: the original stanza, with original addressing.
-     * @param room The address of the local room.
-     * @param joiningPeer The address of the joining node.
-     * @return A message stanza with an FMUC child element.
-     */
-    static Message generateStoredMessage( @Nonnull final Message message, @Nonnull final JID room, @Nonnull final JID joiningPeer )
-    {
-        final JID originalAuthorUserAddress = message.getFrom();
-        final JID originalAuthorRoleAddress = new JID( room.getNode(), room.getDomain(), originalAuthorUserAddress.getResource() );
-
-        final Message enriched = enrichWithFMUCElement( message, originalAuthorUserAddress );
-
-        // Correct the addressing of the stanza.
-        enriched.setFrom( originalAuthorRoleAddress );
-        enriched.setTo( joiningPeer );
-        return enriched;
     }
 
     /**

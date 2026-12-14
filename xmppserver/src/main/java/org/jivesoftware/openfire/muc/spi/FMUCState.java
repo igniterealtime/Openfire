@@ -23,6 +23,8 @@ import org.xmpp.packet.Presence;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.Serializable;
+import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -93,6 +95,128 @@ final class FMUCState implements Serializable
         PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname) {
             this.requestAuthor = requestAuthor;
             this.requestNickname = requestNickname;
+        }
+    }
+
+    /**
+     * The number of messages that a room remembers (R28).
+     */
+    static final int REMEMBERED_MESSAGES = 1000;
+
+    /**
+     * What the room remembers of a message that it accepted (R28): the two keys by which it is recognised, the node it
+     * came from, its author and the time at which the room accepted it.
+     *
+     * @param originId the identity of the message (first key), or null when it has none.
+     * @param fallbackKey the nickname, 'id' attribute and body of the message (second key), or null when it has no 'id'.
+     * @param source where the message came from.
+     * @param node the bare address of the node it came from, or null when it did not come from a node.
+     * @param author the real address of the author, or null when it is not known.
+     * @param acceptedAt the time at which the room accepted the message, or null when it is not known.
+     */
+    record Remembered(String originId, String fallbackKey, Source source, JID node, JID author, Instant acceptedAt) implements Serializable {}
+
+    /**
+     * Where a remembered message came from.
+     */
+    enum Source
+    {
+        /**
+         * A user who joined the room directly.
+         */
+        LOCAL,
+
+        /**
+         * A node with which the room is federated.
+         */
+        NODE,
+
+        /**
+         * Not known: the message was found in the room's history when the memory was rebuilt (after a restart, or when
+         * FMUC was first used for the room).
+         */
+        UNKNOWN
+    }
+
+    /**
+     * The messages that the room remembers, oldest first.
+     */
+    private final ArrayDeque<Remembered> remembered = new ArrayDeque<>();
+
+    /**
+     * The remembered messages by their first key.
+     */
+    private final Map<String, Remembered> byOriginId = new HashMap<>();
+
+    /**
+     * The remembered messages by their second key.
+     */
+    private final Map<String, Remembered> byFallbackKey = new HashMap<>();
+
+    /**
+     * Whether the memory of messages was filled from the room's history. It is rebuilt when first needed, because
+     * it is kept in memory only (R28, R64).
+     */
+    private boolean memoryBuilt;
+
+    /**
+     * Returns whether the memory of messages has been filled from the room's history.
+     *
+     * @return true once it has been built.
+     */
+    boolean isMemoryBuilt() {
+        return memoryBuilt;
+    }
+
+    /**
+     * Records that the memory of messages has been filled from the room's history.
+     */
+    void memoryBuilt() {
+        memoryBuilt = true;
+    }
+
+    /**
+     * Returns the remembered message that either key matches (R28).
+     *
+     * @param originIdOrNull the first key, or null.
+     * @param fallbackKeyOrNull the second key, or null.
+     * @return the remembered message, or null when neither key matches one.
+     */
+    @Nullable
+    Remembered findMessage(@Nullable final String originIdOrNull, @Nullable final String fallbackKeyOrNull) {
+        if (originIdOrNull != null) {
+            final Remembered match = byOriginId.get(originIdOrNull);
+            if (match != null) {
+                return match;
+            }
+        }
+        return fallbackKeyOrNull == null ? null : byFallbackKey.get(fallbackKeyOrNull);
+    }
+
+    /**
+     * Remembers a message, forgetting the oldest once more than {@link #REMEMBERED_MESSAGES} are remembered.
+     *
+     * @param message what is remembered of the message.
+     */
+    void rememberMessage(@Nonnull final Remembered message) {
+        if (message.originId() == null && message.fallbackKey() == null) {
+            return;
+        }
+        remembered.addLast(message);
+        if (message.originId() != null) {
+            byOriginId.put(message.originId(), message);
+        }
+        if (message.fallbackKey() != null) {
+            byFallbackKey.put(message.fallbackKey(), message);
+        }
+        while (remembered.size() > REMEMBERED_MESSAGES) {
+            final Remembered oldest = remembered.removeFirst();
+            if (oldest.originId() != null) {
+                byOriginId.remove(oldest.originId(), oldest);
+            }
+            if (oldest.fallbackKey() != null) {
+                byFallbackKey.remove(oldest.fallbackKey(), oldest);
+            }
         }
     }
 

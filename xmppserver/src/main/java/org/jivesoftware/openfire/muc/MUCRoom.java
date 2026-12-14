@@ -1430,6 +1430,69 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Records a new time for the subject that the room holds, without changing its text and without telling anyone:
+     * nothing is broadcast, logged or announced to the listeners for room events. Used when another node of a federated
+     * room (XEP-0289) completes a join with the subject that the room already shows, which the room then holds with the
+     * time that the other node stated for it.
+     *
+     * Only FMUC calls this. A room without a subject is left as it is.
+     *
+     * @param setAt the time at which the subject was set (cannot be {@code null}).
+     */
+    public void restampFederatedSubject(@Nonnull final Instant setAt)
+    {
+        if (this.subject == null) {
+            return;
+        }
+        final Message restamped = this.subject.createCopy();
+        restamped.getElement().elements(QName.get("delay", "urn:xmpp:delay")).forEach(restamped.getElement()::remove);
+        final Element delayElement = restamped.addChildElement("delay", "urn:xmpp:delay");
+        delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(setAt));
+        delayElement.addAttribute("from", this.getJID().toBareJID());
+        this.subject = restamped;
+        MUCPersistenceManager.updateRoomSubject(this);
+    }
+
+    /**
+     * Merges history that another node of a federated room (XEP-0289) sent, and that this room did not hold yet: the
+     * messages are added to the history of the room in order of their original time, delivered to the occupants of
+     * this room that are connected to it directly as delayed messages, written to the conversation log, and announced
+     * to the listeners for room events. They are not passed on: FMUC does that itself.
+     *
+     * Only FMUC calls this. The existing ways in which messages are added to the history are unchanged.
+     *
+     * @param messages the messages, without FMUC payload, each with a delayed-delivery element that states its original
+     * time, in order of that time (cannot be {@code null}).
+     * @param authors the real address of the author of each message, in the same order (cannot be {@code null}).
+     */
+    public void mergeFederatedHistory(@Nonnull final List<Message> messages, @Nonnull final List<JID> authors)
+    {
+        if (messages.size() != authors.size()) {
+            throw new IllegalArgumentException("Expected an author for each message, but got " + authors.size() + " authors for " + messages.size() + " messages.");
+        }
+        roomHistory.mergeMessages(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            final Message message = messages.get(i);
+            final JID author = authors.get(i);
+            // A defensive copy, as sending changes the 'to' address (OF-2163).
+            final Message mutatingCopy = message.createCopy();
+            for (final MUCOccupant occupant : getOccupants()) {
+                try {
+                    if (!occupant.isVoiceOnly() && !occupant.isRemoteFmuc()) {
+                        occupant.send(mutatingCopy);
+                    }
+                } catch (Exception e) {
+                    Log.warn("An unexpected exception prevented a history message from {} to be delivered to {}.", message.getFrom(), occupant.getUserAddress(), e);
+                }
+            }
+            if (isLogEnabled()) {
+                mucService.logConversation(this, message, author);
+            }
+            MUCEventDispatcher.messageReceived(getJID(), author, message.getFrom() == null ? null : message.getFrom().getResource(), message);
+        }
+    }
+
+    /**
      * Sends presence of new occupant to existing occupants.
      *
      * @param joinedOccupant the occupant data of the new user in the room.

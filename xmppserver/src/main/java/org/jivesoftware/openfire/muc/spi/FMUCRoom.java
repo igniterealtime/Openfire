@@ -208,6 +208,17 @@ public interface FMUCRoom
     void tellOfRemoteKick(MUCOccupant occupant, JID peer, String actorNickname);
 
     /**
+     * Tells a local moderator, in a message from the room, that the node through which an occupant is known did not
+     * carry out the moderator's kick of that occupant, which therefore stays in the room (R88).
+     *
+     * @param moderator the local occupant who kicked.
+     * @param kickedNickname the nickname of the occupant that was kicked.
+     * @param peer the bare address of the node.
+     * @param refused true when the node refused the kick; false when it did not report the occupant gone in time.
+     */
+    void tellOfKickNotCarriedOut(MUCOccupant moderator, String kickedNickname, JID peer, boolean refused);
+
+    /**
      * Delivers a groupchat message that was accepted from another node: to the local occupants, to the history and
      * conversation log of the room, and to the listeners for room events.
      *

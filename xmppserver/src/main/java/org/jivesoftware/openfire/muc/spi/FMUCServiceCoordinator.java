@@ -626,21 +626,23 @@ public final class FMUCServiceCoordinator
     }
 
     /**
-     * Sends a local moderator's kick of an occupant known through another node to that node, and removes the occupant
-     * here, as kicked (R88). The node decides, by its own settings, whether its user leaves it.
+     * Sends a local moderator's kick of an occupant known through another node to that node (R88). The node decides,
+     * by its own settings, whether its user leaves it; the occupant leaves this room when the node reports it gone, and
+     * the moderator is told when the node refuses the kick or does not report the occupant gone within the link
+     * timeout.
      *
      * @param room the room.
      * @param occupant the occupant, known through another node.
-     * @param actorNickname the nickname of the moderator who kicked it.
+     * @param moderator the local occupant who kicked it.
      * @param reason the reason that the moderator gave, or null.
      * @return false when the kick cannot be sent: FMUC is switched off, the occupant is local, or the room is not
      * federated with the node through which the occupant is known.
      */
-    public boolean kickRemoteOccupant(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason) {
+    public boolean kickRemoteOccupant(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason) {
         if (isOffFor(room)) {
             return false;
         }
-        return handlerFor(room).kickRemoteOccupant(occupant, actorNickname, reason);
+        return handlerFor(room).kickRemoteOccupant(occupant, moderator, reason);
     }
 
     /**

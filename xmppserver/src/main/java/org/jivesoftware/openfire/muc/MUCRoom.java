@@ -1573,6 +1573,26 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Tells a local moderator, in a message from the room, that the node of a federated room (XEP-0289) through which
+     * an occupant is known did not carry out the moderator's kick of that occupant, so it stays in the room (R88).
+     *
+     * @param moderator the local occupant who kicked (cannot be {@code null}).
+     * @param kickedNickname the nickname of the occupant that was kicked (cannot be {@code null}).
+     * @param peer the bare address of the room through which the occupant is known (cannot be {@code null}).
+     * @param refused true when that room refused the kick; false when it did not report the occupant gone in time.
+     */
+    void tellOfRelayedKickNotCarriedOut(@Nonnull final MUCOccupant moderator, @Nonnull final String kickedNickname, @Nonnull final JID peer, final boolean refused)
+    {
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setFrom(getJID());
+        message.setTo(moderator.getUserAddress());
+        message.setBody(LocaleUtils.getLocalizedString(refused ? "muc.room.federation.relayed_kick_refused" : "muc.room.federation.relayed_kick_not_confirmed",
+            List.of(kickedNickname, peer.toBareJID())));
+        moderator.send(message);
+    }
+
+    /**
      * Renames an occupant that is known through another node of a federated room (XEP-0289), as that node announced,
      * and shows the change to the occupants of the room as the two presences of XEP-0045 7.6.
      *
@@ -2892,7 +2912,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
 
         // An occupant known through another node of a federated room (XEP-0289) is governed by that node: a moderator's
-        // kick is sent to that node, which decides whether its user leaves it (R88). Its role is not changed here (R40).
+        // kick is sent to that node, which decides whether its user leaves it, and the occupant leaves this room only
+        // when that node reports it gone (R88). Its role is not changed here (R40).
         if (isKnownOnlyThroughFmuc(userAddress)) {
             return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status);
         }
@@ -2939,12 +2960,14 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
-     * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node,
-     * and removes the occupant here, as kicked (R88). The kick is refused when it is not a moderator's kick (status code
+     * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node
+     * (R88). The occupant stays in this room until that node reports it gone, so that the two rooms never disagree
+     * when the node does not carry out the kick; the moderator is then told, in a message from the room. The request
+     * succeeds as a kick of a local occupant does. The kick is refused when it is not a moderator's kick (status code
      * 307) by an occupant of this server, when the occupant's affiliation is higher than the actor's, or when the node
      * cannot be reached because the room is not federated with it.
      *
-     * @return an empty list: FMUC shows the kick to the occupants of the room and sends it to the other nodes.
+     * @return an empty list: the occupant's leave is shown when its node reports it.
      * @throws NotAllowedException when the kick is refused.
      */
     @Nonnull
@@ -2964,10 +2987,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 throw new NotAllowedException();
             }
         }
-        final String nickname = actorNickname != null && !actorNickname.isEmpty() ? actorNickname : actor.getNickname();
         boolean relayed = false;
         for (final MUCOccupant target : targets) {
-            relayed |= fmuc.kickRemoteOccupant(this, target, nickname, reason);
+            relayed |= fmuc.kickRemoteOccupant(this, target, actor, reason);
         }
         if (!relayed) {
             throw new NotAllowedException();

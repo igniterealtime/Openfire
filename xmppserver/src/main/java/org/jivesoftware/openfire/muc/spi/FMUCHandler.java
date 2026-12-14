@@ -48,6 +48,7 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -186,6 +187,12 @@ class FMUCHandler
      * The status code of XEP-0045 for an occupant that a moderator kicked.
      */
     private static final String STATUS_KICKED = "307";
+
+    /**
+     * The prefix of the 'id' of a kick that a local moderator relayed to the node of a remote occupant (R88), by which a
+     * refusal of the kick is matched to it.
+     */
+    static final String KICK_ID_PREFIX = "fmuc-kick-";
 
     /**
      * The status code of XEP-0045 with which an occupant is shown as removed because of a system or network failure.
@@ -591,6 +598,7 @@ class FMUCHandler
                     }
                 }
             }
+            expireRelayedKicks( now );
             afterChange();
             return changed;
         }
@@ -692,6 +700,9 @@ class FMUCHandler
      */
     boolean hasDeadlines() {
         synchronized ( state ) {
+            if ( !local.pendingKicks.isEmpty() ) {
+                return true;
+            }
             final FMUCFederation outbound = state.getOutbound();
             if ( outbound != null && outbound.hasDeadline() ) {
                 return true;
@@ -719,6 +730,10 @@ class FMUCHandler
             }
             final PacketError.Condition condition = conditionOf( stanza );
             if ( condition == null || !( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
+                if ( relayedKickRefused( stanza ) ) {
+                    afterChange();
+                    return true;
+                }
                 // Any other error is not a failure of the link (R55): it is logged and changes nothing.
                 Log.debug( "(room: '{}'): An error returned by '{}' is not a failure of the link, and changes nothing: {}", room.getJID(), stanza.getFrom(), stanza.toXML() );
                 return true;
@@ -1361,6 +1376,11 @@ class FMUCHandler
             }
             if ( parsed.kind() == FMUCStanzas.Kind.MALFORMED ) {
                 dropped( stanza.getFrom(), stanza, "Dropping a stanza that is not one of the forms of FMUC ({}).", parsed.malformedReason() );
+                return;
+            }
+            if ( parsed.kind() == FMUCStanzas.Kind.ERROR && parsed.peer() != null && ( parsed.error() == null
+                || !( LINK_FAILURES.contains( parsed.error() ) || DELIVERY_FAILURES.contains( parsed.error() ) ) ) && relayedKickRefused( stanza ) ) {
+                afterChange();
                 return;
             }
             if ( parsed.kind() == FMUCStanzas.Kind.ERROR && parsed.peer() != null ) {
@@ -2137,10 +2157,11 @@ class FMUCHandler
     }
 
     /**
-     * Handles an unavailable presence from a node: the occupant that the room knows through it leaves. A kick of an
-     * occupant that the room does not know through that node is handled by {@link #kickAnnounced}; anything else for
-     * an occupant that the room does not know is ignored (R18). When the last occupant of a joining node leaves, the
-     * joined room ends that federation with an end notice (R50).
+     * Handles an unavailable presence from a node: the occupant that the room knows through it leaves, shown as kicked
+     * (status code 307) when the node announced its leave as a kick, which also confirms a kick that a local moderator
+     * relayed to the node (R88). A kick of an occupant that the room does not know through that node is handled by
+     * {@link #kickAnnounced}; anything else for an occupant that the room does not know is ignored (R18). When the last
+     * occupant of a joining node leaves, the joined room ends that federation with an end notice (R50).
      *
      * @param federation the federation with the node.
      * @param presence the presence.
@@ -2157,10 +2178,26 @@ class FMUCHandler
             return;
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
-        removeRemote( occupant, null );
+        if ( occupantsThrough( node ).stream().noneMatch( other -> other != occupant && sameNickname( other.getNickname(), occupant.getNickname() ) ) ) {
+            // The last session of the kicked occupant is gone: a kick relayed for it is confirmed.
+            local.pendingKicks.removeIf( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) );
+        }
+        removeRemote( occupant, isKick( presence ) ? Integer.valueOf( STATUS_KICKED ) : null );
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             endAfterLastJoiningOccupantLeft( federation );
         }
+    }
+
+    /**
+     * Returns whether a presence announces a kick: it has status code 307 in its 'muc#user' element.
+     *
+     * @param presence the presence.
+     * @return true for a kick.
+     */
+    private static boolean isKick( @Nonnull final Presence presence )
+    {
+        final Element x = presence.getElement().element( MUC_USER );
+        return x != null && x.elements( "status" ).stream().anyMatch( status -> STATUS_KICKED.equals( status.attributeValue( "code" ) ) );
     }
 
     /**
@@ -2186,7 +2223,8 @@ class FMUCHandler
      * moderator, whose affiliation is not lower than that of the kicked occupant; otherwise it is dropped. A local
      * occupant is then removed as kicked, and its kick is passed on to every federated node, unless the settings of
      * the service, of the peer or of the room say not to carry out such kicks: the user is then told, in a message from
-     * the room, and stays. An occupant known through a third node is that node's to remove: the kick is passed to it.
+     * the room, and stays. A kick that is not carried out for the settings, or for the affiliations, is refused to the
+     * node (R88). An occupant known through a third node is that node's to remove: the kick is passed to it.
      *
      * @param federation the federation with the node that announced the kick.
      * @param presence the presence.
@@ -2195,10 +2233,10 @@ class FMUCHandler
      */
     private boolean kickAnnounced( @Nonnull final FMUCFederation federation, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
-        final Element x = presence.getElement().element( MUC_USER );
-        if ( x == null || x.elements( "status" ).stream().noneMatch( status -> STATUS_KICKED.equals( status.attributeValue( "code" ) ) ) ) {
+        if ( !isKick( presence ) ) {
             return false;
         }
+        final Element x = presence.getElement().element( MUC_USER );
         MUCOccupant target = null;
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( parsed.author().equals( occupant.getUserAddress() ) && sameNickname( parsed.nickname(), occupant.getNickname() ) ) {
@@ -2231,11 +2269,13 @@ class FMUCHandler
         // As for a local kick: a moderator does not kick an occupant with a higher affiliation than its own.
         if ( target.getAffiliation().getValue() < actor.getAffiliation().getValue() ) {
             dropped( presence.getFrom(), presence, "Not carrying out a kick from '{}' of '{}', whose affiliation is higher than that of its actor.", node, parsed.author() );
+            refuseKick( federation, presence );
             return true;
         }
         if ( !settings.carriesOutRemoteKicks( room.getJID().getNode(), node.getDomain() ) ) {
             Log.debug( "(room: '{}'): Not carrying out a kick from '{}' of '{}': the room's settings do not carry out kicks from that room.", room.getJID(), node, parsed.author() );
             room.tellOfRemoteKick( target, node, actor.getNickname() );
+            refuseKick( federation, presence );
             return true;
         }
         Log.debug( "(room: '{}'): Carrying out a kick from '{}' of '{}' by its moderator '{}'.", room.getJID(), node, parsed.author(), actor.getNickname() );
@@ -2304,51 +2344,139 @@ class FMUCHandler
     }
 
     /**
-     * Sends the kick of an occupant known through a node to that node, which decides whether its user leaves it.
+     * Sends the kick of an occupant known through a node to that node, which decides whether its user leaves it. The
+     * kick is sent with an 'id' of its own, by which a refusal is matched to it.
      *
      * @param federation the federation with the node through which the occupant is known.
      * @param occupant the occupant.
      * @param actorNickname the nickname of the moderator, or null.
      * @param reason the reason, or null.
+     * @return the 'id' of the kick that was sent.
      */
-    private void sendKickVia( @Nonnull final FMUCFederation federation, @Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason )
+    private String sendKickVia( @Nonnull final FMUCFederation federation, @Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason )
     {
         final JID node = federation.getPeer();
         final Presence kick = withoutWithheldAddress( FMUCStanzas.enrich( kickOf( occupant, actorNickname, reason ), occupant.getUserAddress(), clock.instant(), null ) );
+        final String id = KICK_ID_PREFIX + UUID.randomUUID();
+        kick.setID( id );
         kick.setFrom( occupant.getOccupantJID() );
         // A presence goes to the occupant's nickname in the joined room, and to the bare address of a joining room.
         kick.setTo( federation == state.getOutbound() ? new JID( node.getNode(), node.getDomain(), occupant.getNickname() ) : node );
         sendVia( federation, kick );
+        return id;
     }
 
     /**
-     * Sends a local moderator's kick of an occupant known through a node to that node, and removes the occupant here,
-     * as kicked, passing its kick on to every other federated node (R88). The node decides, by its own settings,
-     * whether its user leaves it. When the occupant was the last of a joining node, that federation is over, as when
-     * its last occupant leaves (R50).
+     * Sends a local moderator's kick of an occupant known through a node to that node (R88), which decides, by its own
+     * settings, whether its user leaves it. The occupant is not removed here: it leaves when the node reports it gone,
+     * as for any leave (R18), so that the two rooms never disagree; the federation with a joining node ends only
+     * through that leave (R50). The moderator is told, in a message from the room, when the node refuses the kick, or
+     * when it does not report the occupant gone within the link timeout.
      *
      * @param occupant the occupant.
-     * @param actorNickname the nickname of the moderator.
+     * @param moderator the local occupant who kicked it.
      * @param reason the reason that the moderator gave, or null.
      * @return false when the occupant is local, or the room is not federated with the node through which it is known,
      * so that nothing was done.
      */
-    boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason )
+    boolean kickRemoteOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final MUCOccupant moderator, @Nullable final String reason )
     {
-        final JID node = occupant.getFmucNode();
-        final FMUCFederation federation = node == null ? null : federationWith( node );
-        if ( federation == null || federation.getPhase() != FMUCFederation.Phase.FEDERATED ) {
+        synchronized ( state ) {
+            final JID node = occupant.getFmucNode();
+            final FMUCFederation federation = node == null ? null : federationWith( node );
+            if ( federation == null || federation.getPhase() != FMUCFederation.Phase.FEDERATED ) {
+                return false;
+            }
+            final String id = sendKickVia( federation, occupant, moderator.getNickname(), reason );
+            final Instant deadline = clock.instant().plus( settingsFor( federation ).linkTimeout() );
+            // One kick waits for each kicked occupant, whatever its number of sessions, so that its moderator is told once.
+            if ( local.pendingKicks.stream().noneMatch( kick -> kick.node().equals( node ) && sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
+                local.pendingKicks.add( new FMUCRoomLocalState.PendingKick( id, node, occupant.getUserAddress(), occupant.getNickname(), moderator.getUserAddress(), deadline ) );
+            }
+            Log.debug( "(room: '{}'): Relayed the kick of '{}' by '{}' to '{}'. The occupant stays until '{}' reports it gone.", room.getJID(), occupant.getUserAddress(), moderator.getNickname(), node, node );
+            afterChange();
+            return true;
+        }
+    }
+
+    /**
+     * Tells the moderators whose relayed kicks were neither confirmed nor refused within the link timeout that the
+     * kick was not carried out (R88). A kick whose occupant is no longer known through its node is forgotten: the
+     * occupant left, or was removed when the link was lost.
+     *
+     * @param now the current time.
+     */
+    private void expireRelayedKicks( @Nonnull final Instant now )
+    {
+        for ( final FMUCRoomLocalState.PendingKick kick : List.copyOf( local.pendingKicks ) ) {
+            if ( occupantsThrough( kick.node() ).stream().noneMatch( occupant -> sameNickname( kick.nickname(), occupant.getNickname() ) ) ) {
+                local.pendingKicks.remove( kick );
+            } else if ( !now.isBefore( kick.deadline() ) ) {
+                local.pendingKicks.remove( kick );
+                Log.debug( "(room: '{}'): '{}' did not report '{}' gone within the link timeout of the kick that was relayed to it. The occupant stays.", room.getJID(), kick.node(), kick.user() );
+                tellModeratorOfKickNotCarriedOut( kick, false );
+            }
+        }
+    }
+
+    /**
+     * Acts on an error that refuses a kick that a local moderator relayed (R88): an error presence from the node that
+     * the kick was sent to, with the kick's 'id'. The moderator is told at once, and the occupant stays.
+     *
+     * @param stanza the error stanza.
+     * @return true when the error refuses a relayed kick that was not yet confirmed or refused.
+     */
+    private boolean relayedKickRefused( @Nonnull final Packet stanza )
+    {
+        if ( !( stanza instanceof Presence ) || stanza.getID() == null || !stanza.getID().startsWith( KICK_ID_PREFIX ) || stanza.getFrom() == null ) {
             return false;
         }
-        sendKickVia( federation, occupant, actorNickname, reason );
-        final boolean last = federation.getRole() == FMUCFederation.Role.JOINED && occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
-        final Presence kick = kickOf( occupant, actorNickname, reason );
-        room.removeRemoteOccupant( occupant, Integer.valueOf( STATUS_KICKED ) );
-        sendToFederatedNodes( kick, occupant, null );
-        if ( last ) {
-            endAfterLastJoiningOccupantLeft( federation );
+        final JID node = stanza.getFrom().asBareJID();
+        for ( final FMUCRoomLocalState.PendingKick kick : local.pendingKicks ) {
+            if ( kick.id().equals( stanza.getID() ) && kick.node().equals( node ) ) {
+                local.pendingKicks.remove( kick );
+                Log.debug( "(room: '{}'): '{}' refused the kick of '{}' that was relayed to it. The occupant stays.", room.getJID(), node, kick.user() );
+                tellModeratorOfKickNotCarriedOut( kick, true );
+                return true;
+            }
         }
-        return true;
+        return false;
+    }
+
+    /**
+     * Tells the moderator of a relayed kick, when still in the room, that the kick was not carried out (R88).
+     *
+     * @param kick the relayed kick.
+     * @param refused true when the node refused it; false when it did not report the occupant gone in time.
+     */
+    private void tellModeratorOfKickNotCarriedOut( @Nonnull final FMUCRoomLocalState.PendingKick kick, final boolean refused )
+    {
+        room.getOccupants().stream()
+            .filter( occupant -> occupant.getFmucNode() == null && kick.moderator().equals( occupant.getUserAddress() ) )
+            .findFirst()
+            .ifPresent( moderator -> room.tellOfKickNotCarriedOut( moderator, kick.nickname(), kick.node(), refused ) );
+    }
+
+    /**
+     * Refuses a kick that a node announced and that the room does not carry out (R87), so that a node that relayed it
+     * for one of its moderators can tell that moderator at once (R88): an error presence 'not-allowed' with the kick's
+     * 'id', from the address that the kick was sent to. Only a kick whose 'id' has the prefix of a kick that Openfire
+     * relays is answered, so that a node that does not expect such a refusal is never sent one.
+     *
+     * @param federation the federation with the node that announced the kick.
+     * @param kick the kick.
+     */
+    private void refuseKick( @Nonnull final FMUCFederation federation, @Nonnull final Presence kick )
+    {
+        if ( kick.getID() == null || !kick.getID().startsWith( KICK_ID_PREFIX ) || kick.getFrom() == null || kick.getTo() == null ) {
+            return;
+        }
+        final Presence refusal = new Presence( Presence.Type.error );
+        refusal.setID( kick.getID() );
+        refusal.setFrom( kick.getTo() );
+        refusal.setTo( kick.getFrom() );
+        refusal.setError( PacketError.Condition.not_allowed );
+        sendVia( federation, refusal );
     }
 
     /**

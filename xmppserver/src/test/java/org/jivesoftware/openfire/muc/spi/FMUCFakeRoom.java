@@ -111,6 +111,12 @@ final class FMUCFakeRoom implements FMUCRoom
      */
     record ToldOfKick(String nickname, JID peer, String actorNickname) {}
 
+    /**
+     * A local moderator that the handler asked the room to tell that the room through which an occupant is known did not
+     * carry out the moderator's kick of that occupant: it refused it, or did not report the occupant gone in time.
+     */
+    record ToldOfKickNotCarriedOut(String moderatorNickname, String kickedNickname, JID peer, boolean refused) {}
+
     private final JID jid;
 
     /**
@@ -168,6 +174,7 @@ final class FMUCFakeRoom implements FMUCRoom
     final List<MUCOccupant> removedForConflict = new ArrayList<>();
     final List<Kick> kicked = new ArrayList<>();
     final List<ToldOfKick> toldOfRemoteKick = new ArrayList<>();
+    final List<ToldOfKickNotCarriedOut> toldOfKickNotCarriedOut = new ArrayList<>();
     final List<Given> given = new ArrayList<>();
     final List<PrivateDelivery> privateDeliveries = new ArrayList<>();
     final List<AppliedSubject> appliedSubjects = new ArrayList<>();
@@ -241,6 +248,7 @@ final class FMUCFakeRoom implements FMUCRoom
         removedForConflict.clear();
         kicked.clear();
         toldOfRemoteKick.clear();
+        toldOfKickNotCarriedOut.clear();
         given.clear();
         privateDeliveries.clear();
         appliedSubjects.clear();
@@ -507,6 +515,12 @@ final class FMUCFakeRoom implements FMUCRoom
     public void tellOfRemoteKick(MUCOccupant occupant, JID peer, String actorNickname) {
         toldOfRemoteKick.add(new ToldOfKick(entry(occupant).nickname, peer, actorNickname));
         events.add("tell " + entry(occupant).nickname);
+    }
+
+    @Override
+    public void tellOfKickNotCarriedOut(MUCOccupant moderator, String kickedNickname, JID peer, boolean refused) {
+        toldOfKickNotCarriedOut.add(new ToldOfKickNotCarriedOut(entry(moderator).nickname, kickedNickname, peer, refused));
+        events.add("tell moderator " + entry(moderator).nickname);
     }
 
     @Override

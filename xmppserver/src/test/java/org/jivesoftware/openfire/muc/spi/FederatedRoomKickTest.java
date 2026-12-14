@@ -63,7 +63,7 @@ import static org.mockito.Mockito.withSettings;
  * Verifies, on a room of a group chat service with its FMUC coordinator, the kicks that cross a federation
  * (XEP-0289 section 5.5): a kick that a federated room announces for a local user, by an occupant known there as a
  * moderator, removes the user as a kick does (R87); a local moderator's kick of an occupant of another room is relayed
- * to that room (R88); and what another room announces of its occupants' affiliations never changes the room's own
+ * to that room, and the occupant is removed here only when that room reports it gone (R88); and what another room announces of its occupants' affiliations never changes the room's own
  * affiliation lists (R39).
  *
  * The room under test has Ada as its owner and has been joined by 'quay' (WEST) for Cy; Bea is a user of this server
@@ -224,29 +224,96 @@ public class FederatedRoomKickTest
             () -> assertEquals("Out", item.elementText("reason"), "with the reason given"));
     }
 
-    @Test
-    @Tag("fmuc-R88")
-    public void moderatorsKickOfAnOccupantOfTheJoiningRoomIsRelayedToIt() throws Exception {
-        // Arrange
+    /** Ada, the owner, kicks Cy, the occupant known through WEST, as a client asks. */
+    private IQ adaKicksCy() throws Exception {
         final IQ request = new IQ(IQ.Type.set, "kick-" + UUID.randomUUID());
         request.setFrom(ADA);
         request.setTo(room.getJID());
         request.setChildElement("query", MUC_ADMIN_NS).addElement("item").addAttribute("nick", "Cy").addAttribute("role", "none").addElement("reason").setText("Out");
-
-        // Act
         room.getIQAdminHandler().handleIQ(request, room.getOccupantsByNickname("Ada").get(0));
+        return request;
+    }
+
+    private List<IQ> answersTo(final IQ request) {
+        return routedTo(ADA, false).stream().filter(IQ.class::isInstance).map(IQ.class::cast)
+            .filter(answer -> request.getID().equals(answer.getID())).collect(Collectors.toList());
+    }
+
+    private List<String> federationStates() {
+        return service.getFmucCoordinator().getFederationStatus(room).stream().map(FederationStatus::getState).collect(Collectors.toList());
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void moderatorsKickOfAnOccupantOfTheJoiningRoomIsRelayedToIt() throws Exception {
+        // Act
+        final IQ request = adaKicksCy();
 
         // Assert
         final Presence relayed = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("307"));
-        final List<IQ> answers = routedTo(ADA, false).stream().filter(IQ.class::isInstance).map(IQ.class::cast)
-            .filter(answer -> request.getID().equals(answer.getID())).collect(Collectors.toList());
+        final List<IQ> answers = answersTo(request);
         assertNotNull(relayed, "the kick is sent to the room through which the occupant is known: " + FMUCTestHarness.describe(routedTo(WEST, true)));
         final Element actor = FMUCTestHarness.item(relayed).element("actor");
         assertAll(
             () -> assertEquals(CY, FMUCTestHarness.fmucAttribute(relayed, "from"), "naming the kicked user as its author"),
             () -> assertEquals("Ada", actor == null ? null : actor.attributeValue("nick"), "and the moderator who kicked as its actor"),
-            () -> assertFalse(isOccupant("Cy"), "the occupant is removed here"),
-            () -> assertTrue(answers.stream().noneMatch(answer -> answer.getType() == IQ.Type.error), "the moderator's request is not refused: " + FMUCTestHarness.describe(answers)));
+            () -> assertTrue(isOccupant("Cy"), "the occupant stays here until its room reports it gone"),
+            () -> assertEquals(List.of("federated"), federationStates(), "the federation does not end at the moment of the kick"),
+            () -> assertEquals(1, answers.size(), "the moderator's request is answered once: " + FMUCTestHarness.describe(answers)),
+            () -> assertEquals(IQ.Type.result, answers.get(0).getType(), "with success, as for a kick of a local occupant (XEP-0045): " + FMUCTestHarness.describe(answers)));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void relayedKickRemovesTheOccupantWhenItsRoomReportsTheKick() throws Exception {
+        // Arrange
+        adaKicksCy();
+        assertNotNull(awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable), "scenario: the kick must be relayed to WEST");
+        routed.clear();
+
+        // Act: WEST carries out the kick and announces Cy's leave as a kick.
+        fromWest("<presence xmlns='jabber:client' type='unavailable' from='" + WEST + "/Cy' to='" + room.getJID() + "/Cy'>"
+            + "<fmuc xmlns='" + FMUC_NS + "' from='" + CY + "' sync_stamp='" + XMPPDateTimeFormat.format(new Date()) + "'/>"
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='none'><actor nick='Ada'/><reason>Out</reason></item><status code='307'/></x></presence>");
+
+        // Assert
+        final long until = System.currentTimeMillis() + 5_000;
+        while (isOccupant("Cy") && System.currentTimeMillis() < until) {
+            Thread.sleep(20);
+        }
+        final List<Presence> leaveShownToAda = routedTo(ADA, false).stream().filter(Presence.class::isInstance).map(Presence.class::cast)
+            .filter(presence -> presence.getType() == Presence.Type.unavailable && presence.getFrom() != null && "Cy".equals(presence.getFrom().getResource()))
+            .collect(Collectors.toList());
+        assertAll(
+            () -> assertFalse(isOccupant("Cy"), "the occupant is removed once its room reports it gone"),
+            () -> assertEquals(1, leaveShownToAda.size(), "the moderator is shown the occupant leaving: " + FMUCTestHarness.describe(routedTo(ADA, false))),
+            () -> assertTrue(statusCodes(leaveShownToAda.get(0)).contains("307"), "as kicked: " + leaveShownToAda.get(0).toXML()),
+            () -> assertFalse(federationStates().contains("federated"), "the federation with the joining room ends with its last occupant, as for any leave: " + federationStates()));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void moderatorIsToldWhenTheOccupantsRoomRefusesTheKick() throws Exception {
+        // Arrange
+        adaKicksCy();
+        final Presence kick = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("307"));
+        assertNotNull(kick, "scenario: the kick must be relayed to WEST");
+        routed.clear();
+
+        // Act: WEST refuses the kick, as a room does whose settings do not carry out kicks from other rooms.
+        service.processPacket(new Presence(DocumentHelper.parseText("<presence xmlns='jabber:client' type='error' id='" + kick.getID() + "' from='" + kick.getTo() + "' to='" + kick.getFrom() + "'>"
+            + "<error type='cancel'><not-allowed xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>").getRootElement(), true));
+
+        // Assert
+        final List<Message> toAda = routedTo(ADA, false).stream().filter(Message.class::isInstance).map(Message.class::cast).collect(Collectors.toList());
+        assertEquals(1, toAda.size(), "the moderator is sent one message: " + FMUCTestHarness.describe(routedTo(ADA, false)));
+        assertAll(
+            () -> assertEquals(room.getJID(), toAda.get(0).getFrom(), "from the room"),
+            () -> assertEquals(Message.Type.groupchat, toAda.get(0).getType(), "shown in the room"),
+            () -> assertTrue(toAda.get(0).getBody() != null && toAda.get(0).getBody().contains("Cy") && toAda.get(0).getBody().contains(WEST.toBareJID()),
+                "naming the occupant and the room that did not carry out the kick: " + toAda.get(0).getBody()),
+            () -> assertTrue(isOccupant("Cy"), "the occupant stays in the room, as in its own"),
+            () -> assertEquals(List.of("federated"), federationStates(), "the federation goes on"));
     }
 
     @Test

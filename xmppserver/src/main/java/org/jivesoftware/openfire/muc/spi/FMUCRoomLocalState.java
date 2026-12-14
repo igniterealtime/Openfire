@@ -18,14 +18,18 @@ package org.jivesoftware.openfire.muc.spi;
 import org.xmpp.packet.JID;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * What the coordinator of a group chat service keeps for one room on this server only, beside the room's federation
  * state: when an end notice was last sent to each room that is not
- * federated with it, whether two warnings were logged, and what was last written of its high-water mark. None of it is federation state: it is not shared, and
- * losing it costs at most a repeated notice or log line.
+ * federated with it, whether two warnings were logged, what was last written of its high-water mark, and the kicks of
+ * remote occupants that its local moderators relayed and that are not yet confirmed. None of it is federation state: it
+ * is not shared, and losing it costs at most a repeated notice or log line, or a moderator who is not told that a kick
+ * was not carried out.
  *
  * The FMUC handlers that the coordinator builds for the room, one for each call, all use the same instance.
  *
@@ -71,4 +75,22 @@ final class FMUCRoomLocalState
      * known. Used while holding the lock of the room.
      */
     Instant storedHighWaterMark;
+
+    /**
+     * A local moderator's kick of an occupant known through a node, relayed to that node, that the node has not yet
+     * confirmed by reporting the occupant gone, nor refused (R88).
+     *
+     * @param id the 'id' of the kick that was sent, by which a refusal is matched to it.
+     * @param node the bare address of the node through which the occupant is known.
+     * @param user the real address of the kicked occupant.
+     * @param nickname the nickname of the kicked occupant.
+     * @param moderator the real address of the local moderator who kicked, who is told when the kick is not carried out.
+     * @param deadline when the moderator is told that the kick was not carried out, unless the node confirms it first.
+     */
+    record PendingKick(String id, JID node, JID user, String nickname, JID moderator, Instant deadline) {}
+
+    /**
+     * The relayed kicks that are not yet confirmed or refused, in the order sent. Used while holding the lock of the room.
+     */
+    final List<PendingKick> pendingKicks = new ArrayList<>();
 }

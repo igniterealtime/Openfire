@@ -158,6 +158,11 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public void tellOfKickNotCarriedOut(MUCOccupant moderator, String kickedNickname, JID peer, boolean refused) {
+        room.tellOfRelayedKickNotCarriedOut(moderator, kickedNickname, peer, refused);
+    }
+
+    @Override
     public void deliverFederatedMessage(Message message, MUCOccupant author) {
         // Broadcast locally and store in the history and conversation log, as MUCRoom.send does for any message (FMUC
         // passes it on itself), then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).

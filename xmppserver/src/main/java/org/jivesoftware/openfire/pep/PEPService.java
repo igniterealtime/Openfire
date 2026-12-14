@@ -194,6 +194,7 @@ public class PEPService implements PubSubService, Cacheable {
         final Node rootNode = getNode(this.serviceOwner.toString());
         if (rootNode instanceof CollectionNode) {
             rootCollectionNode = (CollectionNode) rootNode;
+            migrateLegacyPresenceBasedSubscriptions();
             return;
         }
 
@@ -206,6 +207,73 @@ public class PEPService implements PubSubService, Cacheable {
 
         // Add the creator as the node owner
         rootCollectionNode.addOwner(this.serviceOwner);
+    }
+
+    /**
+     * Re-derives presence-based status for root collection node subscriptions that were loaded from the database,
+     * but that are indistinguishable, by themselves, from genuine, explicit subscriptions.
+     *
+     * {@link NodeSubscription#isPresenceBased()} is a purely in-memory flag: it is deliberately never persisted
+     * (presence-based subscriptions, being ephemeral, are not expected to be saved to the database at all), so a
+     * subscription that is loaded from the database always starts out with that flag unset, regardless of how it
+     * was originally created. For most subscriptions, this is not a problem, as {@link #markPresenceBasedSubscriber(JID)}
+     * is invoked again whenever a presence subscription is (re)established. However, subscriptions that predate the
+     * introduction of this distinction (when presence-based subscriptions to the root node were still persisted)
+     * would otherwise silently and permanently lose XEP-0163 '+notify' CAPS filtering after a server restart, even
+     * though the underlying presence (roster) subscription is unchanged.
+     *
+     * This heuristically re-recognizes such a legacy subscription as presence-based when: it is the only
+     * subscription that its JID holds to the root collection node, it is of the 'items' type used by presence-based
+     * subscriptions (see {@link org.jivesoftware.openfire.pep.IQPEPHandler#createSubscriptionToPEPService}), and the
+     * owner's roster confirms that the subscriber is, in fact, subscribed to the owner's presence. Genuine explicit
+     * subscriptions are unaffected, as a roster relationship alone is not sufficient for this method to override a
+     * subscription that does not meet all of the above criteria (eg: when multiple subscriptions for the same JID
+     * exist, which can only be the case for an explicit subscription, since presence-based subscriptions are
+     * created, at most, once per JID).
+     */
+    private void migrateLegacyPresenceBasedSubscriptions() {
+        try {
+            final Roster roster = XMPPServer.getInstance().getRosterManager().getRoster(serviceOwner.getNode());
+
+            final Map<JID, List<NodeSubscription>> subscriptionsByJid = new LinkedHashMap<>();
+            for (final NodeSubscription subscription : rootCollectionNode.getAllSubscriptions()) {
+                subscriptionsByJid.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription);
+            }
+
+            for (final Map.Entry<JID, List<NodeSubscription>> entry : subscriptionsByJid.entrySet()) {
+                final List<NodeSubscription> subscriptions = entry.getValue();
+                if (subscriptions.size() != 1) {
+                    // More than one subscription for the same JID can only occur for an explicit subscription (a
+                    // presence-based subscription is created, at most, once per JID). Leave as-is.
+                    continue;
+                }
+
+                final NodeSubscription subscription = subscriptions.get(0);
+                if (subscription.isPresenceBased() || subscription.getType() != NodeSubscription.Type.items) {
+                    continue;
+                }
+
+                final JID subscriberJID = entry.getKey();
+                try {
+                    final RosterItem rosterItem = roster.getRosterItem(subscriberJID);
+                    if (rosterItem.getSubStatus() == RosterItem.SUB_BOTH || rosterItem.getSubStatus() == RosterItem.SUB_FROM) {
+                        Log.debug("Recognizing legacy root subscription of '{}' to PEP service '{}' as presence-based, based on the owner's roster.", subscriberJID, serviceOwner);
+                        subscription.markPresenceBased();
+                        markPresenceBasedSubscriber(subscriberJID);
+                    }
+                } catch (UserNotFoundException e) {
+                    // This subscriber is not (or no longer) on the owner's roster. Leave this subscription as-is:
+                    // it will be recognized as explicit, which is the safer assumption, and avoids spuriously
+                    // filtering notifications to an entity whose roster relationship is unclear. Other subscribers
+                    // are unaffected, and continue to be evaluated below.
+                    Log.debug("Could not determine roster subscription status of '{}' with respect to PEP service '{}'. Leaving its root subscription as-is.", subscriberJID, serviceOwner);
+                }
+            }
+        } catch (UserNotFoundException e) {
+            // The owner's roster itself could not be found. Leave all subscriptions as-is: they will be recognized
+            // as explicit, which is the safer assumption.
+            Log.debug("Could not migrate legacy presence-based subscriptions for PEP service '{}': unable to load the owner's roster.", serviceOwner, e);
+        }
     }
 
     @Override

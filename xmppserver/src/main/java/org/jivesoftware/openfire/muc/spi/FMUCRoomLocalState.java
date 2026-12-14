@@ -18,7 +18,9 @@ package org.jivesoftware.openfire.muc.spi;
 import org.xmpp.packet.JID;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,9 +29,10 @@ import java.util.Map;
  * What the coordinator of a group chat service keeps for one room on this server only, beside the room's federation
  * state: when an end notice was last sent to each room that is not
  * federated with it, whether two warnings were logged, what was last written of its high-water mark, and the kicks of
- * remote occupants that its local moderators relayed and that are not yet confirmed. None of it is federation state: it
- * is not shared, and losing it costs at most a repeated notice or log line, or a moderator who is not told that a kick
- * was not carried out and whose request is not answered.
+ * remote occupants that its local moderators relayed and that are not yet confirmed, and the private messages that it
+ * recently relayed to a node. None of it is federation state: it is not shared, and losing it costs at most a repeated
+ * notice or log line, a moderator who is not told that a kick was not carried out and whose request is not answered, or
+ * a sender who is not told that a private message could not be delivered.
  *
  * The FMUC handlers that the coordinator builds for the room, one for each call, all use the same instance.
  *
@@ -106,4 +109,27 @@ final class FMUCRoomLocalState
         pendingKicks.clear();
         abandoned.forEach( kick -> kick.answers().forEach( FMUCKickAnswer::notCarriedOut ) );
     }
+
+    /**
+     * A private message that the room relayed to an occupant known through a node (R30, R31): to the occupant's
+     * nickname in that node's room, for the occupant that sent it.
+     *
+     * @param node the bare address of the node that it was sent to.
+     * @param nickname the nickname that it was sent to.
+     * @param sender the real address of the occupant that sent it.
+     * @param id the 'id' of the message, or null when it had none.
+     * @param sentAt when it was sent.
+     */
+    record RelayedPrivateMessage(JID node, String nickname, JID sender, String id, Instant sentAt) {}
+
+    /**
+     * The most private messages that are remembered as relayed; the oldest is forgotten first.
+     */
+    static final int MAX_RELAYED_PRIVATE_MESSAGES = 1000;
+
+    /**
+     * The private messages that the room relayed to a node, oldest first, so that an error that a node returns for one
+     * is given to its sender, and an error for anything else is not (R31). Used while holding the lock of the room.
+     */
+    final Deque<RelayedPrivateMessage> relayedPrivateMessages = new ArrayDeque<>();
 }

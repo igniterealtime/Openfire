@@ -39,9 +39,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
+import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
+import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
 import java.lang.reflect.Field;
@@ -502,5 +504,78 @@ public class FMUCServiceCoordinatorTest
         } finally {
             lock.unlock();
         }
+    }
+
+    private static final JID MISSING_ROOM = new JID("nowhere", "talk." + Fixtures.XMPP_DOMAIN, null);
+
+    private static IQ fmucIqRequestToMissingRoom() {
+        return FMUCTestHarness.iq("<iq type='get' id='iq-missing' from='" + WEST + "/Cy' to='" + MISSING_ROOM + "/Ada'><vCard xmlns='vcard-temp'/>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='cy@west.example/phone'/></iq>");
+    }
+
+    private static List<Packet> routedTo(final JID address) {
+        synchronized (routed) {
+            return routed.stream().filter(packet -> address.equals(packet.getTo())).collect(Collectors.toList());
+        }
+    }
+
+    @Test
+    public void iqRequestWithAnFmucElementToAMissingRoomIsAnsweredWithItemNotFound() {
+        final Packet answer = FMUCServiceCoordinator.answerForMissingRoom(fmucIqRequestToMissingRoom(), MISSING_ROOM, Instant.now(), true);
+
+        assertAll(
+            () -> assertTrue(answer instanceof IQ && ((IQ) answer).getType() == IQ.Type.error, "an IQ request to a room that does not exist is answered with an error (RFC 6120 section 8.2.3): " + answer),
+            () -> assertEquals(PacketError.Condition.item_not_found, answer.getError().getCondition(), "with FMUC on, the room is not found"),
+            () -> assertEquals("iq-missing", answer.getID(), "the answer carries the id of the request"),
+            () -> assertEquals(new JID(WEST + "/Cy"), answer.getTo(), "the answer goes to the address the request came from"));
+    }
+
+    @Test
+    public void iqRequestWithAnFmucElementToAMissingRoomIsAnsweredWithServiceUnavailableWhenFmucIsOff() {
+        final Packet answer = FMUCServiceCoordinator.answerForMissingRoom(fmucIqRequestToMissingRoom(), MISSING_ROOM, Instant.now(), false);
+
+        assertAll(
+            () -> assertTrue(answer instanceof IQ && ((IQ) answer).getType() == IQ.Type.error, "with FMUC off an IQ request to a room that does not exist is still answered with an error: " + answer),
+            () -> assertEquals(PacketError.Condition.service_unavailable, answer.getError().getCondition(), "with FMUC off, the service does not offer FMUC"));
+    }
+
+    @Test
+    public void presenceWithAnFmucElementToAMissingRoomIsNotAnsweredWhenFmucIsOff() {
+        final Presence join = FMUCTestHarness.presence("<presence from='" + WEST + "/Cy' to='" + MISSING_ROOM + "/Cy'>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='cy@west.example/phone' initial='true'/><x xmlns='http://jabber.org/protocol/muc'/></presence>");
+
+        assertNull(FMUCServiceCoordinator.answerForMissingRoom(join, MISSING_ROOM, Instant.now(), false), "with FMUC off nothing but an IQ request is answered, as before");
+    }
+
+    @Test
+    public void joinRequestToAServerWithFmucOffIsClaimedAndNotAnsweredAsAnOrdinaryJoin() throws Exception {
+        // Arrange: an Openfire peer with FMUC off for the server, whose room exists.
+        final MUCRoom room = federatedRoom(serviceA, WEST);
+        FMUCServiceCoordinator.FMUC_ENABLED.setValue(false);
+        final Presence join = FMUCTestHarness.presence("<presence from='" + WEST + "/Cy' to='" + room.getJID() + "/Cy'>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='cy@west.example/phone' initial='true'/><x xmlns='http://jabber.org/protocol/muc'/></presence>");
+
+        // Act
+        final boolean claimed = serviceA.getFmucCoordinator().processFmucStanza(join);
+
+        // Assert: nothing without an 'fmuc' element goes back, which the joining room would take as a server without FMUC.
+        assertAll(
+            () -> assertTrue(claimed, "a join request is claimed as an FMUC stanza, so that the room does not take it as an ordinary join"),
+            () -> assertTrue(routedTo(new JID(WEST + "/Cy")).isEmpty() && routedTo(WEST).isEmpty(), "nothing is sent back: " + routed));
+    }
+
+    @Test
+    public void joinRequestToAMissingRoomIsRefusedWithAnFmucElement() {
+        // Arrange: an Openfire peer with FMUC on, where the room does not exist.
+        final Presence join = FMUCTestHarness.presence("<presence from='" + WEST + "/Cy' to='" + MISSING_ROOM + "/Cy'>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='cy@west.example/phone' initial='true'/><x xmlns='http://jabber.org/protocol/muc'/></presence>");
+
+        // Act
+        final Packet answer = FMUCServiceCoordinator.answerForMissingRoom(join, MISSING_ROOM, Instant.now(), true);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(answer != null && FMUCTestHarness.isRefusal(answer), "the join request is refused (R78): " + answer),
+            () -> assertEquals(1, FMUCTestHarness.fmucs(answer).size(), "the refusal carries an 'fmuc' element, so the joining room does not take it as a server without FMUC"));
     }
 }

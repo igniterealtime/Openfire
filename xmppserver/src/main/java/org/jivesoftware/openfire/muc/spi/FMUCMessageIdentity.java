@@ -310,7 +310,7 @@ class FMUCMessageIdentity
 
     /**
      * Accepts history from a node (R36, R46): history of a join answer, history that the node passes on, or messages
-     * that it sends back after a join. Each message that the room does not already hold (R28) and whose author may be
+     * that it sends back after a join. Each message whose original time can be read, that the room does not already hold (R28) and whose author may be
      * named (R46) is merged into the room's history in order of its original time, written to the conversation log,
      * announced to plugins and delivered to every local occupant present as a delayed message, by the room; and is
      * passed on with its delay to every other federated node.
@@ -332,8 +332,14 @@ class FMUCMessageIdentity
                 Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
                 continue;
             }
+            if ( parsed.delayStamp() == null ) {
+                // R28: history is placed and cut off by its original time. Taken as dated now, a message whose time
+                // cannot be read would pass the cut-off however old it is, and could be shown twice.
+                handler.dropped( message.getFrom(), message, "Dropping a history message from '{}' whose original time cannot be read.", node );
+                continue;
+            }
             final Instant forgottenUntil = state.getForgottenUntil();
-            if ( forgottenUntil != null && parsed.delayStamp() != null && !parsed.delayStamp().isAfter( forgottenUntil ) ) {
+            if ( forgottenUntil != null && !parsed.delayStamp().isAfter( forgottenUntil ) ) {
                 // R28: the room may have delivered a message this old and no longer recognise it, because it has left
                 // the room's history or its memory of messages. Delivering it again would show it twice.
                 Log.debug( "(room: '{}'): Dropping a history message from '{}' dated {}, no later than {}: the room may have delivered it and no longer recognises it: {}", room.getJID(), node, parsed.delayStamp(), forgottenUntil, message.toXML() );
@@ -344,7 +350,7 @@ class FMUCMessageIdentity
                 handler.dropped( message.getFrom(), message, "Refusing a history message from '{}': {}.", node, refusal );
                 continue;
             }
-            Instant original = parsed.delayStamp() == null ? now : parsed.delayStamp();
+            Instant original = parsed.delayStamp();
             if ( FMUCPeerPolicy.isTooFarAhead( original, now ) ) {
                 // As R49 for a subject: a node cannot make its messages the newest of the room's history for good by
                 // dating them in the future. Such a message is kept with the time it arrived.

@@ -403,7 +403,7 @@ class FMUCHandler
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
         this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
-        this.privateMessages = new FMUCPrivateMessages( this, room, clock );
+        this.privateMessages = new FMUCPrivateMessages( this, room, clock, settings, local );
     }
 
     /**
@@ -502,7 +502,7 @@ class FMUCHandler
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
         this.messageIdentity = new FMUCMessageIdentity( this, room, clock, state );
-        this.privateMessages = new FMUCPrivateMessages( this, room, clock );
+        this.privateMessages = new FMUCPrivateMessages( this, room, clock, settings, local );
     }
 
     /**
@@ -778,7 +778,18 @@ class FMUCHandler
                 return false;
             }
             final PacketError.Condition condition = conditionOf( stanza );
-            if ( isGeneratedByThisServer( stanza ) ) {
+            final boolean generatedHere = isGeneratedByThisServer( stanza );
+            if ( stanza instanceof Message && privateMessages.returnedForRelayed( federation.getPeer(), (Message) stanza, null ) ) {
+                // R31: an error for a private message that the room relayed is given to its sender. It is a failure of
+                // the link only when this server, not the peer's, could not deliver it (R55): an occupant that cannot
+                // be reached there says nothing about the link.
+                if ( generatedHere || ( condition != null && LINK_FAILURES.contains( condition ) ) ) {
+                    linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition == null ? "undefined-condition" : condition.toXMPP() ) );
+                    afterChange();
+                }
+                return true;
+            }
+            if ( generatedHere ) {
                 // This server gave up on the stanza without knowing whether the peer received it (R55, R66).
                 linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition == null ? "undefined-condition" : condition.toXMPP() ) );
                 afterChange();
@@ -794,6 +805,55 @@ class FMUCHandler
                 return true;
             }
             linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
+            afterChange();
+            return true;
+        }
+    }
+
+    /**
+     * Processes a presence or message without an 'fmuc' element from the room's outbound peer (R14). While the room is
+     * joining that peer, such a stanza that is not an error shows that the peer's server does not implement FMUC: it
+     * took the join request for an ordinary join, and answers as a group chat service answers a user (a self-presence,
+     * history, the subject). The room then leaves that room as an ordinary user leaves, logs a warning, records why for
+     * the Federation page, and does not ask to join it again until its federation settings change. Once that is known,
+     * further stanzas without an 'fmuc' element from that room are claimed and dropped.
+     *
+     * An Openfire peer is not taken for such a server: with FMUC off it claims a join request and sends nothing back,
+     * and with FMUC on every answer carries an 'fmuc' element (R78).
+     *
+     * @param stanza a stanza without an 'fmuc' element, addressed to the room.
+     * @return true when the stanza is from the outbound peer and was processed here; false when it is not FMUC's.
+     */
+    boolean processStanzaWithoutFmuc( @Nonnull final Packet stanza )
+    {
+        synchronized ( state ) {
+            if ( !isEnabled() || stanza.getFrom() == null || stanza instanceof IQ || "error".equals( stanza.getElement().attributeValue( "type" ) ) ) {
+                return false;
+            }
+            final FMUCFederation outbound = state.getOutbound();
+            if ( outbound == null || !outbound.getPeer().equals( stanza.getFrom().asBareJID() ) ) {
+                return false;
+            }
+            if ( outbound.isPeerWithoutFmuc() ) {
+                Log.trace( "(room: '{}'): Dropping a stanza without FMUC from '{}', whose server does not implement FMUC: {}", room.getJID(), outbound.getPeer(), stanza.toXML() );
+                return true;
+            }
+            final FMUCState.PendingAnswer pending = state.pending;
+            if ( outbound.getPhase() != FMUCFederation.Phase.JOINING || pending == null ) {
+                return false;
+            }
+            final JID peer = outbound.getPeer();
+            final Presence leave = new Presence( Presence.Type.unavailable );
+            leave.setFrom( new JID( room.getJID().getNode(), room.getJID().getDomain(), pending.requestNickname ) );
+            leave.setTo( new JID( peer.getNode(), peer.getDomain(), pending.requestNickname ) );
+            send( leave );
+            state.pending = null;
+            final Instant now = clock.instant();
+            outbound.peerWithoutFmuc( FMUCCause.PEER_WITHOUT_FMUC, now, settingsFor( outbound ) );
+            discardRepairs( peer );
+            if ( FMUCDropLog.PEERS_WITHOUT_FMUC.shouldWarn( peer.getDomain(), now ) ) {
+                Log.warn( "(room: '{}'): The server of '{}', the room to join, does not implement FMUC: it took the join request for an ordinary join. The room left it, and will not ask to join it again until its federation settings change.", room.getJID(), peer );
+            }
             afterChange();
             return true;
         }
@@ -1059,8 +1119,9 @@ class FMUCHandler
     /**
      * Returns what a room that does not exist answers to an FMUC stanza addressed to it (R78): a join request is
      * refused, and a presence, message or subject change of a federation is answered with an end notice, both from the
-     * address of the room. Anything else (an end notice, a refusal, an error, an IQ, a stanza that is not one of the
-     * forms of FMUC) is not answered.
+     * address of the room. An IQ request is answered with 'item-not-found', as RFC 6120 requires an answer to every IQ
+     * request. Anything else (an end notice, a refusal, an error, an IQ answer, a stanza that is not one of the forms of
+     * FMUC) is not answered.
      *
      * To be used only while FMUC is switched on for the server.
      *
@@ -1072,6 +1133,11 @@ class FMUCHandler
     @Nullable
     static Packet answerForMissingRoom( @Nonnull final Packet stanza, @Nonnull final JID roomAddress, @Nonnull final Instant now )
     {
+        if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
+            final IQ notFound = IQ.createResultIQ( (IQ) stanza );
+            notFound.setError( PacketError.Condition.item_not_found );
+            return notFound;
+        }
         final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( stanza, now );
         if ( parsed.peer() == null ) {
             return null;
@@ -1394,7 +1460,11 @@ class FMUCHandler
                 }
             }
 
-            // A change to the room's federation settings causes an immediate attempt (R14).
+            // A change to the room's federation settings causes an immediate attempt (R14), also to a peer that was
+            // found not to implement FMUC.
+            if ( state.getOutbound() != null ) {
+                state.getOutbound().settingsChanged();
+            }
             synchroniser.attemptOutbound();
             afterChange();
         }
@@ -1534,6 +1604,12 @@ class FMUCHandler
                 // an error from a federated peer is a failure as much as one without it (R55).
                 final FMUCFederation federation = federationWith( parsed.peer() );
                 final PacketError.Condition condition = parsed.error();
+                if ( federation != null && condition != null && !LINK_FAILURES.contains( condition ) && DELIVERY_FAILURES.contains( condition )
+                    && stanza instanceof Message && parsed.author() != null && privateMessages.returnedForRelayed( federation.getPeer(), (Message) stanza, parsed.author() ) ) {
+                    // R31: a private message that the room relayed and that could not be delivered there is given back to
+                    // its sender; it says nothing about the link.
+                    return;
+                }
                 if ( federation != null && condition != null && ( LINK_FAILURES.contains( condition ) || DELIVERY_FAILURES.contains( condition ) ) ) {
                     linkFailed( federation, FMUCCause.returnedWithError( stanza.getElement().getName(), condition.toXMPP() ) );
                     afterChange();

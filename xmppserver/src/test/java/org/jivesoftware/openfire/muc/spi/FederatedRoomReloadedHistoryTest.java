@@ -196,6 +196,31 @@ public class FederatedRoomReloadedHistoryTest
 
     @Test
     @Tag("fmuc-R64")
+    public void linkThatFailsAgainWithoutNewStanzasWritesTheMarkNoMore() {
+        // Arrange: the link failed once, which wrote the mark.
+        final RecordingMarks marks = new RecordingMarks();
+        final FMUCTestHarness before = federatedThenMessaged(marks, true);
+        before.returnUndelivered(before.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        final int savesAfterFirstFailure = marks.saves;
+
+        // Act: twice, the room joins again, with an answer that brings nothing newer, and the link fails again.
+        for (int i = 0; i < 2; i++) {
+            before.forget();
+            before.elapseUntilProbeIsAnswered(NORTH, Duration.ofMinutes(5));
+            assertEquals(1, before.joinRequestsTo(NORTH).size(), "scenario: the room must ask to join again: " + describe(before.sent()));
+            before.receive(before.joinSubject(NORTH, "", START.minusSeconds(3600)));
+            assertEquals(FMUCFederation.Phase.FEDERATED, before.handler.getOutboundFederation().getPhase(), "scenario: the room must be Federated again");
+            before.forget();
+            before.localSays(before.room.occupant("Ada"), "m-again-" + i, "Still here");
+            before.returnUndelivered(before.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        }
+
+        // Assert
+        assertEquals(savesAfterFirstFailure, marks.saves, "a change of phase writes the mark only when it moved: a link that flaps without new stanzas from the peer writes nothing more");
+    }
+
+    @Test
+    @Tag("fmuc-R64")
     public void rejoinAfterARestartAsksForAllHistoryWhenTheRoomDoesNotKeepIt() {
         // Arrange: the room's history is not reloaded after a restart, so it needs all the history its peer holds.
         final RecordingMarks marks = new RecordingMarks();

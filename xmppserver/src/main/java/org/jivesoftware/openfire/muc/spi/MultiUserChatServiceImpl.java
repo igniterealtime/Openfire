@@ -459,6 +459,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                 Log.trace( "Stanza recipient: {}, room name: {}, sender: {}", recipient, roomName, userJid );
                 if ( fmucCoordinator.processFmucStanza(packet) ) {
                     Log.trace( "Stanza was processed as an FMUC stanza." );
+                } else if ( fmucCoordinator.processStanzaWithoutFmuc(packet) ) {
+                    Log.trace( "Stanza was processed as an answer from a server that does not implement FMUC." );
                 } else if (IQMUCvCardHandler.PROPERTY_ENABLED.getValue() && packet instanceof IQ && ((IQ) packet).isResponse() && (((IQ) packet).getChildElement() != null) && ((IQ) packet).getChildElement().getNamespaceURI().equals(IQMUCvCardHandler.NAMESPACE)) {
                     Log.trace( "Stanza is a VCard response stanza." );
                     processVCardResponse((IQ) packet);

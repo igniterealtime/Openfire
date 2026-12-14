@@ -230,6 +230,61 @@ public class HistoryStrategy implements Externalizable {
         }
     }
 
+    /**
+     * Merges messages that each carry a delayed-delivery element (XEP-0203) into the current chat history, in order of
+     * the time that element states. When the strategy keeps a limited number of messages, the oldest by that time are
+     * dropped to keep within the limit; when it keeps none, nothing is added. Subject changes are not accepted here.
+     *
+     * Used by FMUC (XEP-0289) for the history that another node sends. Unlike {@link #addMessage(Message...)}, which
+     * drops the message that was added first, this drops the message that is oldest, so that a merged message older
+     * than all those held does not push out a newer one.
+     *
+     * @param messages The messages to merge, each with a delayed-delivery element.
+     */
+    void mergeMessages(@Nonnull final List<Message> messages)
+    {
+        final List<Message> toMerge = messages.stream()
+            .filter(message -> !isSubjectChangeRequest(message) && message.getChildElement("delay", "urn:xmpp:delay") != null)
+            .collect(Collectors.toList());
+        if (toMerge.isEmpty()) {
+            return;
+        }
+
+        final HistoryStrategy effective = resolveEffective();
+        final Type strategyType = effective.getType();
+        if (strategyType != Type.all && strategyType != Type.number) {
+            return;
+        }
+        final int strategyMaxNumber = effective.getMaxNumber();
+
+        // Load the history that the database holds first, so that what is merged is merged with it rather than put in
+        // its place. Done outside of the lock below, as getHistoryFromCache does for the same reason.
+        getHistoryFromCache();
+
+        final Lock lock = MUC_HISTORY_CACHE.getLock(roomJID);
+        lock.lock();
+        try {
+            final CacheableOptional<Messages> optional = MUC_HISTORY_CACHE.get(roomJID);
+            final List<Message> merged = new ArrayList<>();
+            if (optional != null && !optional.isAbsent()) {
+                merged.addAll(optional.get().asCollection());
+            }
+            merged.addAll(toMerge);
+            // A stable sort: messages of the same time keep the order in which they were held, then merged.
+            merged.sort(new MessageComparator());
+            final int keep = strategyType == Type.number ? Math.max(0, strategyMaxNumber) : merged.size();
+            final Messages history = new Messages();
+            for (final Message message : merged.subList(Math.max(0, merged.size() - keep), merged.size())) {
+                history.add(message, Type.all, 0);
+            }
+
+            // Explicitly add back to cache (Hazelcast won't update-by-reference).
+            MUC_HISTORY_CACHE.put(roomJID, CacheableOptional.of(history));
+        } finally {
+            lock.unlock();
+        }
+    }
+
     boolean isHistoryEnabled() {
         return resolveEffective().getType() != Type.none;
     }

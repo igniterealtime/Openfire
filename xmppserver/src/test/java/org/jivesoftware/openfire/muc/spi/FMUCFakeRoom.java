@@ -375,6 +375,21 @@ final class FMUCFakeRoom implements FMUCRoom
         return federationEnabled;
     }
 
+    /**
+     * Whether clustering is started on the server of this room, which a test sets (R81).
+     */
+    boolean clusteringStarted;
+
+    /**
+     * Returns whether clustering is started on the server of this room (R81). The interface gains this method with
+     * R81, so it is not marked as an override here; the room of a real server answers from the cluster manager.
+     *
+     * @return true while clustering is started.
+     */
+    public boolean isClusteringStarted() {
+        return clusteringStarted;
+    }
+
     @Override
     public JID getOutboundPeer() {
         return outboundPeer;

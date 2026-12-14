@@ -50,6 +50,7 @@ import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.stamp;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,6 +70,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class FMUCValidationTest
 {
     private static final String EVE = "eve@east.example/phone";
+
+    /**
+     * A user of another server, not federated with this room, who joins the room directly.
+     */
+    private static final JID DAN = new JID("dan@elsewhere.example/laptop");
 
     private FMUCTestHarness h;
     private MUCOccupant ada;
@@ -132,9 +138,14 @@ public class FMUCValidationTest
     public void testStanzaFromAnotherRoomOfAFederatedNodesServiceIsNotProcessed() {
         final JID sibling = new JID("another-room@" + WEST.getDomain());
 
+        // A message under the name of the federated node's occupant, and the announcement of a new occupant: R44 would
+        // refuse the first even without R42, but nothing but R42 refuses the second.
         h.receive(h.peerMessage(sibling, "Cy", cy, "m-1", "From the room next door", UUID.randomUUID().toString()));
+        h.receive(h.peerPresence(sibling, "Dee", "dee@west.example/tablet", ""));
 
-        assertNothingHappened("a federation is with one room: another room of the same service is not federated");
+        assertAll(
+            () -> assertNothingHappened("a federation is with one room: another room of the same service is not federated"),
+            () -> assertNull(h.room.occupant("Dee"), "an occupant announced by a room that is not federated is not admitted"));
     }
 
     @Test
@@ -170,9 +181,11 @@ public class FMUCValidationTest
     public void testMalformedStanzaFromAFederatedNodeIsDroppedWithoutAnException(String xml) {
         h.forget();
 
-        assertDoesNotThrow(() -> h.receive(xml), "a stanza that is not one of the forms of the wire format is dropped without an exception: " + xml);
+        final List<String> logged = assertDoesNotThrow(() -> FMUCTestHarness.errorsAndExceptionsLoggedDuring(() -> h.receive(xml)),
+            "a stanza that is not one of the forms of the wire format is dropped without an exception: " + xml);
 
         assertAll(
+            () -> assertTrue(logged.isEmpty(), "a malformed stanza is dropped without an exception and without an ERROR line in the log, also none that was caught and logged: " + logged),
             () -> assertNothingHappened("a malformed stanza is dropped"),
             () -> assertEquals(Phase.FEDERATED, h.inbound(WEST).getPhase(), "a malformed stanza does not end the federation"),
             () -> assertEquals(List.of("Cy"), h.room.nicknamesThrough(WEST), "the node's occupant stays"));
@@ -183,10 +196,13 @@ public class FMUCValidationTest
     public void testMessageThatNamesAnUnknownAuthorIsDroppedWithoutAnException() {
         h.forget();
 
-        assertDoesNotThrow(() -> h.receive(h.peerMessage(WEST, "Ghost", "ghost@west.example/x", "m-1", "From nobody you know", UUID.randomUUID().toString())),
+        final String ghostsMessage = h.peerMessage(WEST, "Ghost", "ghost@west.example/x", "m-1", "From nobody you know", UUID.randomUUID().toString());
+        final List<String> logged = assertDoesNotThrow(() -> FMUCTestHarness.errorsAndExceptionsLoggedDuring(() -> h.receive(ghostsMessage)),
             "a message that names an author who is not in the room must not raise an exception");
 
-        assertNothingHappened("a message that names an unknown author is dropped");
+        assertAll(
+            () -> assertTrue(logged.isEmpty(), "a message that names an unknown author is dropped without an ERROR line in the log, and no exception is raised and caught on the way: " + logged),
+            () -> assertNothingHappened("a message that names an unknown author is dropped"));
     }
 
     @Test
@@ -304,15 +320,22 @@ public class FMUCValidationTest
     @Test
     @Tag("fmuc-R45")
     public void testAnnouncedOccupantWhoseFullAddressIsAlreadyInTheRoomLocallyIsDroppedWithNothingReturned() {
+        // Arrange: a user of another server who joined the room directly, so that the address is not on a domain this
+        // server hosts and only R45 can drop an announcement of it (R44 drops those that are).
+        final MUCOccupant dan = h.localJoinsFromAnotherServer("Dan", DAN);
         h.forget();
 
-        h.receive(h.peerPresence(WEST, "Ada", localUser("Ada").toString(), "<status>Claimed by another node</status>", "moderator", "owner"));
-        h.receive(h.peerPresence(WEST, "Imposter", localUser("Ada").toString(), ""));
+        // Act
+        h.receive(h.peerPresence(WEST, "Dan", DAN.toString(), "<status>Claimed by another node</status>", "moderator", "owner"));
+        h.receive(h.peerPresence(WEST, "Imposter", DAN.toString(), ""));
 
+        // Assert
         assertAll(
             () -> assertNothingHappened("an announced occupant whose full address is already in the room locally is dropped, with nothing returned"),
-            () -> assertSame(ada, h.room.occupant("Ada"), "the local user is still the room's occupant of that nickname"),
-            () -> assertEquals(Role.participant, ada.getRole(), "the local user's role is unchanged"));
+            () -> assertSame(dan, h.room.occupant("Dan"), "the local user is still the room's occupant of that nickname"),
+            () -> assertEquals(Role.participant, dan.getRole(), "the local user's role is unchanged"),
+            () -> assertTrue(h.room.nicknamesThrough(WEST).contains("Cy") && !h.room.nicknamesThrough(WEST).contains("Imposter"), "the node does not gain an occupant with that address: " + h.room.nicknamesThrough(WEST)),
+            () -> assertTrue(h.room.entry(dan).sentDirectly.isEmpty(), "the local user is sent nothing"));
     }
 
     @Test
@@ -375,10 +398,15 @@ public class FMUCValidationTest
     @Test
     @Tag("fmuc-R46")
     public void testDelayedMessageAttributedToTheAddressOfALocalOccupantIsRefused() {
+        // Arrange: a user of another server who joined the room directly, so that the address is not on a domain this
+        // server hosts and only the clause about local occupants can refuse the message.
+        h.localJoinsFromAnotherServer("Dan", DAN);
         h.forget();
 
-        h.receive(h.peerHistory(WEST, "SomeNickname", localUser("Ada").toString(), "m-1", "Words that Ada never said", UUID.randomUUID().toString(), h.now().minusSeconds(300)));
+        // Act
+        h.receive(h.peerHistory(WEST, "SomeNickname", DAN.toString(), "m-1", "Words that Dan never said", UUID.randomUUID().toString(), h.now().minusSeconds(300)));
 
+        // Assert
         assertNothingHappened("a new delayed message whose author address belongs to an occupant the room knows locally is refused");
     }
 

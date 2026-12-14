@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.dom4j.Element;
+import org.jivesoftware.openfire.cluster.ClusterManager;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.HistoryStrategy;
@@ -64,6 +65,11 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
     @Override
     public boolean isFederationEnabled() {
         return room.isFmucEnabled();
+    }
+
+    @Override
+    public boolean isClusteringStarted() {
+        return ClusterManager.isClusteringStarted();
     }
 
     @Override

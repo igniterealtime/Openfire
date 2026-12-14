@@ -22,6 +22,7 @@ import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.Role;
+import org.jivesoftware.util.LocaleUtils;
 import org.jivesoftware.util.SystemProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -321,6 +322,13 @@ public class FMUCHandler
     private boolean primaryReplicaLogged;
 
     /**
+     * Whether it has been logged, since clustering last started to keep the room from federating, that it does (R81).
+     * Cleared whenever the room is seen not to be kept off by clustering, so that the warning is logged once each time
+     * this takes effect.
+     */
+    private volatile boolean clusteringWarned;
+
+    /**
      * When an end notice was last sent to each room in answer to a stanza or a ping from a room with which this room
      * is not federated (R48, R60). Only permitted rooms and the outbound peer are answered, so this holds few entries.
      * Node-local and not part of the federation state: losing it costs at most one more notice.
@@ -377,7 +385,7 @@ public class FMUCHandler
         if ( !isEnabled() ) {
             final boolean changed = hasFederations();
             if ( changed ) {
-                endAll( "federation was switched off" );
+                endAll( switchedOffCause() );
             }
             updateTicker();
             return changed;
@@ -783,8 +791,12 @@ public class FMUCHandler
     @Nonnull
     public synchronized List<FederationStatus> getFederationStatus()
     {
-        final Instant now = clock.instant();
         final List<FederationStatus> result = new ArrayList<>();
+        if ( isStoppedByClustering() ) {
+            // R81: the page shows the reason instead (getUnavailableReason).
+            return result;
+        }
+        final Instant now = clock.instant();
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null && outbound.getPhase() != FMUCFederation.Phase.NOT_FEDERATED ) {
             result.add( FederationStatus.of( outbound, occupantsThrough( outbound.getPeer() ).size(), now ) );
@@ -794,6 +806,19 @@ public class FMUCHandler
             .sorted( Comparator.comparing( inbound -> inbound.getPeer().toString() ) )
             .forEach( inbound -> result.add( FederationStatus.of( inbound, occupantsThrough( inbound.getPeer() ).size(), now ) ) );
         return result;
+    }
+
+    /**
+     * Returns why the room does not federate although federation is switched on for the server and the room, for the
+     * admin console to show in place of the state of its federations: while clustering is started on this server, a
+     * text that says so (R81).
+     *
+     * @return the reason, in the language of the server, or null when nothing stops the room federating.
+     */
+    @Nullable
+    public synchronized String getUnavailableReason()
+    {
+        return isStoppedByClustering() ? LocaleUtils.getLocalizedString( "muc.room.federation.unavailable.clustering" ) : null;
     }
 
     /**
@@ -985,7 +1010,7 @@ public class FMUCHandler
     public synchronized void applyConfigurationChanges()
     {
         if ( !isEnabled() ) {
-            endAll( "federation was switched off" );
+            endAll( switchedOffCause() );
             updateTicker();
             return;
         }
@@ -1121,9 +1146,16 @@ public class FMUCHandler
     public synchronized void process( @Nonnull final Packet stanza )
     {
         if ( !isEnabled() ) {
-            // R1: an IQ request is answered with 'service-unavailable'; anything else is ignored.
+            // R1: an IQ request is answered with 'service-unavailable'; anything else is ignored. The answer is sent at
+            // once, not through the queue, so that a room for which FMUC is off never starts the thread that sends FMUC
+            // stanzas. That thread exists so that a room never routes to another room of this server while holding its
+            // own lock; with FMUC off no room sends FMUC stanzas, so the request does not come from such a room.
             if ( stanza instanceof IQ && ((IQ) stanza).isRequest() ) {
-                send( FMUCStanzas.serviceUnavailable( (IQ) stanza ) );
+                try {
+                    outbox.send( FMUCStanzas.serviceUnavailable( (IQ) stanza ) );
+                } catch ( final RuntimeException e ) {
+                    Log.warn( "(room: '{}'): Could not answer an FMUC IQ request from '{}'.", room.getJID(), stanza.getFrom(), e );
+                }
             }
             return;
         }
@@ -3640,7 +3672,42 @@ public class FMUCHandler
      */
     private boolean isEnabled()
     {
-        return room.isFederationEnabled() && FMUC_ENABLED.getValue();
+        if ( !room.isFederationEnabled() || !FMUC_ENABLED.getValue() ) {
+            clusteringWarned = false;
+            return false;
+        }
+        if ( room.isClusteringStarted() ) {
+            // R81: FMUC keeps its state on one server, so it stays off while clustering is started.
+            if ( !clusteringWarned ) {
+                clusteringWarned = true;
+                Log.warn( "(room: '{}'): Federation is switched on for this room, but stays off while clustering is started on this server: federated group chat (FMUC) does not support clustering.", room.getJID() );
+            }
+            return false;
+        }
+        clusteringWarned = false;
+        return true;
+    }
+
+    /**
+     * Returns the reason to give for ending the federations of the room because it may no longer federate.
+     *
+     * @return the reason: clustering (R81), or federation switched off.
+     */
+    @Nonnull
+    private String switchedOffCause()
+    {
+        return isStoppedByClustering() ? "clustering is started on this server" : "federation was switched off";
+    }
+
+    /**
+     * Returns whether federation is switched on for the server and the room, and kept off only because clustering is
+     * started on this server (R81).
+     *
+     * @return true when clustering alone stops the room federating.
+     */
+    private boolean isStoppedByClustering()
+    {
+        return room.isFederationEnabled() && FMUC_ENABLED.getValue() && room.isClusteringStarted();
     }
 
     /**

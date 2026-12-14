@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.dom4j.DocumentHelper;
 import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.XMPPServer;
@@ -25,6 +26,7 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MultiUserChatManager;
 import org.jivesoftware.openfire.muc.MultiUserChatService;
+import org.jivesoftware.openfire.muc.NotAllowedException;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.openfire.muc.ServiceUnavailableException;
 import org.junit.jupiter.api.AfterAll;
@@ -33,13 +35,19 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
+import org.xmpp.packet.Packet;
+import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -47,9 +55,11 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.withSettings;
@@ -71,6 +81,7 @@ public class FMUCRoomAdapterTest
     private static final String MUC_USER_NS = "http://jabber.org/protocol/muc#user";
 
     private static XMPPServer server;
+    private static PacketRouter router;
 
     private MultiUserChatService service;
     private MUCRoom room;
@@ -82,9 +93,12 @@ public class FMUCRoomAdapterTest
     public static void startServer() throws Exception {
         Fixtures.reconfigureOpenfireHome();
         Fixtures.disableDatabasePersistence();
+        // A room that has an owner looks up group members when a user joins it, which needs the caches.
+        org.jivesoftware.util.cache.CacheFactory.initialize();
         server = Fixtures.mockXMPPServer();
         doReturn(mock(MultiUserChatManager.class, withSettings().lenient())).when(server).getMultiUserChatManager();
-        doReturn(mock(PacketRouter.class)).when(server).getPacketRouter();
+        router = mock(PacketRouter.class);
+        doReturn(router).when(server).getPacketRouter();
         //noinspection deprecation
         XMPPServer.setInstance(server);
         FMUCHandler.FMUC_ENABLED.setValue(true);
@@ -321,6 +335,65 @@ public class FMUCRoomAdapterTest
         assertEquals(List.of("Ada", "Bea", "Cy"), nicknames(), "the refused user is not in the room");
     }
 
+    // --- Through a handler: what a node sends, as far as the room's events and its list of permitted rooms ---------------
+
+    /**
+     * A handler for the room under test, working on the room through its adapter, with federation switched on for the
+     * room.
+     */
+    private FMUCHandler handlerOnTheRoom(FMUCTestHarness.RecordingOutbox outbox) {
+        room.setFmucEnabled(true);
+        return new FMUCHandler(adapter, outbox, Clock.systemUTC(), FMUCSettings::defaults, Runnable::run);
+    }
+
+    /**
+     * A join request from WEST, with the first-join marker, for one of its occupants.
+     */
+    private String joinRequestFromWest(String nickname, String user) {
+        return "<presence from='" + WEST + "/" + nickname + "' to='" + room.getJID() + "/" + nickname + "'>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='" + user + "' initial='true' sync_stamp='" + FMUCTestHarness.stamp(Instant.now()) + "'/>"
+            + "<x xmlns='" + FMUCTestHarness.MUC_NS + "'/>" + FMUCTestHarness.item("participant", "none", user) + "</presence>";
+    }
+
+    @Test
+    @Tag("fmuc-R68")
+    @Tag("fmuc-needs-R9")
+    public void testMessageThatAHandlerAcceptsFromANodeFiresMessageReceivedOnce() {
+        // Arrange
+        room.setFmucInboundNodes(Set.of(WEST));
+        final FMUCHandler handler = handlerOnTheRoom(new FMUCTestHarness.RecordingOutbox());
+        handler.process(FMUCTestHarness.parse(joinRequestFromWest("Cy", "cy@west.example/phone")));
+        assertEquals(List.of("Cy"), nicknames(), "scenario: the node's occupant must be in the room");
+        events.clear();
+
+        // Act
+        handler.process(FMUCTestHarness.parse("<message type='groupchat' id='m-1' from='" + WEST + "/Cy' to='" + room.getJID() + "'><body>Hello from the west</body>"
+            + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='cy@west.example/phone' sync_stamp='" + FMUCTestHarness.stamp(Instant.now())
+            + "' origin_id='" + UUID.randomUUID() + "'/></message>"));
+
+        // Assert
+        assertEquals(List.of("messageReceived Cy Hello from the west"), events.stream().filter(event -> event.startsWith("messageReceived")).collect(Collectors.toList()),
+            "a message that the handler accepts from a node fires 'messageReceived' once on the room, as a local message does");
+    }
+
+    @Test
+    @Tag("fmuc-R3")
+    public void testRoomWhoseListWasNeverSetRefusesAJoin() {
+        // Arrange: a room on which no list of permitted rooms was ever set.
+        final FMUCTestHarness.RecordingOutbox outbox = new FMUCTestHarness.RecordingOutbox();
+        final FMUCHandler handler = handlerOnTheRoom(outbox);
+
+        // Act
+        handler.process(FMUCTestHarness.parse(joinRequestFromWest("Cy", "cy@west.example/phone")));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, outbox.sent.stream().filter(FMUCTestHarness::isRefusal).filter(stanza -> WEST.equals(stanza.getTo())).count(),
+                "a room whose list of permitted rooms was never set permits no room: the request is refused: " + FMUCTestHarness.describe(outbox.sent)),
+            () -> assertTrue(nicknames().isEmpty(), "the occupant of a refused request is not in the room: " + nicknames()),
+            () -> assertTrue(events.isEmpty(), "nothing is shown to the room: " + events));
+    }
+
     private List<String> nicknames() {
         return room.getOccupants().stream().map(MUCOccupant::getNickname).sorted().collect(Collectors.toList());
     }
@@ -378,6 +451,151 @@ public class FMUCRoomAdapterTest
 
         // Assert
         assertEquals(List.of("Cy"), nicknames(), "a local occupant that is made an outcast is removed, as without federation");
+    }
+
+    /**
+     * A local moderator of the room: Ada, who is an owner of the room and so joins it as a moderator.
+     */
+    private MUCOccupant localModerator() throws Exception {
+        room.addOwner(new JID("ada@" + Fixtures.XMPP_DOMAIN), Affiliation.owner);
+        final MUCOccupant ada = localJoins("Ada");
+        assertEquals(Role.moderator, ada.getRole(), "scenario: an owner of the room must join it as a moderator");
+        return ada;
+    }
+
+    /**
+     * A request of the room's admin namespace (XEP-0045) from a local moderator, setting the role of an occupant by
+     * nickname.
+     */
+    private IQ roleChangeByNickname(MUCOccupant actor, String nickname, String role) throws Exception {
+        return new IQ(DocumentHelper.parseText("<iq type='set' id='r-" + UUID.randomUUID() + "' from='" + actor.getUserAddress() + "' to='" + room.getJID()
+            + "'><query xmlns='http://jabber.org/protocol/muc#admin'><item nick='" + nickname + "' role='" + role + "'/></query></iq>").getRootElement());
+    }
+
+    /**
+     * Whether a request of the admin namespace was refused with 'not-allowed': the handler threw NotAllowedException,
+     * which its caller answers with that condition, or it answered with that condition itself.
+     */
+    private static boolean refusedAsNotAllowed(IQ request, Exception thrown) {
+        if (thrown instanceof NotAllowedException) {
+            return true;
+        }
+        final ArgumentCaptor<Packet> routed = ArgumentCaptor.forClass(Packet.class);
+        org.mockito.Mockito.verify(router, org.mockito.Mockito.atLeast(0)).route(routed.capture());
+        return routed.getAllValues().stream().anyMatch(packet -> packet instanceof IQ answer
+            && request.getID().equals(answer.getID()) && answer.getType() == IQ.Type.error
+            && answer.getError() != null && answer.getError().getCondition() == PacketError.Condition.not_allowed);
+    }
+
+    private static Exception thrownBy(org.junit.jupiter.api.function.Executable action) {
+        try {
+            action.execute();
+            return null;
+        } catch (Exception e) {
+            return e;
+        } catch (Throwable t) {
+            throw new AssertionError(t);
+        }
+    }
+
+    @Test
+    @Tag("fmuc-R40")
+    @Tag("fmuc-R39")
+    public void testModeratorCannotKickARemoteOccupant() throws Exception {
+        // Arrange
+        final MUCOccupant ada = localModerator();
+        final MUCOccupant cy = admitRemote("Cy");
+
+        // Act and Assert
+        assertThrows(NotAllowedException.class, () -> room.kickOccupant(cy.getUserAddress(), Affiliation.owner, Role.moderator, ada.getUserAddress(), "Ada", "Out"),
+            "a request to kick an occupant known through another node is refused with not-allowed");
+        assertAll(
+            () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"),
+            () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"));
+    }
+
+    @Test
+    @Tag("fmuc-R40")
+    @Tag("fmuc-R39")
+    public void testModeratorCannotChangeTheRoleOfARemoteOccupant() throws Exception {
+        // Arrange
+        localModerator();
+        final MUCOccupant cy = admitRemote("Cy");
+
+        // Act
+        final Exception toVisitor = thrownBy(() -> room.addVisitor(cy.getUserAddress(), Affiliation.owner, Role.moderator));
+        final Exception toParticipant = thrownBy(() -> room.addParticipant(cy.getUserAddress(), "Voice", Affiliation.owner, Role.moderator));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(toVisitor instanceof NotAllowedException, "revoking the voice of an occupant known through another node is refused with not-allowed, but was: " + toVisitor),
+            () -> assertTrue(toParticipant instanceof NotAllowedException, "setting the role of an occupant known through another node is refused with not-allowed, but was: " + toParticipant),
+            () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"),
+            () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R40")
+    @Tag("fmuc-R39")
+    public void testModeratorCannotMakeARemoteOccupantAModerator() throws Exception {
+        // Arrange
+        localModerator();
+        final MUCOccupant cy = admitRemote("Cy");
+
+        // Act
+        final Exception toModerator = thrownBy(() -> room.addModerator(cy.getUserAddress(), Affiliation.owner));
+
+        // Assert
+        assertAll(
+            () -> assertNotNull(toModerator, "a request to make an occupant known through another node a moderator is refused, not silently ignored (R40: refused with not-allowed)"),
+            () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"),
+            () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R40")
+    @Tag("fmuc-R39")
+    public void testModeratorCannotKickOrChangeTheRoleOfARemoteOccupantByNickname() throws Exception {
+        // Arrange
+        final MUCOccupant ada = localModerator();
+        final MUCOccupant cy = admitRemote("Cy");
+        clearInvocations(router);
+        final IQ toVisitor = roleChangeByNickname(ada, "Cy", "visitor");
+        final IQ kick = roleChangeByNickname(ada, "Cy", "none");
+
+        // Act
+        final Exception visitorThrown = thrownBy(() -> room.getIQAdminHandler().handleIQ(toVisitor, ada));
+        final Exception kickThrown = thrownBy(() -> room.getIQAdminHandler().handleIQ(kick, ada));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(refusedAsNotAllowed(toVisitor, visitorThrown), "a moderator's request to change the role of an occupant known through another node, by nickname, is refused with not-allowed, but was: " + visitorThrown),
+            () -> assertTrue(refusedAsNotAllowed(kick, kickThrown), "a moderator's request to kick an occupant known through another node, by nickname, is refused with not-allowed, but was: " + kickThrown),
+            () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"),
+            () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R40")
+    public void testModeratorCanStillKickAndChangeTheRoleOfALocalOccupant() throws Exception {
+        // Arrange
+        final MUCOccupant ada = localModerator();
+        final MUCOccupant bea = localJoins("Bea");
+        final MUCOccupant dot = localJoins("Dot");
+        admitRemote("Cy");
+
+        // Act
+        room.addVisitor(bea.getUserAddress(), Affiliation.owner, Role.moderator);
+        final Role beaAfterTheCall = room.getOccupantsByNickname("Bea").get(0).getRole();
+        room.getIQAdminHandler().handleIQ(roleChangeByNickname(ada, "Bea", "participant"), ada);
+        final Role beaAfterTheRequest = room.getOccupantsByNickname("Bea").get(0).getRole();
+        room.kickOccupant(dot.getUserAddress(), Affiliation.owner, Role.moderator, ada.getUserAddress(), "Ada", "Out");
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Role.visitor, beaAfterTheCall, "a moderator can still revoke the voice of a local occupant"),
+            () -> assertEquals(Role.participant, beaAfterTheRequest, "a moderator can still change the role of a local occupant, directly and by nickname"),
+            () -> assertEquals(List.of("Ada", "Bea", "Cy"), nicknames(), "a moderator can still kick a local occupant"));
     }
 
     // --- R38: a withheld address ----------------------------------------------------------------------------------------

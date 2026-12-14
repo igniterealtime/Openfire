@@ -2489,15 +2489,19 @@ public class FMUCHandlerTest
     @Nested
     public class Messages
     {
+        /**
+         * The handler's part of R27 and R68: a message accepted from a node is handed to the room once. That the room
+         * then fires the message event once is shown with a real room, in FMUCRoomAdapterTest.
+         */
         @Test
-        @Tag("fmuc-R68")
+        @Tag("fmuc-R27")
         @Tag("fmuc-needs-R9")
         public void testMessageAcceptedFromANodeIsHandedToTheRoomOnce() {
             final String cy = h.acceptJoinFrom(WEST, "Cy");
 
             h.receive(h.peerMessage(WEST, "Cy", cy, "m-1", "Hello from the west", null));
 
-            assertEquals(1, h.room.given.size(), "a message accepted from a node is handed to the room once, which delivers it, stores it and fires the message event once: " + h.room.events);
+            assertEquals(1, h.room.given.size(), "a message accepted from a node is handed to the room once, for the room to deliver, store and announce: " + h.room.events);
             assertAll(
                 () -> assertFalse(h.room.given.get(0).merged(), "a live message is delivered as a message, not merged as history"),
                 () -> assertEquals("Hello from the west", h.room.given.get(0).message().getBody(), "the body is unchanged"),

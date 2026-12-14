@@ -3621,6 +3621,9 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             CacheFactory.doClusterTask(new SyncLocalOccupantsAndSendJoinPresenceTask(this.chatServiceName, occupantsToSync));
         }
         // TODO does this work properly when the rooms are not known on the other nodes?
+
+        // R81: federation stays off while clustering is started; the rooms of this node end their federations.
+        applyFmucConfigurationToLocalRooms();
     }
 
     @Override
@@ -3664,6 +3667,40 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
 
         // Send presence 'leave' for all of these users to the users that remain in the chatroom (on this node)
         makeOccupantsOnDisconnectedClusterNodesLeave(occupantsOnRemovedNodes, null);
+
+        // R81: with clustering stopped, the federation settings of the rooms apply again.
+        applyFmucConfigurationToLocalRooms();
+    }
+
+    /**
+     * Tells the FMUC handler of each room of this node that has federation switched on to apply its settings again,
+     * because clustering started or stopped (R81). While clustering is started a room does not federate, so its
+     * federations are ended; once it stops, a room joins its outbound peer again. The rooms of this node are the ones
+     * whose handlers hold federation state: a copy of a room read from a clustered cache has a handler of its own.
+     *
+     * Returns at once when FMUC is switched off for the server: no room then holds federation state.
+     */
+    private void applyFmucConfigurationToLocalRooms() {
+        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+            return;
+        }
+        for (final String roomName : new ArrayList<>(localMUCRoomManager.getLocalRooms().keySet())) {
+            final Lock lock = getChatRoomLock(roomName);
+            lock.lock();
+            try {
+                final MUCRoom room = localMUCRoomManager.getLocalRooms().get(roomName);
+                if (room == null || !room.isFmucEnabled()) {
+                    continue;
+                }
+                room.getFmucHandler().applyConfigurationChanges();
+                // Ensure that other cluster nodes see the changes applied by the method above.
+                syncChatRoom(room);
+            } catch (final RuntimeException e) {
+                Log.warn("Unable to apply the federation settings of room '{}' after clustering started or stopped.", roomName, e);
+            } finally {
+                lock.unlock();
+            }
+        }
     }
 
     @Override

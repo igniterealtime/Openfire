@@ -51,4 +51,11 @@ final class FMUCRoomLocalState
      * this takes effect.
      */
     volatile boolean clusteringWarned;
+
+    /**
+     * Whether it has been logged that the room has federation on and permits no room to join it (R3). Cleared whenever
+     * the room is seen to have a permitted room, or to have federation off, so that the warning is logged once each
+     * time the room starts in that state.
+     */
+    volatile boolean noPermittedRoomsWarned;
 }

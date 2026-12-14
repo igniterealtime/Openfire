@@ -190,7 +190,7 @@ class FMUCPrivateMessages
             Log.debug( "(room: '{}'): Not passing on a private message to '{}': the room has no federation with '{}'.", room.getJID(), recipient.getNickname(), recipient.getFmucNode() );
             return;
         }
-        final Message toSend = FMUCHandler.withOccupantId( FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null ), sender );
+        final Message toSend = FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null );
         toSend.setFrom( sender.getOccupantJID() );
         toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
         handler.sendVia( other, toSend );

@@ -181,11 +181,6 @@ public class FMUCHandler
     static final QName MUC_USER = QName.get( "x", "http://jabber.org/protocol/muc#user" );
 
     /**
-     * The element that carries an occupant's identifier in a room (XEP-0421).
-     */
-    private static final QName OCCUPANT_ID = QName.get( "occupant-id", "urn:xmpp:occupant-id:0" );
-
-    /**
      * The status code of XEP-0045 with which a presence announces a new nickname.
      */
     private static final String STATUS_NICKNAME_CHANGE = "303";
@@ -271,6 +266,12 @@ public class FMUCHandler
     private final Supplier<FMUCSettings> settings;
 
     /**
+     * The source of the setting that lists the presence extensions removed from what is sent to a peer (R85); it
+     * supplies null or nothing when no extension is listed.
+     */
+    private final Supplier<String> strippedPresenceExtensions;
+
+    /**
      * Takes the stanzas that the room sends to other nodes, and has them written when their turn comes: the sender of
      * the room's service, which schedules what all its rooms send to each peer server.
      */
@@ -344,6 +345,7 @@ public class FMUCHandler
                 throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC sender." );
             }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
             this.ticker = () -> null;
+            this.strippedPresenceExtensions = () -> null;
         } else {
             final JID address = chatroom.getJID();
             this.state = coordinator.stateFor( chatroom );
@@ -351,6 +353,7 @@ public class FMUCHandler
             this.forget = () -> coordinator.forget( address );
             this.transmitter = coordinator.getTransmitter();
             this.ticker = coordinator::getTicker;
+            this.strippedPresenceExtensions = coordinator::getStrippedPresenceExtensions;
         }
         this.synchroniser = new FMUCSynchroniser( this, room, clock, settings, state, local );
         this.peerPolicy = new FMUCPeerPolicy( room );
@@ -392,6 +395,7 @@ public class FMUCHandler
         this.settings = settings;
         this.transmitter = transmitter;
         this.ticker = () -> null;
+        this.strippedPresenceExtensions = () -> null;
         this.state = new FMUCState();
         this.local = new FMUCRoomLocalState();
         this.forget = () -> {};
@@ -1238,8 +1242,10 @@ public class FMUCHandler
                 endAll( switchedOffCause() );
                 updateTicker();
                 forgetWhenSwitchedOff();
+                local.noPermittedRoomsWarned = false;
                 return;
             }
+            warnWhenNoRoomMayJoin();
 
             final JID desired = synchroniser.desiredOutboundPeer();
             final FMUCFederation outbound = state.getOutbound();
@@ -2194,7 +2200,7 @@ public class FMUCHandler
         final List<String> result = new LinkedList<>();
         for ( final Element child : presence.getElement().elements() ) {
             final boolean addedByRoom = MUC_USER.equals( child.getQName() ) || MUC_JOIN.equals( child.getQName() )
-                || OCCUPANT_ID.equals( child.getQName() )
+                || FMUCStanzas.OCCUPANT_ID.equals( child.getQName() )
                 || FMUC.equals( child.getQName() );
             if ( !addedByRoom ) {
                 result.add( child.asXML() );
@@ -2286,9 +2292,9 @@ public class FMUCHandler
     @Nonnull
     static <S extends Packet> S withOccupantId( @Nonnull final S stanza, @Nullable final MUCOccupant author )
     {
-        stanza.getElement().elements( OCCUPANT_ID ).forEach( stanza.getElement()::remove );
+        stanza.getElement().elements( FMUCStanzas.OCCUPANT_ID ).forEach( stanza.getElement()::remove );
         if ( author != null && author.getOccupantId() != null ) {
-            stanza.getElement().addElement( OCCUPANT_ID ).addAttribute( "id", author.getOccupantId() );
+            stanza.getElement().addElement( FMUCStanzas.OCCUPANT_ID ).addAttribute( "id", author.getOccupantId() );
         }
         return stanza;
     }
@@ -2639,7 +2645,7 @@ public class FMUCHandler
      */
     void send( @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
-        if ( transmitter.submit( stanza, traffic ) ) {
+        if ( transmitter.submit( FMUCStanzas.withoutListedExtensions( stanza, strippedPresenceExtensions.get() ), traffic ) ) {
             return;
         }
         Log.debug( "(room: '{}'): A stanza to '{}' was dropped: too many stanzas wait to be sent to that server.", room.getJID(), stanza.getTo() );
@@ -2800,6 +2806,22 @@ public class FMUCHandler
         }
         local.clusteringWarned = false;
         return true;
+    }
+
+    /**
+     * Logs a warning, once each time the room starts with federation on, when its list of permitted rooms is unset or
+     * empty: such a room permits no room to join it (R3), which differs from earlier versions, where an unset list
+     * permitted every room. The room can still join the room that it is configured to join.
+     */
+    private void warnWhenNoRoomMayJoin()
+    {
+        final Set<JID> permitted = room.getPermittedNodes();
+        if ( permitted != null && !permitted.isEmpty() ) {
+            local.noPermittedRoomsWarned = false;
+        } else if ( !local.noPermittedRoomsWarned ) {
+            local.noPermittedRoomsWarned = true;
+            Log.warn( "(room: '{}'): Federation is switched on for this room, but its list of permitted rooms is unset or empty, so it permits no room to join it. Add the rooms that may join, in the room's federation settings.", room.getJID() );
+        }
     }
 
     /**

@@ -71,4 +71,39 @@ public class FMUCPeerPolicyTest
             () -> assertTrue(policy.isPermitted(WEST), "a room on the permitted list is permitted"),
             () -> assertNull(westRefusal, "a room on the permitted list may join"));
     }
+
+    @Test
+    public void roomWithFederationOnAndNoPermittedListWarnsOnceThatItPermitsNoPeer() {
+        // Arrange: federation is on and the list is unset, as for a room loaded with no stored value.
+        h.room.federationEnabled = true;
+        h.room.permittedNodes = null;
+
+        // Act
+        final java.util.List<String> atStart = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.applyConfigurationChanges());
+        final java.util.List<String> later = FMUCTestHarness.warningsLoggedDuring(() -> {
+            h.handler.applyConfigurationChanges();
+            h.handler.applyConfigurationChanges();
+        });
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, atStart.stream().filter(line -> line.contains("permits no")).count(), "the warning is logged when the room starts: " + atStart),
+            () -> assertTrue(later.stream().noneMatch(line -> line.contains("permits no")), "and not again while the list stays unset: " + later));
+    }
+
+    @Test
+    public void roomWithAPermittedListOrFederationOffDoesNotWarnThatItPermitsNoPeer() {
+        // Arrange and act
+        h.room.federationEnabled = true;
+        h.room.permittedNodes = new java.util.LinkedHashSet<>(java.util.List.of(WEST));
+        final java.util.List<String> withList = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.applyConfigurationChanges());
+        h.room.federationEnabled = false;
+        h.room.permittedNodes = null;
+        final java.util.List<String> off = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.applyConfigurationChanges());
+
+        // Assert
+        assertAll(
+            () -> assertTrue(withList.stream().noneMatch(line -> line.contains("permits no")), "a room with a permitted list does not warn: " + withList),
+            () -> assertTrue(off.stream().noneMatch(line -> line.contains("permits no")), "a room with federation off does not warn: " + off));
+    }
 }

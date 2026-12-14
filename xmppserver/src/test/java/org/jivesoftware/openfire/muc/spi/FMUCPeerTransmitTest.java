@@ -23,6 +23,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
@@ -180,6 +181,7 @@ public class FMUCPeerTransmitTest
     // --- The scheduler of one peer server ---------------------------------------------------------------------------
 
     @Test
+    @Tag("fmuc-R82")
     public void liveMessageOvertakesAnUnsentRepair() {
         // Arrange: room B's answer of 200 stanzas is queued, and the first window of it is written.
         submitRepair(ROOM_B, PEER_B, "answer", 200, Traffic.JOIN_ANSWER);
@@ -202,6 +204,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void secondRepairWaitsForTheFirstWindowToBeConfirmed() {
         // Arrange
         submitRepair(ROOM_A, PEER_A, "first", WINDOW + 2, Traffic.JOIN_ANSWER);
@@ -225,6 +228,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void orderWithinOneRoomIsKept() {
         // Arrange: live traffic of a room, its repair, and live traffic that follows the repair; and another room's.
         transmit.submit(message(ROOM_A, PEER_A, "a-before"), Traffic.LIVE);
@@ -249,6 +253,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void repeatedJoinRequestSupersedesTheUnsentAnswer() {
         // Arrange: the first window of the answer to the first request is written.
         submitRepair(ROOM_A, PEER_A, "first-answer", 40, Traffic.JOIN_ANSWER);
@@ -273,6 +278,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void fullQueueIsReportedToTheSupervisor() {
         // Arrange: a scheduler that holds ten stanzas, with a repair that waits for its window to be confirmed.
         final FMUCPeerTransmit small = new FMUCPeerTransmit(PEER_DOMAIN, outbox, clock, FMUCSettings::defaults, WINDOW, 10);
@@ -313,6 +319,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void nextWindowIsReleasedWhenThePeerNeverAnswersTheProbe() {
         // Arrange
         submitRepair(ROOM_A, PEER_A, "repair", WINDOW * 2 + 1, Traffic.JOIN_ANSWER);
@@ -339,6 +346,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void answerToAnEarlierProbeDoesNotReleaseAWindow() {
         // Arrange: the first probe times out, and the second window and its probe are written.
         submitRepair(ROOM_A, PEER_A, "repair", WINDOW * 3, Traffic.JOIN_ANSWER);
@@ -381,6 +389,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void windowProbeIsAPingFromTheServiceToThePeerService() {
         // Arrange
         submitRepair(ROOM_A, PEER_A, "repair", WINDOW + 1, Traffic.JOIN_ANSWER);
@@ -398,6 +407,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void abandoningRepairsKeepsLiveTrafficInOrder() {
         // Arrange
         submitRepair(ROOM_A, PEER_A, "repair", WINDOW * 3, Traffic.JOIN_ANSWER);
@@ -530,6 +540,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void answerToAWindowProbeReleasesTheNextWindowUnlessItSaysThatThePeerWasNotReached() {
         // Arrange
         final DeferringExecutor executor = new DeferringExecutor();
@@ -696,6 +707,7 @@ public class FMUCPeerTransmitTest
     }
 
     @Test
+    @Tag("fmuc-R82")
     public void joinAnswerOfARoomIsPacedAndASecondRequestOfThePeerRoomSupersedesIt() {
         // Arrange: a room with ten occupants, which WEST may join, on a sender that paces repairs in windows of four.
         final FMUCTransmitter transmitter = new FMUCTransmitter(outbox, clock, FMUCSettings::defaults, executor, WINDOW, 100);

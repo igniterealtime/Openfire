@@ -313,6 +313,23 @@ public class MUCPersistenceManagerTest
     }
 
     /**
+     * Verifies that a room loaded with no stored value and a room loaded with an empty stored value both permit no
+     * room (R3).
+     */
+    @Test
+    public void nullAndEmptyBothPermitNoRoomWhenLoaded()
+    {
+        final FMUCFakeRoom room = new FMUCFakeRoom(new JID("local@conference.example.org"), java.time.Clock.systemUTC());
+        final JID peer = new JID("room@conference.example.org");
+        for (final String stored : new String[] { null, "" }) {
+            room.permittedNodes = MUCPersistenceManager.parseFmucInboundNodes(stored);
+            assertFalse(new FMUCPeerPolicy(room).isPermitted(peer), "a room loaded with the stored value " + (stored == null ? "null" : "'" + stored + "'") + " must permit no room");
+        }
+        room.permittedNodes = MUCPersistenceManager.parseFmucInboundNodes(MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>()));
+        assertFalse(new FMUCPeerPolicy(room).isPermitted(peer), "an empty list that was stored and loaded again must permit no room");
+    }
+
+    /**
      * Verifies that saving a room writes an empty list of permitted rooms to the database as SQL NULL, both when the
      * room is updated (column 24 of the statement) and when it is inserted (column 30).
      */

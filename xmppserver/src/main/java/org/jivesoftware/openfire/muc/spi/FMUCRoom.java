@@ -97,6 +97,37 @@ interface FMUCRoom
      *
      * @return the occupants of the room.
      */
+    /**
+     * Returns who may send private messages in the room: "anyone", "participants", "moderators" or "none". A room that
+     * does not say lets anyone send them.
+     *
+     * @return the room's setting.
+     */
+    default String getPrivateMessagePolicy() {
+        return "anyone";
+    }
+
+    /**
+     * Returns whether a nickname is reserved for a member of the room, which other users may not take.
+     *
+     * @param nickname the nickname, or null.
+     * @return true when a member has reserved it. A room that does not say has none reserved.
+     */
+    default boolean isNicknameReserved(String nickname) {
+        return false;
+    }
+
+    /**
+     * Returns the member of the room for whom a nickname is reserved.
+     *
+     * @param nickname the nickname, or null.
+     * @return the bare address of the member, or null when the nickname is reserved for none. A room that does not say
+     * has none reserved.
+     */
+    default JID getMemberForReservedNickname(String nickname) {
+        return null;
+    }
+
     Collection<MUCOccupant> getOccupants();
 
     /**

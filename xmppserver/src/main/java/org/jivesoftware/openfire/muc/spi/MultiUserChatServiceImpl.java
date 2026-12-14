@@ -456,12 +456,16 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                                 // Ensure that other cluster nodes see the changes applied by the method above.
                                 syncChatRoom(chatRoom);
                             } else {
-                                Log.warn("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
                                 // R78: with FMUC switched on, the room that does not exist tells the sender so (a
                                 // refusal for a join request, an end notice for other traffic). With it off, nothing
                                 // is sent, as before.
                                 if (FMUCHandler.FMUC_ENABLED.getValue()) {
+                                    // Any sender can address a room that does not exist, as often as it likes: this is
+                                    // answered, not warned about for each stanza (R72 limits the warnings).
+                                    Log.debug("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
                                     answerForMissingRoom = FMUCHandler.answerForMissingRoom(packet, recipient, Instant.now());
+                                } else {
+                                    Log.warn("Unable to process FMUC stanza, as room it's addressed to does not exist: {}", roomName);
                                 }
                             }
                         } finally {

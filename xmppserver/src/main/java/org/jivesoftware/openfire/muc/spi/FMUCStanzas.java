@@ -31,6 +31,9 @@ import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -38,6 +41,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Date;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
@@ -513,14 +517,30 @@ final class FMUCStanzas
     }
 
     /**
-     * Reads a XEP-0082 date and time, returning null when the value is missing or cannot be parsed (R49).
+     * The earliest time that a timestamp from another node may state: the start of the epoch.
+     */
+    private static final Instant EARLIEST_TIMESTAMP = Instant.EPOCH;
+
+    /**
+     * The latest time that a timestamp from another node may state: the last second that XEP-0082 (four-digit years)
+     * and {@link Date} can both express.
+     */
+    private static final Instant LATEST_TIMESTAMP = Instant.parse("9999-12-31T23:59:59Z");
+
+    /**
+     * Reads a XEP-0082 date and time, returning null when the value is missing, cannot be parsed, or states a time
+     * outside the years 1970 to 9999, which no honest node sends and which a date cannot hold (R43, R49).
      */
     private static Instant readInstant(final String value) {
         if (value == null || value.isEmpty()) {
             return null;
         }
         try {
-            return OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+            final Instant instant = OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+            if (instant.isBefore(EARLIEST_TIMESTAMP) || instant.isAfter(LATEST_TIMESTAMP)) {
+                return null;
+            }
+            return instant;
         } catch (DateTimeParseException e) {
             return null;
         }
@@ -798,7 +818,17 @@ final class FMUCStanzas
      * @return the presence error, which keeps the 'fmuc' element of the refused presence.
      */
     static Presence collision(Presence refused, JID fromOccupant, JID toRoom) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // Only the 'fmuc' element is returned (R24): it names the refused user, which is all its node needs to find the
+        // occupant, and nothing else the peer put on its presence is sent back to it.
+        final Presence collision = new Presence(Presence.Type.error);
+        collision.setFrom(fromOccupant);
+        collision.setTo(toRoom.asBareJID());
+        final Element fmuc = refused.getElement().element(FMUC);
+        if (fmuc != null) {
+            collision.getElement().add(fmuc.createCopy());
+        }
+        collision.setError(new PacketError(PacketError.Condition.conflict, PacketError.Type.cancel));
+        return collision;
     }
 
     /**
@@ -820,7 +850,8 @@ final class FMUCStanzas
 
     /**
      * Returns the second key by which a message is recognised: the nickname of its author, its 'id' attribute and
-     * its body together.
+     * its body together, as a SHA-256 digest in hexadecimal, so that remembering a message (R28) costs the same
+     * whatever the size of its body.
      *
      * @param message the message.
      * @return the key, or empty when the message has no 'id' attribute.
@@ -833,8 +864,21 @@ final class FMUCStanzas
         final String id = message.getID();
         final String body = message.getBody() == null ? "" : message.getBody();
         // Each part is preceded by its length, so that no two different triples give the same key.
-        return Optional.of(nickname.length() + ":" + nickname + "|" + id.length() + ":" + id + "|" + body);
+        final String triple = nickname.length() + ":" + nickname + "|" + id.length() + ":" + id + "|" + body.length() + ":" + body;
+        try {
+            final byte[] digest = MessageDigest.getInstance(FALLBACK_KEY_DIGEST).digest(triple.getBytes(StandardCharsets.UTF_8));
+            return Optional.of(HexFormat.of().formatHex(digest));
+        } catch (NoSuchAlgorithmException e) {
+            // Every Java platform provides SHA-256; should one not, the message is not recognised by this key.
+            Log.debug("{} is not available; a message is not remembered by its second key.", FALLBACK_KEY_DIGEST, e);
+            return Optional.empty();
+        }
     }
+
+    /**
+     * The digest of the second key of a message (R28).
+     */
+    private static final String FALLBACK_KEY_DIGEST = "SHA-256";
 
     /**
      * Returns the identity that a room gave a message as the 'id' of its own stanza-id (XEP-0359), when that is in the

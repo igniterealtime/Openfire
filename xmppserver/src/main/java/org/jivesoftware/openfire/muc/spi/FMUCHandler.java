@@ -23,6 +23,7 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.util.SystemProperty;
+import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.IQ;
@@ -45,10 +46,13 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -188,6 +192,29 @@ public class FMUCHandler
     private static final int STATUS_REMOVED_BY_FAILURE = 333;
 
     /**
+     * The largest number of occupants that a room admits through one node, and that the answer to a join request may
+     * announce (R79).
+     */
+    static final int MAX_OCCUPANTS_THROUGH_ONE_NODE = 1000;
+
+    /**
+     * The largest number of live stanzas that a room holds while a join is in progress (R76, R79).
+     */
+    static final int MAX_HELD_DURING_JOIN = 100;
+
+    /**
+     * The largest number of history messages that the answer to a join request may hold when the room keeps all its
+     * history (R79): the number of messages whose identity a room remembers (R28).
+     */
+    static final int MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT = 1000;
+
+    /**
+     * The largest number of characters of text supplied by another node (the reason of a refusal) that is logged or
+     * kept.
+     */
+    private static final int MAX_PEER_TEXT_LENGTH = 200;
+
+    /**
      * Sends stanzas through the packet router of the server.
      */
     private static final FMUCOutbox ROUTER_OUTBOX = stanza -> XMPPServer.getInstance().getPacketRouter().route(stanza);
@@ -218,6 +245,21 @@ public class FMUCHandler
     private final Executor executor;
 
     /**
+     * The stanzas waiting to be sent to other nodes, in order.
+     */
+    private final Queue<Packet> queue = new ConcurrentLinkedQueue<>();
+
+    /**
+     * Held while the queue is sent, so that only one thread sends at a time and the order is kept.
+     */
+    private final Object sendLock = new Object();
+
+    /**
+     * True while a flush of the queue is scheduled or running, so that one task at most is submitted for the room.
+     */
+    private final AtomicBoolean flushScheduled = new AtomicBoolean( false );
+
+    /**
      * True when the room registers its deadlines with the ticker of the server; false for a handler that is driven by
      * its caller (in tests).
      */
@@ -238,7 +280,7 @@ public class FMUCHandler
         this.outbox = ROUTER_OUTBOX;
         this.clock = Clock.systemUTC();
         this.settings = FMUCSettings::fromProperties;
-        this.executor = Runnable::run;
+        this.executor = task -> TaskEngine.getInstance().submit( task );
         this.useTicker = true;
     }
 
@@ -270,22 +312,39 @@ public class FMUCHandler
      * Acts on every deadline of the federations of the room that has passed. To be invoked periodically, while
      * holding the lock of the room.
      *
+     * A room for which FMUC is off keeps no federation: should one be left (FMUC was switched off without the handler
+     * being told), it is dropped without anything being sent (R1), so that no deadline is left.
+     *
      * @param now the current time.
+     * @return true when anything changed, so that the room needs to be synchronised with the cluster.
      */
-    synchronized void tick(@Nonnull Instant now) {
+    synchronized boolean tick(@Nonnull Instant now) {
         if ( !isEnabled() ) {
-            return;
+            final boolean changed = dropAllSilently();
+            updateTicker();
+            return changed;
         }
         final FMUCSettings s = settings.get();
+        boolean changed = false;
 
         final FMUCFederation outbound = state.getOutbound();
         if ( outbound != null ) {
-            for ( final FMUCFederation.Action action : outbound.tick( now, s ) ) {
+            final List<FMUCFederation.Action> actions = outbound.tick( now, s );
+            changed |= !actions.isEmpty();
+            for ( final FMUCFederation.Action action : actions ) {
                 if ( action instanceof FMUCFederation.JoinTimedOut ) {
                     state.pending = null;
                     Log.info( "(room: '{}'): No complete answer from '{}' within the join timeout. The room tries again later.", room.getJID(), outbound.getPeer() );
                 } else if ( action instanceof FMUCFederation.RetryJoin ) {
-                    retryJoin( outbound );
+                    try {
+                        retryJoin( outbound );
+                    } catch ( final RuntimeException e ) {
+                        // Keep a retry scheduled, so that one failure to build a request does not stop the room
+                        // joining for good (finding 7).
+                        Log.warn( "(room: '{}'): Could not send a join request to '{}'. The room tries again later.", room.getJID(), outbound.getPeer(), e );
+                        state.pending = null;
+                        outbound.joinFailed( "a join request could not be sent", now, s );
+                    }
                 } else if ( action instanceof FMUCFederation.Lost ) {
                     Log.info( "(room: '{}'): The link timeout passed without the federation with '{}' being re-established. Its occupants are removed.", room.getJID(), outbound.getPeer() );
                     removeOccupantsThrough( outbound.getPeer(), STATUS_REMOVED_BY_FAILURE );
@@ -296,8 +355,11 @@ public class FMUCHandler
         for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
             if ( inbound.isConfirmationDue( now ) ) {
                 removeUnconfirmed( inbound );
+                changed = true;
             }
-            for ( final FMUCFederation.Action action : inbound.tick( now, s ) ) {
+            final List<FMUCFederation.Action> actions = inbound.tick( now, s );
+            changed |= !actions.isEmpty();
+            for ( final FMUCFederation.Action action : actions ) {
                 if ( action instanceof FMUCFederation.Lost ) {
                     Log.info( "(room: '{}'): The link timeout passed without '{}' joining again. Its occupants are removed.", room.getJID(), inbound.getPeer() );
                     state.removeInbound( inbound.getPeer() );
@@ -306,6 +368,36 @@ public class FMUCHandler
             }
         }
         updateTicker();
+        return changed;
+    }
+
+    /**
+     * Drops every federation of a room for which FMUC is off, without sending anything, and removes the occupants
+     * known through them.
+     *
+     * @return true when there was anything to drop.
+     */
+    private boolean dropAllSilently()
+    {
+        final FMUCFederation outbound = state.getOutbound();
+        final List<JID> peers = new ArrayList<>();
+        for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
+            state.removeInbound( inbound.getPeer() );
+            peers.add( inbound.getPeer() );
+        }
+        if ( outbound != null ) {
+            state.setOutbound( null );
+            peers.add( outbound.getPeer() );
+        }
+        state.pending = null;
+        if ( peers.isEmpty() ) {
+            return false;
+        }
+        Log.info( "(room: '{}'): FMUC is off for the room. Its federations with {} are dropped.", room.getJID(), peers );
+        for ( final JID peer : peers ) {
+            removeOccupantsThrough( peer, null );
+        }
+        return true;
     }
 
     /**
@@ -848,8 +940,12 @@ public class FMUCHandler
     }
 
     /**
-     * Processes a stanza from the outbound peer while a join is in progress: a refusal ends the attempt, the subject
-     * that completes the answer applies it, and anything else is kept aside with the answer.
+     * Processes a stanza from the outbound peer while a join is in progress (R10, R76, R79). A refusal ends the
+     * attempt. The subject that completes the answer applies it. Otherwise the stanza is folded into the answer that
+     * is kept aside: a presence replaces what the answer holds for its author and an unavailable presence removes the
+     * author from it; a message with a delay is part of the answer's history; a message without one, and a subject
+     * change that does not complete the answer, are held to be handled straight after the answer is applied. An answer
+     * that grows beyond its limits is discarded and the join has failed.
      *
      * @param outbound the federation with the outbound peer.
      * @param stanza the stanza.
@@ -858,6 +954,13 @@ public class FMUCHandler
     private void processDuringJoin( @Nonnull final FMUCFederation outbound, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final FMUCState.PendingAnswer pending = state.pending;
+        if ( pending == null ) {
+            Log.debug( "(room: '{}'): Ignoring a stanza from '{}': no answer is expected.", room.getJID(), parsed.peer() );
+            return;
+        }
+        if ( parsed.stamp() != null && ( isTraffic( parsed.kind() ) || parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) ) {
+            pending.sawTimestamp = true;
+        }
         switch ( parsed.kind() ) {
             case REJECT:
                 refused( outbound, parsed.text() );
@@ -868,18 +971,75 @@ public class FMUCHandler
             case PRESENCE_AVAILABLE:
             case JOIN_REQUEST:
                 pending.presences.put( parsed.author(), (Presence) stanza );
+                if ( pending.presences.size() > MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
+                    discardAnswer( outbound, "the answer announced more than " + MAX_OCCUPANTS_THROUGH_ONE_NODE + " occupants" );
+                }
                 break;
             case PRESENCE_UNAVAILABLE:
             case NICK_CHANGE:
                 pending.presences.remove( parsed.author() );
                 break;
+            case MESSAGE:
+                if ( parsed.delayed() ) {
+                    final int keeps = room.getHistoryLimit();
+                    if ( keeps <= 0 ) {
+                        // A room that keeps no history has no use for the answer's history: it is dropped, so that
+                        // an honest peer's answer does not fail the join every time.
+                        Log.trace( "(room: '{}'): Dropping a history message of the answer of '{}': the room keeps no history.", room.getJID(), parsed.peer() );
+                        break;
+                    }
+                    final int limit = keeps == Integer.MAX_VALUE ? MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT : keeps;
+                    pending.history.add( (Message) stanza );
+                    if ( pending.history.size() > limit ) {
+                        discardAnswer( outbound, "the answer held more history than this room keeps" );
+                    }
+                } else {
+                    hold( outbound, pending, stanza );
+                }
+                break;
             case SUBJECT:
-                completeJoin( outbound, (Message) stanza );
+                if ( parsed.nickname() == null || parsed.delayed() || !pending.sawTimestamp ) {
+                    completeJoin( outbound, (Message) stanza );
+                } else {
+                    hold( outbound, pending, stanza );
+                }
+                break;
+            case PRIVATE_MESSAGE:
+                hold( outbound, pending, stanza );
                 break;
             default:
                 Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
                 break;
         }
+    }
+
+    /**
+     * Holds live traffic that arrives while a join is in progress (R76), discarding the answer when more than the limit
+     * of R79 is held.
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param pending the answer that is kept aside.
+     * @param stanza the stanza to hold.
+     */
+    private void hold( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Packet stanza )
+    {
+        pending.held.add( stanza );
+        if ( pending.held.size() > MAX_HELD_DURING_JOIN ) {
+            discardAnswer( outbound, "more than " + MAX_HELD_DURING_JOIN + " live stanzas arrived during the join" );
+        }
+    }
+
+    /**
+     * Discards an answer that exceeds a limit of R79: the join has failed and the room is Waiting (R13).
+     *
+     * @param outbound the federation with the outbound peer.
+     * @param cause the limit that was exceeded.
+     */
+    private void discardAnswer( @Nonnull final FMUCFederation outbound, @Nonnull final String cause )
+    {
+        state.pending = null;
+        outbound.joinFailed( cause, clock.instant(), settings.get() );
+        Log.info( "(room: '{}'): The join of '{}' failed: {}. The room tries again later.", room.getJID(), outbound.getPeer(), cause );
     }
 
     /**
@@ -889,8 +1049,10 @@ public class FMUCHandler
      * @param outbound the federation with the outbound peer.
      * @param text the reason that the peer gave, or null.
      */
-    private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String text )
+    private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String peerText )
     {
+        // The text is the peer's: keep it short and free of line breaks before it is logged or kept (finding 6).
+        final String text = FMUCStanzas.printable( peerText, MAX_PEER_TEXT_LENGTH );
         state.pending = null;
         outbound.joinFailed( "refused" + ( text == null || text.isBlank() ? "" : ": " + text ), clock.instant(), settings.get() );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
@@ -932,6 +1094,14 @@ public class FMUCHandler
         // History is not merged yet: the room keeps its own.
         applyJoinSubject( peer, subject );
         catchUp( outbound, pending );
+
+        // Live traffic that arrived during the join is handled now, in order of arrival (R76).
+        for ( final Packet held : pending.held ) {
+            if ( outbound.getPhase() != FMUCFederation.Phase.FEDERATED ) {
+                break;
+            }
+            processLiveTraffic( outbound, held, FMUCStanzas.parse( held, clock.instant() ) );
+        }
     }
 
     /**
@@ -991,7 +1161,7 @@ public class FMUCHandler
 
     private static boolean isRequestOccupant( @Nonnull final MUCOccupant occupant, @Nonnull final FMUCState.PendingAnswer pending )
     {
-        return pending.requestAuthor.equals( occupant.getUserAddress() ) && pending.requestNickname.equals( occupant.getNickname() );
+        return pending.requestAuthor.equals( occupant.getUserAddress() ) && sameNickname( pending.requestNickname, occupant.getNickname() );
     }
 
     /**
@@ -1256,7 +1426,7 @@ public class FMUCHandler
         }
         final boolean knownByFullAddress = occupantThrough( node, author ) != null;
         final boolean nicknameHeldByAnother = occupantsThrough( node ).stream()
-            .anyMatch( occupant -> parsed.nickname().equals( occupant.getNickname() ) && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) );
+            .anyMatch( occupant -> sameNickname( parsed.nickname(), occupant.getNickname() ) && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) );
         if ( knownByFullAddress || nicknameHeldByAnother ) {
             reset( inbound, request, parsed );
             return;
@@ -1290,7 +1460,7 @@ public class FMUCHandler
         inbound.confirmed( author );
         for ( final MUCOccupant stale : occupantsThrough( node ) ) {
             // The node now gives this nickname to another user: the occupant that held it is gone.
-            if ( parsed.nickname().equals( stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
+            if ( sameNickname( parsed.nickname(), stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
                 inbound.confirmed( stale.getUserAddress() );
                 room.removeRemoteOccupant( stale, null );
             }
@@ -1374,7 +1544,7 @@ public class FMUCHandler
     {
         final MUCOccupant known = occupantThrough( node, parsed.author() );
         if ( known != null ) {
-            if ( Objects.equals( known.getNickname(), parsed.nickname() ) ) {
+            if ( sameNickname( known.getNickname(), parsed.nickname() ) ) {
                 applyUpdate( known, presence, parsed );
             } else {
                 Log.debug( "(room: '{}'): Ignoring a presence of '{}' from '{}' under a new nickname: renames are not applied yet.", room.getJID(), parsed.author(), node );
@@ -1395,12 +1565,16 @@ public class FMUCHandler
     private void admit( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         final JID author = parsed.author();
+        if ( occupantsThrough( node ).size() >= MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
+            Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}': the room admits no more than {} occupants through one node.", room.getJID(), node, author, MAX_OCCUPANTS_THROUGH_ONE_NODE );
+            return;
+        }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
             if ( author.equals( occupant.getUserAddress() ) ) {
                 Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}', who is already in the room.", room.getJID(), node, author );
                 return;
             }
-            if ( parsed.nickname().equals( occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
+            if ( sameNickname( parsed.nickname(), occupant.getNickname() ) && occupant.getUserAddress() != null && !author.asBareJID().equals( occupant.getUserAddress().asBareJID() ) ) {
                 Log.debug( "(room: '{}'): Dropping the announcement by '{}' of '{}' under the nickname '{}', which another user holds.", room.getJID(), node, author, parsed.nickname() );
                 return;
             }
@@ -1600,14 +1774,46 @@ public class FMUCHandler
     }
 
     /**
-     * Sends a stanza to another node.
+     * Sends a stanza to another node: puts it in the queue of the room, in order, and has the executor send what the
+     * queue holds. Nothing is sent by the thread that holds the room's lock, so that two federated rooms cannot wait
+     * for each other's locks, and no caller has to remember to send what was queued.
      *
      * @param stanza the stanza.
      */
     private void send( @Nonnull final Packet stanza )
     {
-        Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
-        outbox.send( stanza );
+        queue.add( stanza );
+        if ( flushScheduled.compareAndSet( false, true ) ) {
+            executor.execute( this::flush );
+        }
+    }
+
+    /**
+     * Sends every stanza in the queue of the room, in order. Holds the send lock of the room, never its lock.
+     *
+     * At most one flush is scheduled for a room at a time: the flag is cleared only once the queue was found empty,
+     * and a stanza added after that schedules the next flush.
+     */
+    private void flush()
+    {
+        synchronized ( sendLock ) {
+            while ( true ) {
+                Packet stanza;
+                while ( ( stanza = queue.poll() ) != null ) {
+                    try {
+                        Log.trace( "(room: '{}'): Sending: {}", room.getJID(), stanza.toXML() );
+                        outbox.send( stanza );
+                    } catch ( final RuntimeException e ) {
+                        Log.warn( "(room: '{}'): An exception occurred while sending an FMUC stanza to '{}'.", room.getJID(), stanza.getTo(), e );
+                    }
+                }
+                flushScheduled.set( false );
+                // A stanza that was added between the last poll and clearing the flag did not schedule a flush.
+                if ( queue.isEmpty() || !flushScheduled.compareAndSet( false, true ) ) {
+                    return;
+                }
+            }
+        }
     }
 
     // ================================================================================================================
@@ -1724,6 +1930,19 @@ public class FMUCHandler
     private boolean isEnabled()
     {
         return room.isFederationEnabled() && FMUC_ENABLED.getValue();
+    }
+
+    /**
+     * Compares two nicknames as the room does: without regard to case (XEP-0045, and MUCRoom when it checks whether a
+     * nickname is in use).
+     *
+     * @param one a nickname, or null.
+     * @param other another nickname, or null.
+     * @return true when both are given and equal, ignoring case.
+     */
+    private static boolean sameNickname( @Nullable final String one, @Nullable final String other )
+    {
+        return one != null && one.equalsIgnoreCase( other );
     }
 
     /**

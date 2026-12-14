@@ -146,8 +146,10 @@ final class FMUCTicker
                 return;
             }
             final FMUCHandler handler = room.getFmucHandler();
-            handler.tick(now);
-            service.syncChatRoom(room);
+            if (handler.tick(now)) {
+                // Make the change visible to other cluster nodes; a second in which nothing was due changes nothing.
+                service.syncChatRoom(room);
+            }
             if (!handler.hasDeadlines()) {
                 rooms.remove(roomAddress);
             }

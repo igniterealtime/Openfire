@@ -16,21 +16,17 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.openfire.muc.Affiliation;
-import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.MUCOccupant;
-import org.jivesoftware.openfire.muc.MUCRoomHistory;
 import org.jivesoftware.openfire.muc.Role;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
-import org.xmpp.packet.Packet;
 import org.xmpp.packet.Presence;
 
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * What {@link FMUCHandler} needs from the room that it federates. The server uses {@link MUCRoomFMUCAdapter}, which
@@ -218,142 +214,6 @@ interface FMUCRoom
      * @return the largest number of messages that the history of the room holds.
      */
     default int getHistoryLimit() {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    // The methods below give FMUCHandler the operations of MUCRoom that it used before this interface existed. Each
-    // behaves as the method of MUCRoom of the same name. They are default methods so that an implementation other
-    // than MUCRoomFMUCAdapter need not provide them, and are removed as the methods above take over.
-
-    /**
-     * Returns the name of the room (the node-part of its address).
-     *
-     * @return the name of the room.
-     */
-    default String getName() {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Returns the domain of the MUC service that hosts the room.
-     *
-     * @return the domain of the service.
-     */
-    default String getServiceDomain() {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Returns the occupant of the room that has the given real address.
-     *
-     * @param userAddress the real (full) address of a user.
-     * @return the occupant, or null when the address is not that of an occupant.
-     */
-    default MUCOccupant getOccupantByFullJID(JID userAddress) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Sends a stanza to the room, as MUCRoom.send(Packet, MUCOccupant) does.
-     *
-     * @param packet the stanza.
-     * @param sender the occupant that sent the stanza.
-     */
-    default void send(Packet packet, MUCOccupant sender) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Changes the subject of the room, as MUCRoom.changeSubject(Message, MUCOccupant) does.
-     *
-     * @param packet the subject change.
-     * @param actor the occupant that changes the subject.
-     * @throws ForbiddenException when the occupant is not allowed to change the subject.
-     */
-    default void changeSubject(Message packet, MUCOccupant actor) throws ForbiddenException {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Returns the history of the room.
-     *
-     * @return the history of the room.
-     */
-    default MUCRoomHistory getRoomHistory() {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Returns whether a user is in the room under a nickname, as MUCRoom.alreadyJoinedWithThisNick(JID, String) does.
-     *
-     * @param realJID the real address of the user.
-     * @param nickname the nickname.
-     * @return true when the user is already in the room with that nickname.
-     */
-    default boolean alreadyJoinedWithThisNick(JID realJID, String nickname) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Creates the representation of an occupant of the room, without adding it to the room.
-     *
-     * @param nickname the nickname of the user in the room.
-     * @param role the role of the user in the room.
-     * @param affiliation the affiliation of the user in the room.
-     * @param userJid the real address of the user.
-     * @param presence the presence with which the user joins the room.
-     * @return a new occupant.
-     */
-    default MUCOccupant createOccupant(String nickname, Role role, Affiliation affiliation, JID userJid, Presence presence) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Creates the representation of the room itself as an occupant.
-     *
-     * @return a new occupant that represents the room.
-     */
-    default MUCOccupant createRoomSelfRepresentation() {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Adds an occupant to the room, as MUCRoom.addOccupant(MUCOccupant) does.
-     *
-     * @param occupant the occupant.
-     */
-    default void addOccupant(MUCOccupant occupant) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Informs the occupants of the room that an occupant joined, as
-     * MUCRoom.sendInitialPresenceToExistingOccupants(MUCOccupant) does.
-     *
-     * @param joinedOccupant the occupant that joined.
-     * @return a future that completes when the presence has been broadcast.
-     */
-    default CompletableFuture<Void> sendInitialPresenceToExistingOccupants(MUCOccupant joinedOccupant) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Informs the occupants of the room that an occupant left, as
-     * MUCRoom.sendLeavePresenceToExistingOccupants(MUCOccupant) does.
-     *
-     * @param leavingOccupant the occupant that left.
-     * @return a future that completes when the presence has been broadcast.
-     */
-    default CompletableFuture<Void> sendLeavePresenceToExistingOccupants(MUCOccupant leavingOccupant) {
-        throw new UnsupportedOperationException("Not implemented.");
-    }
-
-    /**
-     * Removes an occupant from the room, as MUCRoom.removeOccupant(MUCOccupant) does.
-     *
-     * @param occupant the occupant.
-     */
-    default void removeOccupant(MUCOccupant occupant) {
         throw new UnsupportedOperationException("Not implemented.");
     }
 }

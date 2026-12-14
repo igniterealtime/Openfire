@@ -1151,7 +1151,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private boolean canJoinRoom(@Nonnull final JID realAddress){
         boolean isOwner = owners.includes(realAddress.asBareJID());
         boolean isAdmin = admins.includes(realAddress.asBareJID());
-        return (!isDestroyed && (!hasOccupancyLimit() || isAdmin || isOwner || (getOccupantsCount() < getMaxUsers())));
+        // Occupants known through another node of a federated room (XEP-0289) are not counted: the maximum applies to the
+        // users who join this room directly.
+        final long directOccupants = occupants.stream().filter(occupant -> !occupant.isRemoteFmuc()).count();
+        return (!isDestroyed && (!hasOccupancyLimit() || isAdmin || isOwner || (directOccupants < getMaxUsers())));
     }
 
     /**

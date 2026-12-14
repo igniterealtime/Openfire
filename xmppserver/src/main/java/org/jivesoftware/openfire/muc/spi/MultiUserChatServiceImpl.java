@@ -1785,6 +1785,12 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         {
             try
             {
+                if ((userIdleKick != null || userIdlePing != null) && isKnownThroughFmucNode(occupant)) {
+                    // The activity of an occupant of another FMUC node is not seen here, and a ping would go to its
+                    // real address: idle checks are left to the node that the occupant joined (R77).
+                    continue;
+                }
+
                 if (userIdleKick != null && occupant.getLastActive().isBefore(Instant.now().minus(userIdleKick)))
                 {
                     // Kick users if 'user_idle' feature is enabled and the user has been idle for too long.
@@ -1810,6 +1816,29 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
                 Log.error(LocaleUtils.getLocalizedString("admin.error"), e);
             }
         }
+    }
+
+    /**
+     * Checks whether an occupant is known through another node of a federated room (XEP-0289), rather than having
+     * joined a room of this service directly. With FMUC switched off for the server, no room has such occupants and no
+     * room is looked up.
+     *
+     * The room is read without taking its lock: its occupant list can be read while it changes.
+     *
+     * @param occupant The occupant.
+     * @return true when the occupant is known through another FMUC node.
+     */
+    private boolean isKnownThroughFmucNode(@Nonnull final OccupantManager.Occupant occupant)
+    {
+        if (!FMUCHandler.FMUC_ENABLED.getValue()) {
+            return false;
+        }
+        final MUCRoom room = localMUCRoomManager.getLocalRooms().get(occupant.getRoomName());
+        if (room == null) {
+            return false;
+        }
+        final MUCOccupant roomOccupant = room.getOccupantByFullJID(occupant.getRealJID());
+        return roomOccupant != null && roomOccupant.isRemoteFmuc();
     }
 
     /**

@@ -660,17 +660,6 @@ final class FMUCLinkSupervisor implements Serializable
     }
 
     /**
-     * Returns the link deadline as counted from the failure or end notice, without any grace.
-     *
-     * @return the time, or null when no link deadline is set.
-     */
-    @Nullable
-    Instant getLinkDeadlineWithoutGrace()
-    {
-        return linkDeadline;
-    }
-
-    /**
      * Returns whether the link deadline has passed.
      *
      * @param now the current time.

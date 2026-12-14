@@ -19,16 +19,21 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
 
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Verifies the part of FMUC that remembers the messages a room accepted and recognises them again (R28), called
@@ -79,5 +84,44 @@ public class FMUCMessageIdentityTest
             () -> assertNotNull(byIdentity, "a message whose 'origin_id' matches a remembered one is recognised, whatever its other keys"),
             () -> assertNotNull(bySecondKey, "a message without 'origin_id' is recognised by its author's nickname, its 'id' attribute and its body together"),
             () -> assertNull(other, "a message that matches neither key is new"));
+    }
+
+    /**
+     * Counts how often the second key of a message is computed (a SHA-256 digest of its body) while an action runs.
+     */
+    private static int secondKeysComputedDuring(final Runnable action) {
+        final AtomicInteger computed = new AtomicInteger();
+        try (final MockedStatic<FMUCStanzas> ignored = mockStatic(FMUCStanzas.class, invocation -> {
+            if (invocation.getMethod().getName().equals("fallbackKey")) {
+                computed.incrementAndGet();
+            }
+            return invocation.callRealMethod();
+        })) {
+            action.run();
+        }
+        return computed.get();
+    }
+
+    @Test
+    public void secondKeyIsComputedOnceForANewMessageAndNotAtAllWhenTheIdentityMatches() {
+        // Arrange: the room knows Ben through NORTH, and its memory of messages is built.
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN.toString(), ""));
+        h.receive(h.peerMessage(NORTH, "Ben", BEN.toString(), "m-0", "earlier", UUID.randomUUID().toString()));
+        final String live = h.peerMessage(NORTH, "Ben", BEN.toString(), "m-1", "Hello", UUID.randomUUID().toString());
+        final String history = h.peerHistory(NORTH, "Ben", BEN.toString(), "m-2", "Hello again", UUID.randomUUID().toString(), FMUCTestHarness.START.minusSeconds(60));
+
+        // Act
+        final int newLive = secondKeysComputedDuring(() -> h.receive(live));
+        final int repeatedLive = secondKeysComputedDuring(() -> h.receive(live));
+        final int newHistory = secondKeysComputedDuring(() -> h.handler.messageIdentity().acceptHistory(NORTH, List.of(FMUCTestHarness.message(history))));
+        final int repeatedHistory = secondKeysComputedDuring(() -> h.handler.messageIdentity().acceptHistory(NORTH, List.of(FMUCTestHarness.message(history))));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(2, h.room.given.stream().filter(given -> "Hello".equals(given.message().getBody()) || "earlier".equals(given.message().getBody())).count(), "scenario: each live message is delivered once"),
+            () -> assertEquals(1, newLive, "the second key of a new live message must be computed once, to look it up and to remember it"),
+            () -> assertEquals(0, repeatedLive, "the second key of a live message whose identity the room remembers must not be computed"),
+            () -> assertEquals(1, newHistory, "the second key of a new history message must be computed once, to look it up and to remember it"),
+            () -> assertEquals(0, repeatedHistory, "the second key of a history message whose identity the room remembers must not be computed"));
     }
 }

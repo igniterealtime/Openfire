@@ -90,7 +90,7 @@ public class FMUCRoomAdapterTest
 
     private MultiUserChatService service;
     private MUCRoom room;
-    private MUCRoomFMUCAdapter adapter;
+    private FMUCRoom adapter;
     private final List<String> events = new ArrayList<>();
     private final MUCEventListener listener = new RecordingListener(events);
 
@@ -127,7 +127,7 @@ public class FMUCRoomAdapterTest
         // A name of its own for each test: the history of a room outlives the room object.
         room = new MUCRoom(service, "harbour-" + UUID.randomUUID());
         room.unlock(Affiliation.owner);
-        adapter = new MUCRoomFMUCAdapter(room);
+        adapter = MUCRoomFMUCAdapter.of(room, FMUCRoom.Access.GRANTED);
         MUCEventDispatcher.addListener(listener);
     }
 

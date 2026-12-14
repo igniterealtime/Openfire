@@ -17,7 +17,6 @@ package org.jivesoftware.openfire.muc.spi;
 
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
-import org.xmpp.packet.Message;
 
 import java.time.Instant;
 
@@ -40,11 +39,7 @@ public class FederationStatusStateTest
             federation.joinRequested(NOW, settings);
         }
         federation.joinCompleted(NOW);
-        final Message message = new Message();
-        message.setType(Message.Type.groupchat);
-        message.setTo(PEER);
-        message.setBody("one");
-        federation.stanzaToSend(message, NOW, settings);
+        federation.stanzaToSend(NOW);
         federation.failure("a message came back with the error 'remote-server-timeout'", NOW.plusSeconds(1), settings);
         return federation;
     }

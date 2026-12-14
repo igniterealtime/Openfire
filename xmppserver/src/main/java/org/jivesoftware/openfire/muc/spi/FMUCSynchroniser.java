@@ -467,7 +467,9 @@ class FMUCSynchroniser
                 handler.collisionReceived( outbound, stanza, parsed );
                 break;
             default:
-                Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Ignoring a stanza from '{}' while a join is in progress: {}", room.getJID(), parsed.peer(), stanza.toXML() );
+                }
                 break;
         }
     }

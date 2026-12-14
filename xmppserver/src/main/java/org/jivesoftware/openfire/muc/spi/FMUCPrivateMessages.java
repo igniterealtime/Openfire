@@ -144,7 +144,9 @@ class FMUCPrivateMessages
     {
         final MUCOccupant recipient = occupantWithNickname( message.getTo().getResource() );
         if ( recipient == null || recipient.getFmucNode() == null || sender.getUserAddress() == null || sender.getOccupantJID() == null ) {
-            Log.trace( "(room: '{}'): Not sending a private message that is not for an occupant known through another node: {}", room.getJID(), message.toXML() );
+            if ( Log.isTraceEnabled() ) {
+                Log.trace( "(room: '{}'): Not sending a private message that is not for an occupant known through another node: {}", room.getJID(), message.toXML() );
+            }
             return;
         }
         final FMUCFederation federation = handler.federationWith( recipient.getFmucNode() );
@@ -302,7 +304,9 @@ class FMUCPrivateMessages
     void returnedPrivateMessage( @Nonnull final JID node, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
     {
         if ( !( stanza instanceof Message ) || parsed.author() == null || parsed.nickname() == null ) {
-            Log.debug( "(room: '{}'): An error returned by '{}' changes nothing: {}", room.getJID(), node, stanza.toXML() );
+            if ( Log.isDebugEnabled() ) {
+                Log.debug( "(room: '{}'): An error returned by '{}' changes nothing: {}", room.getJID(), node, stanza.toXML() );
+            }
             return;
         }
         giveBack( node, (Message) stanza, parsed.nickname(), parsed.author(), true );
@@ -382,7 +386,9 @@ class FMUCPrivateMessages
                 return true;
             }
         }
-        Log.debug( "(room: '{}'): An error returned by '{}' names no occupant that it can be given to: {}", room.getJID(), node, stanza.toXML() );
+        if ( Log.isDebugEnabled() ) {
+            Log.debug( "(room: '{}'): An error returned by '{}' names no occupant that it can be given to: {}", room.getJID(), node, stanza.toXML() );
+        }
         return true;
     }
 

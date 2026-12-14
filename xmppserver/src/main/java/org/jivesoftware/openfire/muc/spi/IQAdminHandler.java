@@ -99,7 +99,7 @@ public class IQAdminHandler {
         List<Element> itemsList = element.elements("item");
         
         // A kick of an occupant known through another room of a federated room is relayed to that room, and the reply
-        // waits until the occupant has left (XEP-0289, R88). Otherwise the reply is sent once the items are handled.
+        // waits until the occupant has left (XEP-0289), as XEP-0045 section 8.2 asks. Otherwise the reply is sent once the items are handled.
         final FMUCKickAnswer answer = new FMUCKickAnswer(reply, answered -> {
             if (answered.getTo() != null) {
                 // Send a reply only if the sender of the original packet was from a real JID. (i.e. not
@@ -326,8 +326,8 @@ public class IQAdminHandler {
 
                     for (JID jid : jids) {
                         // The role of an occupant known through another node of a federated room (XEP-0289) is
-                        // governed by that node: a request to change it is refused (R40). A kick is sent to that node,
-                        // which decides whether its user leaves it, or refused when it cannot be sent (R88).
+                        // governed by that node: a request to change it is refused. A kick is sent to that node,
+                        // which decides whether its user leaves it, or refused when it cannot be sent.
                         if (!hasAffiliation && !"none".equals(target) && room.isKnownOnlyThroughFmuc(jid)) {
                             throw new NotAllowedException();
                         }

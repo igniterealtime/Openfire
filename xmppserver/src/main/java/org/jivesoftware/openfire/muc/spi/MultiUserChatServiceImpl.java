@@ -769,7 +769,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
      * that full address that joined the room directly.
      *
      * An occupant known through another node of a federated room (XEP-0289) is never returned. Its role and affiliation
-     * are what its node announced, and they give it no power in this room (R39): a stanza that reaches the room directly
+     * are what its node announced, and they give it no power in this room, since another server asserted them: a stanza that reaches the room directly
      * from its address is handled as coming from a user who is not in the room, with the affiliation that the room's
      * own lists give that address. Where no such occupant exists this returns what
      * {@link MUCRoom#getOccupantByFullJID(JID)} returns.
@@ -1823,7 +1823,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             {
                 if ((userIdleKick != null || userIdlePing != null) && fmucCoordinator.isKnownThroughFmucNode(occupant)) {
                     // The activity of an occupant of another FMUC node is not seen here, and a ping would go to its
-                    // real address: idle checks are left to the node that the occupant joined (R77).
+                    // real address: idle checks are left to the node that the occupant joined.
                     continue;
                 }
 
@@ -2249,7 +2249,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             if (room != null) {
                 Log.debug("removing chat room:" + roomName + "|" + room.getClass().getName());
                 totalChatTime += room.getChatLength();
-                // A room that is gone from this service keeps no federation state (R1).
+                // A room that is gone from this service keeps no federation state.
                 fmucCoordinator.forget(room.getJID());
             } else {
                 Log.info("No chatroom {} during removal.", roomName);
@@ -3478,7 +3478,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         }
         // TODO does this work properly when the rooms are not known on the other nodes?
 
-        // R81: federation stays off while clustering is started; the rooms of this node end their federations.
+        // Federation stays off while clustering is started, since FMUC state is held on one node only; the rooms of this
+        // node end their federations.
         fmucCoordinator.clusteringChanged();
     }
 
@@ -3524,7 +3525,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         // Send presence 'leave' for all of these users to the users that remain in the chatroom (on this node)
         makeOccupantsOnDisconnectedClusterNodesLeave(occupantsOnRemovedNodes, null);
 
-        // R81: with clustering stopped, the federation settings of the rooms apply again.
+        // With clustering stopped, the federation settings of the rooms apply again.
         fmucCoordinator.clusteringChanged();
     }
 

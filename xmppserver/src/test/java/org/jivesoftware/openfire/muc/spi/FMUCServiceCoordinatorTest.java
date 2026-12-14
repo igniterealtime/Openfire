@@ -548,6 +548,28 @@ public class FMUCServiceCoordinatorTest
     }
 
     @Test
+    public void stanzasWithAnFmucElementToTheServiceItselfAreWarnedAboutAtMostOnceAMinuteWithoutTheStanza() {
+        // Arrange: any sender can address the service itself, as often as it likes.
+        final JID service = new JID(null, "talk." + Fixtures.XMPP_DOMAIN, null);
+        final String sender = "flood-" + System.nanoTime() + ".example";
+        final List<Presence> stanzas = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            stanzas.add(FMUCTestHarness.presence("<presence from='" + sender + "/x' to='" + service + "'>"
+                + "<fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='cy@" + sender + "/phone'/><status>chosen by the sender " + i + "</status></presence>"));
+        }
+
+        // Act
+        final List<Boolean> claimed = new ArrayList<>();
+        final List<String> warnings = FMUCTestHarness.warningsLoggedDuring(() -> stanzas.forEach(stanza -> claimed.add(serviceA.getFmucCoordinator().processFmucStanza(stanza))));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(claimed.stream().allMatch(Boolean::booleanValue), "each stanza is claimed as an FMUC stanza"),
+            () -> assertTrue(warnings.size() <= 1, "a sender must not be able to fill the log: " + warnings),
+            () -> assertTrue(warnings.stream().noneMatch(line -> line.contains("chosen by the sender")), "what the sender wrote is not logged at WARN: " + warnings));
+    }
+
+    @Test
     public void joinRequestToAServerWithFmucOffIsClaimedAndNotAnsweredAsAnOrdinaryJoin() throws Exception {
         // Arrange: an Openfire peer with FMUC off for the server, whose room exists.
         final MUCRoom room = federatedRoom(serviceA, WEST);

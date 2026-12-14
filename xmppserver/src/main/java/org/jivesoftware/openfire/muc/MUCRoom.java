@@ -639,7 +639,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     /**
      * Returns whether every occupant of the room with the bare address of a user is known through another node of a
      * federated room (XEP-0289), and there is at least one. The role of such an occupant is the one its node announced:
-     * it is not changed, and the occupant is not kicked, from this room (R40).
+     * it is not changed, and the occupant is not kicked, from this room, since the node that the occupant joined decides
+     * them and the two rooms would otherwise disagree.
      *
      * @param userAddress the (real) address of the user, full or bare.
      * @return true when the user is in the room only through another node.
@@ -1513,7 +1514,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
     /**
      * Removes from the room a local occupant that a moderator of another node of a federated room (XEP-0289) kicked
-     * there, as XEP-0289 section 5.5 asks (R87). The user is sent its leave as a kick (status codes 307 and 110, the
+     * there, as XEP-0289 section 5.5 asks. The user is sent its leave as a kick (status codes 307 and 110, the
      * actor's nickname and the reason), and the other occupants of the room are shown the kick.
      *
      * Only FMUC calls this, and only for a local occupant, after it established that the kicker is a moderator of that
@@ -1554,7 +1555,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
     /**
      * Tells a local occupant, in a message from the room, that a moderator of another node of a federated room
-     * (XEP-0289) removed it there, and that this room does not carry out such a kick, so it stays here (R87).
+     * (XEP-0289) removed it there, and that this room does not carry out such a kick (by its setting, or because the
+     * occupant is an owner or admin here), so it stays here.
      *
      * @param occupant the local occupant (cannot be {@code null}).
      * @param peer the bare address of the room that the occupant was removed from (cannot be {@code null}).
@@ -1574,7 +1576,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
     /**
      * Tells a local moderator, in a message from the room, that the node of a federated room (XEP-0289) through which
-     * an occupant is known did not carry out the moderator's kick of that occupant, so it stays in the room (R88).
+     * an occupant is known did not carry out the moderator's kick of that occupant, so it stays in the room.
      *
      * @param moderator the local occupant who kicked (cannot be {@code null}).
      * @param kickedNickname the nickname of the occupant that was kicked (cannot be {@code null}).
@@ -2016,7 +2018,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         final Packet immutable = stanza.createCopy();
 
         // An occupant known through another node of a federated room (XEP-0289) is never sent anything at its real
-        // address. An IQ addressed to it is answered with 'service-unavailable' and is not relayed (R31).
+        // address. An IQ addressed to it is answered with 'service-unavailable' and is not relayed, since XEP-0289 relays only
+        // presences and messages between the rooms.
         if (stanza instanceof IQ && occupants.stream().anyMatch(MUCOccupant::isRemoteFmuc)) {
             if (((IQ) packet).isRequest()) {
                 final IQ reply = IQ.createResultIQ((IQ) packet);
@@ -2048,7 +2051,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         for (final MUCOccupant occupant : occupants) {
             if (occupant.isRemoteFmuc()) {
                 // An occupant known through another node of a federated room (XEP-0289) is reached through that node,
-                // never at its real address (R23, R30). Only a message is sent that way; anything else is not relayed.
+                // never at its real address, which belongs to another server. Only a message is sent that way; anything else is
+                // not relayed.
                 if (stanza instanceof Message) {
                     final Message toNode = (Message) immutable.createCopy();
                     toNode.setTo(occupant.getOccupantJID());
@@ -2451,7 +2455,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         for (final MUCOccupant occupant : occupants)
         {
             // The role of an occupant known through another node of a federated room (XEP-0289) is the one its node
-            // announced, and is not changed here (R40).
+            // announced, and is not changed here, so that the two rooms agree on it.
             if (occupant.isRemoteFmuc()) {
                 continue;
             }
@@ -2913,7 +2917,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     /**
      * Kicks a user from the room, as {@link #kickOccupant(JID, Affiliation, Role, JID, String, String, int)} does. When
      * the user is an occupant known through another node of a federated room (XEP-0289), the kick is relayed to that
-     * node, and the given answer to the moderator's request waits until the occupant has left (R88).
+     * node, and the given answer to the moderator's request waits until the occupant has left, as XEP-0045 section 8.2
+     * asks.
      *
      * @param userAddress the (real) JID of the occupant to change to visitor
      * @param actorJID      The JID of the actor that initiated the kick.
@@ -2932,7 +2937,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         // An occupant known through another node of a federated room (XEP-0289) is governed by that node: a moderator's
         // kick is sent to that node, which decides whether its user leaves it, and the occupant leaves this room only
-        // when that node reports it gone (R88). Its role is not changed here (R40).
+        // when that node reports it gone. Its role is not changed here, so that the two rooms agree on it.
         if (isKnownOnlyThroughFmuc(userAddress)) {
             return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status, relayedKickAnswer);
         }
@@ -2979,8 +2984,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
-     * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node
-     * (R88). The occupant stays in this room until that node reports it gone, so that the two rooms never disagree
+     * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node.
+     * The occupant stays in this room until that node reports it gone, so that the two rooms never disagree
      * when the node does not carry out the kick; the moderator is then told, in a message from the room. The given
      * answer to the moderator's request waits: it is sent with success once the occupant has left, and with
      * 'not-allowed' when the node refuses the kick or does not report the occupant gone within the link timeout
@@ -3107,7 +3112,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 // Collect all the updated presences of these roles
                 for (final MUCOccupant occupant : occupants) {
                     // The affiliation lists are stored and applied to local occupants. An occupant known through
-                    // another node of a federated room (XEP-0289) is neither removed nor relabelled (R40).
+                    // another node of a federated room (XEP-0289) is neither removed nor relabelled: that node governs it.
                     if (occupant.isRemoteFmuc()) {
                         continue;
                     }
@@ -3591,7 +3596,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
         // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
-        // not changed here (R40). ForbiddenException is the only refusal that this method declares.
+        // not changed here, so that the two rooms agree on it. ForbiddenException is the only refusal that this method
+        // declares.
         if (isKnownOnlyThroughFmuc(targetUserAddress)) {
             throw new ForbiddenException();
         }
@@ -3619,7 +3625,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
 
         // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
-        // not changed here, and it is not kicked from here (R40).
+        // not changed here, and it is not kicked from here: that node decides both.
         if (isKnownOnlyThroughFmuc(targetUserAddress)) {
             throw new NotAllowedException();
         }
@@ -3669,7 +3675,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
 
         // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
-        // not changed here, and it is not kicked from here (R40).
+        // not changed here, and it is not kicked from here: that node decides both.
         if (isKnownOnlyThroughFmuc(targetUserAddress)) {
             throw new NotAllowedException();
         }
@@ -3914,7 +3920,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             Log.debug("Room '{}' was not members-only, but now is. Kick occupants that aren't a member.", getJID());
             final Set<JID> userAddressesToKick = getOccupants().stream()
                 // An occupant known through another node of a federated room (XEP-0289) is governed by that node and is not
-                // removed from here (R40); the setting applies to the users who join this room directly.
+                // removed from here; the setting applies to the users who join this room directly.
                 .filter(mucOccupant -> !mucOccupant.isRemoteFmuc())
                 .filter(mucOccupant -> mucOccupant.getAffiliation().equals(Affiliation.none) || mucOccupant.getAffiliation().equals(Affiliation.outcast))
                 .map(MUCOccupant::getUserAddress)

@@ -31,15 +31,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies that the executor that sends FMUC stanzas never runs a task on the thread that submits it, runs the tasks
- * of all rooms one at a time in the order submitted, and can be shut down and used again.
+ * of all rooms of its service one at a time in the order submitted, and can be shut down and used again.
  *
  * @author Matthew Vivian
  */
 public class FederatedRoomSendExecutorTest
 {
+    private final FMUCSendExecutor executor = new FMUCSendExecutor("conference");
+
     @AfterEach
     public void shutdown() {
-        FMUCSendExecutor.getInstance().shutdown();
+        executor.shutdown();
     }
 
     @Test
@@ -49,7 +51,7 @@ public class FederatedRoomSendExecutorTest
         final CountDownLatch done = new CountDownLatch(1);
 
         // Act
-        FMUCSendExecutor.getInstance().execute(() -> {
+        executor.execute(() -> {
             ranOn.set(Thread.currentThread());
             done.countDown();
         });
@@ -68,7 +70,7 @@ public class FederatedRoomSendExecutorTest
         // Act
         for (int i = 0; i < 20; i++) {
             final int n = i;
-            FMUCSendExecutor.getInstance().execute(() -> {
+            executor.execute(() -> {
                 order.add(n);
                 done.countDown();
             });
@@ -84,12 +86,12 @@ public class FederatedRoomSendExecutorTest
         // Arrange
         final CountDownLatch first = new CountDownLatch(1);
         final CountDownLatch second = new CountDownLatch(1);
-        FMUCSendExecutor.getInstance().execute(first::countDown);
+        executor.execute(first::countDown);
 
         // Act
-        FMUCSendExecutor.getInstance().shutdown();
+        executor.shutdown();
         final boolean firstRan = first.getCount() == 0;
-        FMUCSendExecutor.getInstance().execute(second::countDown);
+        executor.execute(second::countDown);
 
         // Assert
         final boolean secondRan = second.await(5, TimeUnit.SECONDS);

@@ -15,9 +15,7 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
-import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.MUCRoom;
-import org.jivesoftware.openfire.muc.MultiUserChatManager;
 import org.jivesoftware.openfire.muc.MultiUserChatService;
 import org.jivesoftware.util.TaskEngine;
 import org.slf4j.Logger;
@@ -35,12 +33,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 
 /**
- * Tells the FMUC handlers of the rooms that have a deadline what the time is, once a second.
+ * Tells the FMUC handlers of the rooms of one group chat service that have a deadline what the time is, once a second.
  *
  * The deadlines themselves (a join that times out, a retry that is due, a link timeout) are kept by each room's
- * federations. A room registers here while it has one, and is dropped once it has none. One repeating task serves
- * every room of the server; it is scheduled when the first room registers and cancelled when none is left, so that a
- * server on which no room has a deadline (FMUC switched off, or no federation in progress) runs no timer.
+ * federations. A room registers here while it has one, and is dropped once it has none. Each service has a ticker of
+ * its own, owned by its FMUC coordinator (FMUCServiceCoordinator), and one repeating task serves every room of that
+ * service; it is scheduled when the first room registers and cancelled when none is left or the service shuts down,
+ * so that a service on which no room has a deadline (FMUC switched off, or no federation in progress) runs no timer.
  *
  * For each registered room the task takes the room's lock, calls {@link FMUCHandler#tick(Instant)}, makes the change
  * visible to the cluster and releases the lock.
@@ -56,7 +55,10 @@ final class FMUCTicker
      */
     private static final Duration PERIOD = Duration.ofSeconds(1);
 
-    private static final FMUCTicker INSTANCE = new FMUCTicker();
+    /**
+     * The service whose rooms are told the time.
+     */
+    private final MultiUserChatService service;
 
     /**
      * The addresses of the rooms that have a deadline.
@@ -75,22 +77,38 @@ final class FMUCTicker
      */
     private final AtomicBoolean running = new AtomicBoolean(false);
 
-    private FMUCTicker() {
+    /**
+     * Creates the ticker of a service. No task is scheduled until a room registers.
+     *
+     * @param service the service whose rooms are told the time.
+     */
+    FMUCTicker(@Nonnull final MultiUserChatService service) {
+        this.service = service;
     }
 
     /**
-     * Returns the ticker of the server.
-     *
-     * @return the ticker.
+     * Schedules the repeating task if a room is registered and none is scheduled: the service was initialised again
+     * after it shut down.
      */
-    static FMUCTicker getInstance() {
-        return INSTANCE;
+    void start() {
+        schedule();
+    }
+
+    /**
+     * Cancels the repeating task, if one is scheduled: the service shut down. The rooms stay registered; a room that
+     * registers later, or {@link #start()}, schedules the task again.
+     */
+    synchronized void stop() {
+        if (task != null) {
+            TaskEngine.getInstance().cancelScheduledTask(task);
+            task = null;
+        }
     }
 
     /**
      * Registers a room that has a deadline, so that it is told the time.
      *
-     * @param room the bare address of the room.
+     * @param room the bare address of a room of the service.
      */
     void register(@Nonnull final JID room) {
         if (rooms.add(room.asBareJID())) {
@@ -139,7 +157,10 @@ final class FMUCTicker
         }
     }
 
-    private void tickAll() {
+    /**
+     * Tells each registered room the time once. Invoked by the repeating task.
+     */
+    void tickAll() {
         if (!running.compareAndSet(false, true)) {
             Log.debug("Skipping a run of the FMUC ticker: the previous run is still in progress.");
             return;
@@ -159,12 +180,6 @@ final class FMUCTicker
     }
 
     private void tick(@Nonnull final JID roomAddress) {
-        final MultiUserChatManager manager = XMPPServer.getInstance().getMultiUserChatManager();
-        final MultiUserChatService service = manager == null ? null : manager.getMultiUserChatService(roomAddress);
-        if (service == null) {
-            rooms.remove(roomAddress);
-            return;
-        }
         final Lock lock = service.getChatRoomLock(roomAddress.getNode());
         lock.lock();
         try {

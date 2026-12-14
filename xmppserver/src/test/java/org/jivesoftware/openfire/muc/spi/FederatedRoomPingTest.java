@@ -106,7 +106,6 @@ public class FederatedRoomPingTest
     @AfterAll
     public static void stopServer() {
         FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
-        FMUCSendExecutor.getInstance().shutdown();
         Fixtures.clearExistingProperties();
     }
 
@@ -139,6 +138,7 @@ public class FederatedRoomPingTest
     @AfterEach
     public void tearDown() {
         FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+        service.getFmucCoordinator().stop();
         routed.clear();
     }
 

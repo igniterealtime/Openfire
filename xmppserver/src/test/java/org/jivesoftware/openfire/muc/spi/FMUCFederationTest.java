@@ -48,7 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * rules, with a clock that the test moves.
  *
  * A federation sends nothing itself: it is told the time and returns what must be done. Where a test lets time pass,
- * it calls tick once for every second, as the ticker of the server does, and does what the handler does with two of
+ * it calls tick once for every second, as the ticker of the service does, and does what the handler does with two of
  * the returned actions: a new join request is recorded when a retry is due, and a failed join is recorded when a join
  * timed out.
  *

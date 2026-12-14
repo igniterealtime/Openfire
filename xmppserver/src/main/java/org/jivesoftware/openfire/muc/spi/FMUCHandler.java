@@ -63,7 +63,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.Lock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -75,7 +74,8 @@ import java.util.stream.Collectors;
  * FMUC. It classifies each stanza that another node sends, applies the rules of the profile, and drives the state of
  * the room's federations: the one with the room that this room joins (its outbound peer) and those with the rooms
  * that join it. That state is held in {@link FMUCState}; deadlines are kept by each {@link FMUCFederation} and acted
- * on when {@link FMUCTicker} calls {@link #tick(Instant)}.
+ * on when the ticker of the room's service ({@link FMUCTicker}, owned by its {@link FMUCServiceCoordinator}) calls
+ * {@link #tick(Instant)}.
  *
  * Every method that changes state is to be invoked while holding the lock of the room.
  */
@@ -88,21 +88,12 @@ public class FMUCHandler
         .setDynamic(true)
         .setDefaultValue(false)
         .addListener( isEnabled -> XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatServices().forEach(
-            service -> service.getAllRoomNames().forEach(
-                name -> {
-                    final Lock lock = service.getChatRoomLock(name);
-                    lock.lock();
-                    try {
-                        final MUCRoom room = service.getChatRoom(name);
-                        room.getFmucHandler().applyConfigurationChanges();
-
-                        // Ensure that other cluster nodes see the changes applied above.
-                        service.syncChatRoom(room);
-                    } finally {
-                        lock.unlock();
-                    }
+            service -> {
+                final FMUCServiceCoordinator coordinator = FMUCServiceCoordinator.of( service );
+                if ( coordinator != null ) {
+                    coordinator.fmucSwitched();
                 }
-            )
+            }
         ))
         .build();
 
@@ -307,10 +298,10 @@ public class FMUCHandler
     private final AtomicBoolean flushScheduled = new AtomicBoolean( false );
 
     /**
-     * True when the room registers its deadlines with the ticker of the server; false for a handler that is driven by
-     * its caller (in tests).
+     * Returns the ticker with which the room registers its deadlines (that of the room's service), or null for a
+     * handler that is driven by its caller (in tests) or whose room's service has none.
      */
-    private final boolean useTicker;
+    private final Supplier<FMUCTicker> ticker;
 
     /**
      * Everything that FMUC remembers for the room.
@@ -342,8 +333,19 @@ public class FMUCHandler
         this.clock = Clock.systemUTC();
         this.settings = FMUCSettings::fromProperties;
         // Never the task engine: it runs a task that its pool refuses on the caller's thread, which holds the room's lock.
-        this.executor = FMUCSendExecutor.getInstance();
-        this.useTicker = true;
+        // The send executor and the ticker are those of the room's service, looked up when used: the room's service is
+        // known only once the room is set up.
+        this.executor = task -> {
+            final FMUCServiceCoordinator coordinator = FMUCServiceCoordinator.of( chatroom.getMUCService() );
+            if ( coordinator == null ) {
+                throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC send executor." );
+            }
+            coordinator.getSendExecutor().execute( task );
+        };
+        this.ticker = () -> {
+            final FMUCServiceCoordinator coordinator = FMUCServiceCoordinator.of( chatroom.getMUCService() );
+            return coordinator == null ? null : coordinator.getTicker();
+        };
     }
 
     /**
@@ -363,7 +365,7 @@ public class FMUCHandler
         this.clock = clock;
         this.settings = settings;
         this.executor = executor;
-        this.useTicker = false;
+        this.ticker = () -> null;
     }
 
     // ================================================================================================================
@@ -3920,18 +3922,19 @@ public class FMUCHandler
     }
 
     /**
-     * Registers the room with the ticker of the server while any of its federations has a deadline, and deregisters it
+     * Registers the room with the ticker of its service while any of its federations has a deadline, and deregisters it
      * when none has.
      */
     private void updateTicker()
     {
-        if ( !useTicker ) {
+        final FMUCTicker t = ticker.get();
+        if ( t == null ) {
             return;
         }
         if ( hasDeadlines() ) {
-            FMUCTicker.getInstance().register( room.getJID() );
+            t.register( room.getJID() );
         } else {
-            FMUCTicker.getInstance().deregister( room.getJID() );
+            t.deregister( room.getJID() );
         }
     }
 

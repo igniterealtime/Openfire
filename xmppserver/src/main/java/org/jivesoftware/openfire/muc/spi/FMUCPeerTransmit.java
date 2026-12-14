@@ -75,12 +75,15 @@ final class FMUCPeerTransmit
 
     /**
      * How many repair stanzas are written to a peer server before a probe must be answered. A relayed presence or
-     * message is about 700 bytes on the wire, so a window is about 11 KB: under two seconds of a 64 kbit/s link, which
-     * is the longest that a live stanza waits behind repair traffic already written. A smaller window would shorten
-     * that wait but cost a round trip of the link more often: with 16, the answer to a join of a room with fifty
-     * occupants and fifty messages of history costs seven round trips.
+     * message is about 700 bytes on the wire, so a window is about 6 KB: under a second of a 64 kbit/s link, which is
+     * the longest that a live stanza waits behind repair traffic already written, and about twenty seconds of a
+     * 2.4 kbit/s link. The window has to cross the slowest link well within the probe timeout (thirty seconds by
+     * default): the confirmation of a window is the progress from which the deadlines of the link are measured while
+     * a repair is under way (see FMUCLinkSupervisor), so a window that takes longer than the timeout looks like a link
+     * that has failed. A smaller window costs a round trip of the link more often: with 8, the answer to a join of a
+     * room with fifty occupants and fifty messages of history costs thirteen round trips.
      */
-    static final int WINDOW_SIZE = 16;
+    static final int WINDOW_SIZE = 8;
 
     /**
      * How many stanzas wait for one peer server at most. Live traffic is written as soon as it is handed over, so what
@@ -191,6 +194,11 @@ final class FMUCPeerTransmit
      * How many repair stanzas were written since the peer last confirmed a window. Guarded by this.
      */
     private int writtenInWindow;
+
+    /**
+     * When a repair stanza was last written, or null when none was. Guarded by this.
+     */
+    private Instant lastRepairWrittenAt;
 
     /**
      * The id of the probe that the peer is to answer before the next window is written, or null when none is
@@ -378,13 +386,23 @@ final class FMUCPeerTransmit
 
     /**
      * Returns whether the scheduler has nothing to write and nothing to wait for, so that it can be forgotten. A probe
-     * that is outstanding is waited for until it times out, so that a repair that starts meanwhile is still paced.
+     * that is outstanding is waited for until it times out, so that a repair that starts meanwhile is still paced. A
+     * window that is written in part is remembered until the probe timeout has passed since its last stanza: the
+     * thread that writes can empty the queue between two stanzas that a room hands over, and a scheduler forgotten
+     * then would start every window anew and never pace the repair.
      *
      * @return true when it is idle.
      */
     synchronized boolean isIdle()
     {
-        return queued == 0 && !draining && ( outstandingProbe == null || !clock.instant().isBefore( probeDeadline ) );
+        if ( queued != 0 || draining ) {
+            return false;
+        }
+        final Instant now = clock.instant();
+        if ( outstandingProbe != null && now.isBefore( probeDeadline ) ) {
+            return false;
+        }
+        return writtenInWindow == 0 || lastRepairWrittenAt == null || !now.isBefore( lastRepairWrittenAt.plus( settings.get().probeTimeout() ) );
     }
 
     /**
@@ -474,6 +492,11 @@ final class FMUCPeerTransmit
             probeDeadline = null;
             writtenInWindow = 0;
         }
+        if ( writtenInWindow > 0 && lastRepairWrittenAt != null && !now.isBefore( lastRepairWrittenAt.plus( settings.get().probeTimeout() ) ) ) {
+            // What was written of a window that long ago is no longer ahead of anything, as when the scheduler was
+            // forgotten meanwhile (isIdle).
+            writtenInWindow = 0;
+        }
         if ( writtenInWindow >= windowSize && localService != null ) {
             outstandingProbe = WINDOW_PROBE_ID_PREFIX + UUID.randomUUID();
             probeDeadline = now.plus( settings.get().probeTimeout() );
@@ -485,6 +508,7 @@ final class FMUCPeerTransmit
         final Packet repair = lane.poll().stanza();
         taken( true );
         writtenInWindow++;
+        lastRepairWrittenAt = now;
         if ( repair.getFrom() != null ) {
             localService = new JID( repair.getFrom().getDomain() );
         }

@@ -356,6 +356,12 @@ public final class FMUCServiceCoordinator
         }
         final JID to = iq.getTo();
         final JID from = iq.getFrom();
+        if (to != null && to.getNode() == null) {
+            // A ping to the service itself. When it is the one that another server sends after a window of repair
+            // stanzas, the sender notes that the link from that server carries a repair. It is answered as any ping.
+            transmitter.windowPingReceived(iq);
+            return false;
+        }
         if (to == null || to.getNode() == null || from == null || from.getNode() == null || from.getResource() != null) {
             return false;
         }

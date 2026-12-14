@@ -821,14 +821,13 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 // Create a new occupant for this user in this room.
                 joiningOccupant = new MUCOccupant(this, nickname, role, affiliation, realAddress, presence);
 
-                // See if we need to join a federated room. Note that this can be blocking!
-                final Future<?> join = fmucHandler.join(joiningOccupant);
+                // See if we need to join a federated room. The user is admitted at once, whatever the state of the
+                // federation (FMUC never makes a local join wait).
                 try
                 {
-                    // FIXME make this properly asynchronous, instead of blocking the thread!
-                    join.get(5, TimeUnit.MINUTES);
+                    fmucHandler.join(joiningOccupant);
                 }
-                catch ( InterruptedException | ExecutionException | TimeoutException e )
+                catch ( RuntimeException e )
                 {
                     Log.error( "An exception occurred while processing FMUC join for user '{}' in room '{}'", joiningOccupant.getUserAddress(), this.getJID(), e);
                 }
@@ -1290,6 +1289,38 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                     setEmptyDate(new Date());
                 }
             });
+    }
+
+    /**
+     * Applies a presence update that another node of a federated room (XEP-0289) announced for one of the occupants
+     * known through it: the occupant takes the new presence, role and affiliation, and the update is broadcast as an
+     * update of an occupant's presence is.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param role the role that the other node announced for the occupant (cannot be {@code null}).
+     * @param affiliation the affiliation that the other node announced for the occupant (cannot be {@code null}).
+     * @param presence the new presence, without FMUC payload (cannot be {@code null}).
+     * @return a future that completes when the update has been broadcast.
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    public CompletableFuture<Void> updateRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be updated by one: " + occupant);
+        }
+
+        // Keep the occupant identifier that this room assigned, whatever the other node sent.
+        final Presence updated = presence.createCopy();
+        updated.getElement().elements(QName.get("occupant-id", "urn:xmpp:occupant-id:0")).forEach(updated.getElement()::remove);
+        updated.getElement().addElement("occupant-id", "urn:xmpp:occupant-id:0").addAttribute("id", occupant.getOccupantId());
+
+        occupant.setPresence(updated);
+        occupant.setRole(role);
+        occupant.setAffiliation(affiliation);
+
+        return broadcastPresence(occupant.getPresence(), false, occupant);
     }
 
     /**
@@ -2638,32 +2669,55 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     public void changeSubject(Message packet, MUCOccupant actor) throws ForbiddenException {
         if ((canOccupantsChangeSubject() && actor.getRole().compareTo(Role.visitor) < 0) ||
             Role.moderator == actor.getRole()) {
-
-            // Don't let the client dictate a timestamp as if it was set by the server.
-            final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
-            clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
-
-            // Unsure that the subject's change author is the actor.
-            packet.setFrom(actor.getOccupantJID());
-            packet.setTo((JID) null);
-
-            // Set the new subject to the room
-            this.subject = packet.createCopy();
-            final Element delayElement = this.subject.addChildElement("delay", "urn:xmpp:delay");
-            delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(Instant.now()));
-            delayElement.addAttribute("from", this.getJID().toBareJID()); // XEP-0045: "If the <delay/> element is included, its 'from' attribute MUST be set to the JID of the room itself."
-
-            MUCPersistenceManager.updateRoomSubject(this);
-
-            // Notify all the occupants that the subject has changed
-            send(packet, actor);
-
-            // Fire event signifying that the room's subject has changed.
-            MUCEventDispatcher.roomSubjectChanged(getJID(), actor.getUserAddress(), packet.getSubject());
+            applySubject(packet, actor, Instant.now());
         }
         else {
             throw new ForbiddenException();
         }
+    }
+
+    /**
+     * Applies a subject change that another node of a federated room (XEP-0289) accepted from one of the occupants
+     * known through it. The change is stored as the room's subject, shown to the occupants, passed on and announced to
+     * the listeners for room events, as a local subject change is. Whether the occupant may change the subject is
+     * decided by the caller, from the role that the other node announced.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param packet the subject change, without FMUC payload (cannot be {@code null}).
+     * @param actor the remote occupant that changed the subject (cannot be {@code null}).
+     * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    public void applyFederatedSubject(@Nonnull final Message packet, @Nonnull final MUCOccupant actor, @Nonnull final Instant setAt) {
+        if (!actor.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can change the subject through one: " + actor);
+        }
+        applySubject(packet, actor, setAt);
+    }
+
+    private void applySubject(Message packet, MUCOccupant actor, Instant setAt) {
+        // Don't let the client dictate a timestamp as if it was set by the server.
+        final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
+        clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
+
+        // Unsure that the subject's change author is the actor.
+        packet.setFrom(actor.getOccupantJID());
+        packet.setTo((JID) null);
+
+        // Set the new subject to the room
+        this.subject = packet.createCopy();
+        final Element delayElement = this.subject.addChildElement("delay", "urn:xmpp:delay");
+        delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(setAt));
+        delayElement.addAttribute("from", this.getJID().toBareJID()); // XEP-0045: "If the <delay/> element is included, its 'from' attribute MUST be set to the JID of the room itself."
+
+        MUCPersistenceManager.updateRoomSubject(this);
+
+        // Notify all the occupants that the subject has changed
+        send(packet, actor);
+
+        // Fire event signifying that the room's subject has changed.
+        MUCEventDispatcher.roomSubjectChanged(getJID(), actor.getUserAddress(), packet.getSubject());
     }
 
     /**

@@ -19,6 +19,7 @@ import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.HistoryStrategy;
+import org.jivesoftware.openfire.muc.MUCEventDispatcher;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomHistory;
@@ -32,6 +33,7 @@ import javax.annotation.Nonnull;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -105,7 +107,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void updateRemoteOccupant(MUCOccupant occupant, Role role, Affiliation affiliation, Presence presence) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.updateRemoteOccupant(occupant, role, affiliation, presence);
     }
 
     @Override
@@ -125,7 +127,10 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void deliverFederatedMessage(Message message, MUCOccupant author) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // Broadcast locally, store in the history and conversation log and pass on, as MUCRoom.send does for any
+        // message, then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).
+        room.send(message, author);
+        MUCEventDispatcher.messageReceived(room.getJID(), author.getUserAddress(), author.getNickname(), message);
     }
 
     @Override
@@ -135,7 +140,23 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public boolean applyFederatedSubject(Message subject, Instant stamp) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        // The subject comes from the occupant address, in the local room, of the remote occupant that set it.
+        final JID from = subject.getFrom();
+        MUCOccupant actor = null;
+        if (from != null && from.getResource() != null) {
+            for (final MUCOccupant occupant : room.getOccupants()) {
+                if (occupant.isRemoteFmuc() && from.equals(occupant.getOccupantJID())) {
+                    actor = occupant;
+                    break;
+                }
+            }
+        }
+        if (actor == null) {
+            return false;
+        }
+        final String before = room.getSubject();
+        room.applyFederatedSubject(subject, actor, stamp);
+        return !Objects.equals(before, subject.getSubject());
     }
 
     @Override

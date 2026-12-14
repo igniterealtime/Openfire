@@ -34,10 +34,15 @@ import org.xmpp.packet.Presence;
 import javax.annotation.Nonnull;
 import java.text.ParseException;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * The wire format of Federated MUC (XEP-0289) as Openfire sends and reads it: every element and attribute of the
@@ -58,6 +63,16 @@ final class FMUCStanzas
      * Qualified name of the element that denotes FMUC functionality, as specified by XEP-0289.
      */
     static final QName FMUC = QName.get("fmuc", "http://isode.com/protocol/fmuc");
+
+    /**
+     * Namespace of the delayed-delivery element (XEP-0203), also used by the legacy 'x' element of the XEP's examples.
+     */
+    private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
+
+    /**
+     * The form of a UUID, which an 'origin_id' must have to be read (R28).
+     */
+    private static final Pattern UUID_FORM = Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private FMUCStanzas() {
     }
@@ -165,7 +180,241 @@ final class FMUCStanzas
      * @return the parsed representation of the stanza (never null).
      */
     static Parsed parse(Packet stanza, Instant now) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        if (stanza == null) {
+            return malformed(null, "there is no stanza");
+        }
+        try {
+            return doParse(stanza);
+        } catch (RuntimeException e) {
+            return malformed(null, "the stanza cannot be read: " + e.getMessage());
+        }
+    }
+
+    private static Parsed doParse(@Nonnull final Packet stanza) {
+        final JID from = stanza.getFrom();
+        final JID peer = from == null ? null : from.asBareJID();
+
+        if (stanza instanceof IQ) {
+            return new Parsed(Kind.IQ, peer, null, null, null, null, null, null, false, false, null, null, null, null, null);
+        }
+
+        if (from == null || from.getNode() == null) {
+            return malformed(peer, "the stanza is not from a room (its sender has no node-part)");
+        }
+
+        final Element element = stanza.getElement();
+        final List<Element> fmucs = element.elements(FMUC);
+        final Element fmuc = fmucs.size() == 1 ? fmucs.get(0) : null;
+
+        if (isError(stanza)) {
+            final PacketError.Condition condition = stanza.getError() == null ? null : stanza.getError().getCondition();
+            final JID author = fmuc == null ? null : readAddress(fmuc.attributeValue("from"));
+            if (stanza instanceof Presence && condition == PacketError.Condition.conflict && author != null) {
+                return new Parsed(Kind.COLLISION, peer, author, from.getResource(), null, null, null, null, false, false, null, null, null, condition, null);
+            }
+            return new Parsed(Kind.ERROR, peer, author, from.getResource(), null, null, null, null, false, false, null, null, null, condition, null);
+        }
+
+        if (fmucs.isEmpty()) {
+            return malformed(peer, "the stanza has no 'fmuc' element");
+        }
+        if (fmucs.size() > 1) {
+            return malformed(peer, "the stanza has more than one 'fmuc' element");
+        }
+
+        final Instant stamp = readInstant(fmuc.attributeValue("sync_stamp"));
+        final String fromValue = fmuc.attributeValue("from");
+        final JID author = readAddress(fromValue);
+        if (fromValue != null && author == null) {
+            return malformed(peer, "the 'from' attribute of the 'fmuc' element is not a valid address");
+        }
+
+        if (stanza instanceof Presence) {
+            return parsePresence((Presence) stanza, fmuc, peer, author, stamp);
+        }
+        if (stanza instanceof Message) {
+            return parseMessage((Message) stanza, fmuc, peer, author, stamp);
+        }
+        return malformed(peer, "the stanza is of an unknown kind");
+    }
+
+    private static Parsed parsePresence(@Nonnull final Presence presence, @Nonnull final Element fmuc, @Nonnull final JID peer, final JID author, final Instant stamp) {
+        final JID from = presence.getFrom();
+        final Presence.Type type = presence.getType();
+        if (type != null && type != Presence.Type.unavailable) {
+            return malformed(peer, "a presence of type '" + type + "' is not one of the forms of the wire format");
+        }
+
+        if (fmuc.element("reject") != null) {
+            return new Parsed(Kind.REJECT, peer, author, from.getResource(), null, null, stamp, null, false, false, null, null, fmuc.elementText("reject"), null, null);
+        }
+        if (from.getResource() == null) {
+            if (fmuc.element("left") != null || fmuc.element("stop") != null) {
+                return new Parsed(Kind.END_NOTICE, peer, author, null, null, null, stamp, null, false, false, null, null, null, null, null);
+            }
+            return malformed(peer, "a presence from the bare address of a room is neither a refusal nor an end notice");
+        }
+        if (author == null) {
+            return malformed(peer, "the 'fmuc' element of an occupant's presence has no 'from' attribute");
+        }
+
+        final Element mucUserItem = mucUserItem(presence);
+        final Affiliation affiliation = readAffiliation(mucUserItem);
+        final boolean unavailable = type == Presence.Type.unavailable;
+        Role role = readRole(mucUserItem);
+        if (role == null || (role == Role.none && !unavailable)) {
+            role = Role.participant;
+        }
+
+        final Element muc = presence.getElement().element(QName.get("x", "http://jabber.org/protocol/muc"));
+        if (muc != null && !unavailable) {
+            final boolean initial = "true".equals(fmuc.attributeValue("initial"));
+            final HistoryRequest history = muc.element("history") == null ? null : new HistoryRequest(muc);
+            return new Parsed(Kind.JOIN_REQUEST, peer, author, from.getResource(), role, affiliation, stamp, null, initial, false, null, history, null, null, null);
+        }
+        if (unavailable && hasStatusCode(presence, "303")) {
+            return new Parsed(Kind.NICK_CHANGE, peer, author, from.getResource(), role, affiliation, stamp, null, false, false, null, null, null, null, null);
+        }
+        final Kind kind = unavailable ? Kind.PRESENCE_UNAVAILABLE : Kind.PRESENCE_AVAILABLE;
+        return new Parsed(kind, peer, author, from.getResource(), role, affiliation, stamp, null, false, false, null, null, null, null, null);
+    }
+
+    private static Parsed parseMessage(@Nonnull final Message message, @Nonnull final Element fmuc, @Nonnull final JID peer, final JID author, final Instant stamp) {
+        final JID from = message.getFrom();
+        final Element delay = delayElement(message);
+        final boolean delayed = delay != null;
+        final Instant delayStamp = delayed ? readInstant(delay.attributeValue("stamp")) : null;
+        final String originId = readOriginId(fmuc);
+
+        if (message.getType() == Message.Type.groupchat) {
+            if (message.getElement().element("body") != null) {
+                if (from.getResource() == null) {
+                    return malformed(peer, "a groupchat message from the bare address of a room names no author");
+                }
+                if (author == null) {
+                    return malformed(peer, "the 'fmuc' element of a message has no 'from' attribute");
+                }
+                return new Parsed(Kind.MESSAGE, peer, author, from.getResource(), null, null, stamp, originId, false, delayed, delayStamp, null, null, null, null);
+            }
+            if (message.getElement().element("subject") != null) {
+                if (from.getResource() != null && author == null) {
+                    return malformed(peer, "the 'fmuc' element of an occupant's subject change has no 'from' attribute");
+                }
+                return new Parsed(Kind.SUBJECT, peer, author, from.getResource(), null, null, stamp, null, false, delayed, delayStamp, null, null, null, null);
+            }
+            return malformed(peer, "a groupchat message without body or subject");
+        }
+
+        final JID to = message.getTo();
+        if (to != null && to.getResource() != null && from.getResource() != null && message.getElement().element("body") != null) {
+            if (author == null) {
+                return malformed(peer, "the 'fmuc' element of a private message has no 'from' attribute");
+            }
+            return new Parsed(Kind.PRIVATE_MESSAGE, peer, author, from.getResource(), null, null, stamp, null, false, delayed, delayStamp, null, null, null, null);
+        }
+        return malformed(peer, "a message of type '" + message.getType() + "' is not one of the forms of the wire format");
+    }
+
+    private static Parsed malformed(final JID peer, @Nonnull final String reason) {
+        return new Parsed(Kind.MALFORMED, peer, null, null, null, null, null, null, false, false, null, null, null, null, reason);
+    }
+
+    private static boolean isError(@Nonnull final Packet stanza) {
+        if (stanza instanceof Presence) {
+            return ((Presence) stanza).getType() == Presence.Type.error;
+        }
+        if (stanza instanceof Message) {
+            return ((Message) stanza).getType() == Message.Type.error;
+        }
+        return false;
+    }
+
+    private static Element mucUserItem(@Nonnull final Presence presence) {
+        final Element mucUser = presence.getElement().element(QName.get("x", "http://jabber.org/protocol/muc#user"));
+        return mucUser == null ? null : mucUser.element("item");
+    }
+
+    private static boolean hasStatusCode(@Nonnull final Presence presence, @Nonnull final String code) {
+        final Element mucUser = presence.getElement().element(QName.get("x", "http://jabber.org/protocol/muc#user"));
+        if (mucUser == null) {
+            return false;
+        }
+        for (final Element status : mucUser.elements("status")) {
+            if (code.equals(status.attributeValue("code"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Role readRole(final Element item) {
+        final String value = item == null ? null : item.attributeValue("role");
+        if (value == null) {
+            return null;
+        }
+        for (final Role role : Role.values()) {
+            if (role.toString().equals(value)) {
+                return role;
+            }
+        }
+        return null;
+    }
+
+    private static Affiliation readAffiliation(final Element item) {
+        final String value = item == null ? null : item.attributeValue("affiliation");
+        if (value != null) {
+            for (final Affiliation affiliation : Affiliation.values()) {
+                if (affiliation.toString().equals(value)) {
+                    return affiliation;
+                }
+            }
+        }
+        return Affiliation.none;
+    }
+
+    private static Element delayElement(@Nonnull final Message message) {
+        final Element delay = message.getChildElement("delay", DELAY_NAMESPACE);
+        return delay != null ? delay : message.getChildElement("x", DELAY_NAMESPACE);
+    }
+
+    /**
+     * Reads an address, returning null when the value is missing or is not a valid address.
+     */
+    private static JID readAddress(final String value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        try {
+            final JID address = new JID(value);
+            if (address.getDomain() == null || address.getDomain().isEmpty() || address.getDomain().contains("@")) {
+                return null;
+            }
+            if (value.contains("@") && (address.getNode() == null || address.getNode().isEmpty())) {
+                return null;
+            }
+            return address;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Reads a XEP-0082 date and time, returning null when the value is missing or cannot be parsed (R49).
+     */
+    private static Instant readInstant(final String value) {
+        if (value == null || value.isEmpty()) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant();
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static String readOriginId(@Nonnull final Element fmuc) {
+        final String value = fmuc.attributeValue("origin_id");
+        return value != null && UUID_FORM.matcher(value).matches() ? value : null;
     }
 
     /**
@@ -227,8 +476,18 @@ final class FMUCStanzas
      * @param <S> the type of stanza.
      * @return an enriched copy of the stanza.
      */
+    @SuppressWarnings("unchecked")
     static <S extends Packet> S enrich(S stanza, JID author, Instant stamp, String originIdOrNull) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        final S result = strip(stanza);
+        final Element fmuc = result.getElement().addElement(FMUC);
+        fmuc.addAttribute("from", author.toString());
+        if (stamp != null) {
+            fmuc.addAttribute("sync_stamp", XMPPDateTimeFormat.format(Date.from(stamp)));
+        }
+        if (originIdOrNull != null && result instanceof Message) {
+            fmuc.addAttribute("origin_id", originIdOrNull);
+        }
+        return result;
     }
 
     /**

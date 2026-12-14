@@ -588,6 +588,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * Returns the occupant data of a given user in the room by his full JID or {@code null}
      * if no occupant data was found for the specified user.
      *
+     * An occupant is one session of a user on one route into the room: it joined the room directly, or it is known
+     * through another node of a federated room (XEP-0289). A full address can therefore have more than one occupant: the
+     * one that joined directly, and one for each node that announced the same address. The occupant that joined
+     * directly is the one that the address names, since the address itself reached this room; an occupant known
+     * through a node is returned only when the address has no occupant that joined directly.
+     *
      * @param userAddress The full JID of the user you'd like to obtain.
      * @return The user's occupant data in the room or null if not found.
      */
@@ -596,14 +602,16 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         final List<MUCOccupant> filteredOccupants = occupants.stream()
             .filter(occupant -> occupant.getUserAddress().equals(userAddress))
             .collect(Collectors.toList());
-
-        switch (filteredOccupants.size()) {
-            case 0: return null;
-            default:
-                Log.warn("Room '{}' has more than one occupant with full JID '{}'!", getJID(), userAddress);
-                // Intended fall-through: return the first one.
-            case 1: return filteredOccupants.iterator().next();
+        if (filteredOccupants.isEmpty()) {
+            return null;
         }
+        final List<MUCOccupant> joinedDirectly = filteredOccupants.stream()
+            .filter(occupant -> !occupant.isRemoteFmuc())
+            .collect(Collectors.toList());
+        if (joinedDirectly.size() > 1) {
+            Log.warn("Room '{}' has more than one occupant with full JID '{}'!", getJID(), userAddress);
+        }
+        return joinedDirectly.isEmpty() ? filteredOccupants.get(0) : joinedDirectly.get(0);
     }
 
     /**
@@ -659,12 +667,14 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             return null;
         }
 
-        final MUCOccupant fullJidOccupant = occupants.stream().filter(occupant -> occupant.getUserAddress().equals(userAddress)).findAny().orElse(null);
+        // The occupant that joined directly, when the address has one (see getOccupantByFullJID).
+        final MUCOccupant fullJidOccupant = getOccupantByFullJID(userAddress);
         if (fullJidOccupant != null) {
             return fullJidOccupant.getNickname();
         }
 
-        final MUCOccupant bareJidOccupant = occupants.stream().filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress)).findAny().orElse(null);
+        final MUCOccupant bareJidOccupant = occupants.stream().filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress))
+            .min(Comparator.comparing(MUCOccupant::isRemoteFmuc)).orElse(null);
         if (bareJidOccupant != null) {
             return bareJidOccupant.getNickname();
         }
@@ -1028,6 +1038,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     /**
      * Checks if the nickname that the user attempts to use is already used by someone else in the room.
      *
+     * A nickname is held by one user on one route into the room: the sessions with which a user joined the room
+     * directly share it, and so do the sessions of a user that one node of a federated room (XEP-0289) announced. It is
+     * never shared between an occupant that joined directly and one known through a node, whatever their addresses:
+     * another server asserted the address of the latter, so sharing would let that server speak under the nickname of
+     * the user who joins here and receive the private messages sent to it.
+     *
      * @param realAddress The address of the user that attempts to join.
      * @param nickname The nickname that the user is attempting to use
      * @throws UserAlreadyExistsException when joining is prevented by virtue of someone else in the room using the nickname.
@@ -1035,7 +1051,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private void checkJoinRoomPreconditionNicknameInUse(@Nonnull final JID realAddress, @Nonnull String nickname) throws UserAlreadyExistsException
     {
         final JID bareJID = realAddress.asBareJID();
-        final boolean canJoin = occupants.stream().noneMatch(occupant -> !occupant.getUserAddress().asBareJID().equals(bareJID) && occupant.getNickname().equalsIgnoreCase(nickname));
+        final boolean canJoin = occupants.stream().noneMatch(occupant -> occupant.getNickname().equalsIgnoreCase(nickname)
+            && (occupant.isRemoteFmuc() || !occupant.getUserAddress().asBareJID().equals(bareJID)));
         Log.trace( "{} Room join precondition 'nickname in use': User '{}' {} join room '{}'.", canJoin ? "PASS" : "FAIL", realAddress, canJoin ? "can" : "cannot", this.getJID() );
         if (!canJoin) {
             throw new UserAlreadyExistsException( "Someone else in the room uses the nickname that you want to use." );
@@ -1151,7 +1168,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private boolean canJoinRoom(@Nonnull final JID realAddress){
         boolean isOwner = owners.includes(realAddress.asBareJID());
         boolean isAdmin = admins.includes(realAddress.asBareJID());
-        return (!isDestroyed && (!hasOccupancyLimit() || isAdmin || isOwner || (getOccupantsCount() < getMaxUsers())));
+        // Occupants known through another node of a federated room (XEP-0289) are not counted: the maximum applies to the
+        // users who join this room directly.
+        final long directOccupants = occupants.stream().filter(occupant -> !occupant.isRemoteFmuc()).count();
+        return (!isDestroyed && (!hasOccupancyLimit() || isAdmin || isOwner || (directOccupants < getMaxUsers())));
     }
 
     /**
@@ -3175,6 +3195,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         try {
             kickedOccupants = getOccupantsByNickname(kickPresence.getFrom().getResource());
             for (MUCOccupant kickedOccupant : kickedOccupants) {
+                // An occupant known through another node of a federated room (XEP-0289) leaves this room only when
+                // that node reports it gone: it is never removed, nor sent anything at its real address, here.
+                if (kickedOccupant.isRemoteFmuc()) {
+                    continue;
+                }
                 final Element item =  kickPresence.getChildElement("x", "http://jabber.org/protocol/muc#user").element("item");
 
                 // Add the reason why the user was kicked

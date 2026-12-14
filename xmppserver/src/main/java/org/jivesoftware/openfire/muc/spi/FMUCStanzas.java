@@ -19,7 +19,6 @@ import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.HistoryRequest;
-import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.slf4j.Logger;
@@ -32,7 +31,6 @@ import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
-import java.text.ParseException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -68,6 +66,12 @@ final class FMUCStanzas
      * Namespace of the delayed-delivery element (XEP-0203), also used by the legacy 'x' element of the XEP's examples.
      */
     private static final String DELAY_NAMESPACE = "urn:xmpp:delay";
+
+    /**
+     * Characters that end a line in some log viewers although they are not control characters.
+     */
+    private static final char LINE_SEPARATOR = (char) 0x2028;
+    private static final char PARAGRAPH_SEPARATOR = (char) 0x2029;
 
     /**
      * The namespace of the element that marks a presence as a request to join a room (XEP-0045).
@@ -279,7 +283,7 @@ final class FMUCStanzas
         final Element muc = presence.getElement().element(QName.get("x", "http://jabber.org/protocol/muc"));
         if (muc != null && !unavailable) {
             final boolean initial = "true".equals(fmuc.attributeValue("initial"));
-            final HistoryRequest history = muc.element("history") == null ? null : new HistoryRequest(muc);
+            final HistoryRequest history = muc.element("history") == null ? null : readHistoryRequest(muc);
             return new Parsed(Kind.JOIN_REQUEST, peer, author, from.getResource(), role, affiliation, stamp, null, initial, false, null, history, null, null, null);
         }
         if (unavailable && hasStatusCode(presence, "303")) {
@@ -323,6 +327,60 @@ final class FMUCStanzas
             return new Parsed(Kind.PRIVATE_MESSAGE, peer, author, from.getResource(), null, null, stamp, null, false, delayed, delayStamp, null, null, null, null);
         }
         return malformed(peer, "a message of type '" + message.getType() + "' is not one of the forms of the wire format");
+    }
+
+    /**
+     * Reads the 'history' element of a join request without logging an error for a value that cannot be read (R43,
+     * R72): a 'since' time that cannot be parsed, or that a date cannot hold, is left out, so that the request asks for
+     * all history, and this is logged at DEBUG. The other attributes are read as for a user's join, which ignores a
+     * value that is not a number.
+     */
+    private static HistoryRequest readHistoryRequest(@Nonnull final Element muc) {
+        final Element copy = muc.createCopy();
+        final Element history = copy.element("history");
+        final String since = history.attributeValue("since");
+        if (since != null) {
+            final Instant instant = readInstant(since);
+            String normalised = null;
+            if (instant != null) {
+                try {
+                    normalised = XMPPDateTimeFormat.format(Date.from(instant));
+                } catch (RuntimeException e) {
+                    normalised = null;
+                }
+            }
+            if (normalised == null) {
+                Log.debug("Ignoring the 'since' value of the history requested in an FMUC join request, as it is not a date and time that can be read: {}", printable(since, 100));
+                history.remove(history.attribute("since"));
+            } else {
+                history.addAttribute("since", normalised);
+            }
+        }
+        return new HistoryRequest(copy);
+    }
+
+    /**
+     * Returns text that another node supplied in a form that is safe to log and to keep: control characters (line
+     * breaks among them, which would let the text forge log lines) are replaced by spaces, and text longer than the
+     * given length is cut short.
+     *
+     * @param text the text, or null.
+     * @param maxLength the largest number of characters to keep.
+     * @return the safe text, or null when there was none.
+     */
+    static String printable(final String text, final int maxLength) {
+        if (text == null) {
+            return null;
+        }
+        final StringBuilder result = new StringBuilder(Math.min(text.length(), maxLength + 1));
+        for (int i = 0; i < text.length() && result.length() < maxLength; i++) {
+            final char c = text.charAt(i);
+            result.append(Character.isISOControl(c) || c == LINE_SEPARATOR || c == PARAGRAPH_SEPARATOR ? ' ' : c);
+        }
+        if (text.length() > maxLength) {
+            result.append("...");
+        }
+        return result.toString();
     }
 
     private static Parsed malformed(final JID peer, @Nonnull final String reason) {
@@ -636,39 +694,6 @@ final class FMUCStanzas
      * @return A copy of the stanza, with an added FMUC child element.
      */
     @SuppressWarnings("unchecked")
-    static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull MUCOccupant sender )
-    {
-        // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
-        final S result = (S) stanza.createCopy();
-
-        final Element fmuc = result.getElement().element(FMUC);
-        if ( fmuc != null ) {
-            return result;
-        }
-
-        final JID from;
-        if ( sender.getOccupantJID().getResource() == null ) {
-            // This role represents the room itself as the sender. Rooms do not have a 'user' address.
-            from = sender.getOccupantJID();
-        } else {
-            from = sender.getUserAddress();
-        }
-        result.getElement().addElement( FMUC ).addAttribute( "from", from.toString() );
-
-        return result;
-    }
-
-    /**
-     * Adds an FMUC child element to the stanza, if such an element does not yet exist.
-     *
-     * This method provides the functionally opposite implementation of {@link #strip(Packet)}.
-     *
-     * @param stanza The stanza to which an FMUC child element is to be added.
-     * @param sender Representation of the originator of the stanza.
-     * @param <S> Type of stanza
-     * @return A copy of the stanza, with an added FMUC child element.
-     */
-    @SuppressWarnings("unchecked")
     static <S extends Packet> S enrichWithFMUCElement( @Nonnull S stanza, @Nonnull JID sender )
     {
         // Defensive copy - ensure that the original stanza (that might be routed locally) is not modified).
@@ -682,117 +707,6 @@ final class FMUCStanzas
         result.getElement().addElement( FMUC ).addAttribute( "from", sender.toString() );
 
         return result;
-    }
-
-    /**
-     * Creates a stanza that represents a room 'join' in a MUC room.
-     *
-     * @param occupantData Representation of the (local) user that caused the join to be initiated.
-     * @param canAnyoneDiscoverJID false when the room is semi-anonymous.
-     * @return A presence stanza, without addresses and without FMUC child element.
-     */
-    static Presence generateJoinStanza( @Nonnull MUCOccupant occupantData, final boolean canAnyoneDiscoverJID )
-    {
-        final Presence joinStanza = new Presence();
-        joinStanza.getElement().addElement(QName.get("x", "http://jabber.org/protocol/muc"));
-        final Element mucUser = joinStanza.getElement().addElement(QName.get("x", "http://jabber.org/protocol/muc#user"));
-        final Element mucUserItem = mucUser.addElement("item");
-        mucUserItem.addAttribute("affiliation", occupantData.getAffiliation().toString());
-        mucUserItem.addAttribute("role", occupantData.getRole().toString());
-
-        // Don't include the occupant's JID if the room is semi-anon and the new occupant is not a moderator
-        if (!canAnyoneDiscoverJID) {
-            if (Role.moderator == occupantData.getRole()) {
-                mucUserItem.addAttribute("jid", occupantData.getUserAddress().toString());
-            }
-            else {
-                mucUserItem.addAttribute("jid", null);
-            }
-        }
-
-        return joinStanza;
-    }
-
-    /**
-     * Creates the stanza with which a joined node informs a joining node that it has left the FMUC node set.
-     *
-     * @param fromRoom The address of the local room.
-     * @param toRoom The address of the joining node.
-     * @param addressToFirst true to set the 'to' address before the 'from' address, false for the opposite order. This
-     *                       only affects the order of the attributes in the XML representation of the stanza.
-     * @return A presence stanza with an FMUC child element that contains a 'left' element.
-     */
-    static Presence left( @Nonnull final JID fromRoom, @Nonnull final JID toRoom, final boolean addressToFirst )
-    {
-        final Presence left = new Presence();
-        if ( addressToFirst ) {
-            left.setTo(toRoom);
-            left.setFrom(fromRoom);
-        } else {
-            left.setFrom(fromRoom);
-            left.setTo(toRoom);
-        }
-        left.getElement().addElement(FMUC).addElement("left");
-        return left;
-    }
-
-    /**
-     * Checks if a stanza is a 'left' notification.
-     *
-     * @param stanza An FMUC stanza.
-     * @return true if the stanza is a presence stanza of which the FMUC child element contains a 'left' element.
-     */
-    static boolean isFMUCLeft( @Nonnull final Packet stanza )
-    {
-        return stanza instanceof Presence && stanza.getElement().element(FMUC).element("left") != null;
-    }
-
-    /**
-     * Creates the stanza with which a joining node informs a joined node that an occupant, which the joining node
-     * contributed to the FMUC set, left the room.
-     *
-     * @param occupantToLeave The occupant.
-     * @param peer The address of the joined node.
-     * @return A presence stanza with an FMUC child element.
-     */
-    static Presence generateLeaveStanza( @Nonnull final MUCOccupant occupantToLeave, @Nonnull final JID peer )
-    {
-        final Presence leave = occupantToLeave.getPresence(); // This returns a copy. Modifications will not be applied to the original.
-        leave.setType(Presence.Type.unavailable);
-        leave.setTo(new JID(peer.getNode(), peer.getDomain(), occupantToLeave.getNickname()));
-        leave.setFrom(occupantToLeave.getOccupantJID());
-
-        // Change (or add) presence information about roles and affiliations
-        Element childElement = leave.getChildElement("x", "http://jabber.org/protocol/muc#user");
-        if ( childElement == null )
-        {
-            childElement = leave.addChildElement("x", "http://jabber.org/protocol/muc#user");
-        }
-        Element item = childElement.element("item");
-        if ( item == null )
-        {
-            item = childElement.addElement("item");
-        }
-        item.addAttribute("role", "none");
-
-        return enrichWithFMUCElement(leave, occupantToLeave.getReportedFmucAddress() != null ? occupantToLeave.getReportedFmucAddress() : occupantToLeave.getUserAddress());
-    }
-
-    /**
-     * Creates a stanza that represents an occupant, which joined through a remote node that is now presumably
-     * disconnected, leaving the room.
-     *
-     * @param occupantData The occupant.
-     * @return A presence stanza with an FMUC child element.
-     */
-    static Presence generateDisconnectLeaveStanza( @Nonnull final MUCOccupant occupantData )
-    {
-        final Presence leave = new Presence();
-        leave.setType(Presence.Type.unavailable);
-        leave.setTo(occupantData.getOccupantJID());
-        leave.setFrom(occupantData.getUserAddress());
-        leave.setStatus("FMUC node disconnect");
-        return enrichWithFMUCElement( leave, occupantData.getReportedFmucAddress() );
     }
 
     /**
@@ -834,103 +748,6 @@ final class FMUCStanzas
 
         final JID userJID = new JID( fromValue );
         return userJID;
-    }
-
-    /**
-     * Reads the role from the presence of an occupant on another FMUC node, using a default when none can be read.
-     *
-     * @param presence The presence stanza.
-     * @return The role in the stanza, or 'participant'.
-     */
-    static Role parseRole( @Nonnull final Presence presence )
-    {
-        final Element mucUser = presence.getElement().element(QName.get("x","http://jabber.org/protocol/muc#user"));
-        Role role;
-        if ( mucUser != null && mucUser.element("item") != null && mucUser.element("item").attributeValue("role") != null ) {
-            try {
-                role = Role.valueOf(mucUser.element("item").attributeValue("role"));
-            } catch ( IllegalArgumentException e ) {
-                Log.info( "Cannot parse role as received in FMUC join, using default role instead: {}", presence, e );
-                role = Role.participant;
-            }
-        } else {
-            Log.info( "Cannot parse role as received in FMUC join, using default role instead: {}", presence );
-            role = Role.participant;
-        }
-        return role;
-    }
-
-    /**
-     * Reads the affiliation from the presence of an occupant on another FMUC node, using a default when none can be
-     * read.
-     *
-     * @param presence The presence stanza.
-     * @return The affiliation in the stanza, or 'none'.
-     */
-    static Affiliation parseAffiliation( @Nonnull final Presence presence )
-    {
-        final Element mucUser = presence.getElement().element(QName.get("x","http://jabber.org/protocol/muc#user"));
-        Affiliation affiliation;
-        if ( mucUser != null && mucUser.element("item") != null && mucUser.element("item").attributeValue("affiliation") != null ) {
-            try {
-                affiliation = Affiliation.valueOf(mucUser.element("item").attributeValue("affiliation"));
-            } catch ( IllegalArgumentException e ) {
-                Log.info( "Cannot parse affiliation as received in FMUC join, using default role instead: {}", presence, e );
-                affiliation = Affiliation.none;
-            }
-        } else {
-            Log.info( "Cannot parse affiliation as received in FMUC join, using default role instead: {}", presence );
-            affiliation = Affiliation.none;
-        }
-        return affiliation;
-    }
-
-    /**
-     * Reads the original time of a history message that was received as part of an FMUC join.
-     *
-     * @param message The history message.
-     * @return The value of the 'stamp' attribute of the delay element, or null when there is none that can be parsed.
-     */
-    static Date parseDelayStamp( @Nonnull final Message message )
-    {
-        Date sentDate;
-        final Element delay = message.getChildElement("delay", "urn:xmpp:delay");
-        if (delay != null) {
-            final String stamp = delay.attributeValue("stamp");
-            try {
-                sentDate = new XMPPDateTimeFormat().parseString(stamp);
-            } catch (ParseException e) {
-                Log.warn("Cannot parse 'stamp' from delay element in message as received in FMUC join: {}", message, e);
-                sentDate = null;
-            }
-        } else {
-            sentDate = null;
-            Log.warn("Missing delay element in message received in FMUC join: {}", message);
-        }
-        return sentDate;
-    }
-
-    /**
-     * Creates the stanza with which a joined node informs a joining node of one of its occupants, when it accepts a
-     * join request.
-     *
-     * @param occupant The occupant.
-     * @param joiningPeer The address of the joining node.
-     * @return A presence stanza with an FMUC child element.
-     */
-    static Presence generateOccupantPresence( @Nonnull final MUCOccupant occupant, @Nonnull final JID joiningPeer )
-    {
-        // TODO can we use occupant.getPresence() for this?
-        // TODO do we need to worry about who we're exposing data to?
-        final Presence presence = new Presence();
-        presence.setFrom( occupant.getOccupantJID() );
-        presence.setTo( joiningPeer );
-        final Presence enriched = enrichWithFMUCElement( presence, occupant );
-        final Element xitem = enriched.addChildElement( "x", "http://jabber.org/protocol/muc#user" ).addElement( "item" );
-        xitem.addAttribute( "affiliation", occupant.getAffiliation().toString() );
-        xitem.addAttribute( "role", occupant.getRole().toString() );
-        xitem.addAttribute( "jid", occupant.getOccupantJID().toString() );
-        return enriched;
     }
 
     /**

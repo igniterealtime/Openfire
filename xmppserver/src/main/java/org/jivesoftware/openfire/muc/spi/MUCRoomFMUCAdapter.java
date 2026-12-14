@@ -17,18 +17,15 @@ package org.jivesoftware.openfire.muc.spi;
 
 import org.dom4j.Element;
 import org.jivesoftware.openfire.muc.Affiliation;
-import org.jivesoftware.openfire.muc.ForbiddenException;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.HistoryStrategy;
 import org.jivesoftware.openfire.muc.MUCEventDispatcher;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
-import org.jivesoftware.openfire.muc.MUCRoomHistory;
 import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
-import org.xmpp.packet.Packet;
 import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
@@ -40,7 +37,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Gives {@link FMUCHandler} what it needs from a {@link MUCRoom}.
@@ -220,70 +216,5 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
             default:
                 return 0;
         }
-    }
-
-    @Override
-    public String getName() {
-        return room.getName();
-    }
-
-    @Override
-    public String getServiceDomain() {
-        return room.getMUCService().getServiceDomain();
-    }
-
-    @Override
-    public MUCOccupant getOccupantByFullJID(JID userAddress) {
-        return room.getOccupantByFullJID(userAddress);
-    }
-
-    @Override
-    public void send(Packet packet, MUCOccupant sender) {
-        room.send(packet, sender);
-    }
-
-    @Override
-    public void changeSubject(Message packet, MUCOccupant actor) throws ForbiddenException {
-        room.changeSubject(packet, actor);
-    }
-
-    @Override
-    public MUCRoomHistory getRoomHistory() {
-        return room.getRoomHistory();
-    }
-
-    @Override
-    public boolean alreadyJoinedWithThisNick(JID realJID, String nickname) {
-        return room.alreadyJoinedWithThisNick(realJID, nickname);
-    }
-
-    @Override
-    public MUCOccupant createOccupant(String nickname, Role role, Affiliation affiliation, JID userJid, Presence presence) {
-        return new MUCOccupant(room, nickname, role, affiliation, userJid, presence);
-    }
-
-    @Override
-    public MUCOccupant createRoomSelfRepresentation() {
-        return MUCOccupant.createRoomSelfRepresentation(room);
-    }
-
-    @Override
-    public void addOccupant(MUCOccupant occupant) {
-        room.addOccupant(occupant);
-    }
-
-    @Override
-    public CompletableFuture<Void> sendInitialPresenceToExistingOccupants(MUCOccupant joinedOccupant) {
-        return room.sendInitialPresenceToExistingOccupants(joinedOccupant);
-    }
-
-    @Override
-    public CompletableFuture<Void> sendLeavePresenceToExistingOccupants(MUCOccupant leavingOccupant) {
-        return room.sendLeavePresenceToExistingOccupants(leavingOccupant);
-    }
-
-    @Override
-    public void removeOccupant(MUCOccupant occupant) {
-        room.removeOccupant(occupant);
     }
 }

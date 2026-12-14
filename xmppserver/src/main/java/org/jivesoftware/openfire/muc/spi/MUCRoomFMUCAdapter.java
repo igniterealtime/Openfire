@@ -113,7 +113,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void renameRemoteOccupant(MUCOccupant occupant, String newNickname, Presence presence) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.renameRemoteOccupant(occupant, newNickname, presence);
     }
 
     @Override
@@ -128,15 +128,15 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
 
     @Override
     public void deliverFederatedMessage(Message message, MUCOccupant author) {
-        // Broadcast locally, store in the history and conversation log and pass on, as MUCRoom.send does for any
-        // message, then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).
+        // Broadcast locally and store in the history and conversation log, as MUCRoom.send does for any message (FMUC
+        // passes it on itself), then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).
         room.send(message, author);
         MUCEventDispatcher.messageReceived(room.getJID(), author.getUserAddress(), author.getNickname(), message);
     }
 
     @Override
     public void deliverFederatedPrivateMessage(Message message, MUCOccupant sender, MUCOccupant recipient) {
-        throw new UnsupportedOperationException("Not implemented yet.");
+        room.deliverFederatedPrivateMessage(message, sender, recipient);
     }
 
     @Override

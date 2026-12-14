@@ -831,8 +831,10 @@ public class FMUCHandler
     /**
      * Propagates a stanza to the FMUC set, if FMUC is active for this room.
      *
-     * The stanza is sent to every federated node except the one through which its sender is known. Nothing waits for
-     * the other nodes: the returned future is always complete.
+     * The stanza is sent to every federated node except the one through which its sender is known. A private message
+     * to an occupant known through a node is sent to that node only (R30). A stanza of an occupant known through a node
+     * is not sent here: it was passed on when it was accepted (R22). Nothing waits for the other nodes: the returned
+     * future is always complete.
      *
      * @param stanza the stanza to be propagated through FMUC.
      * @param sender the occupant data of the sender that is the original author of the stanza.
@@ -846,7 +848,14 @@ public class FMUCHandler
 
         // A fault here must not stop the room's own broadcast, which the caller makes after this returns (R8, R13).
         try {
-            if ( stanza instanceof Presence ) {
+            if ( sender.isRemoteFmuc() ) {
+                // What the room shows of an occupant known through a node (its join, update, rename, leave, message or
+                // subject change) is passed on by this handler when it accepts it from that node (R22), with the author
+                // and identity it came with; the room's broadcast of it is not sent a second time.
+                Log.trace( "(room: '{}'): Not propagating a stanza of an occupant known through another node; it was passed on when it was accepted: {}", room.getJID(), stanza.toXML() );
+            } else if ( stanza instanceof Message && isPrivateMessage( (Message) stanza ) ) {
+                sendPrivateMessage( (Message) stanza, sender );
+            } else if ( stanza instanceof Presence ) {
                 final Presence presence = (Presence) stanza;
                 final boolean leave = presence.getType() == Presence.Type.unavailable && !isNicknameChange( presence );
                 if ( presence.isAvailable() ) {
@@ -1479,7 +1488,7 @@ public class FMUCHandler
         }
         for ( final MUCOccupant occupant : occupantsThrough( peer ) ) {
             if ( !announced.contains( occupant.getUserAddress() ) ) {
-                room.removeRemoteOccupant( occupant, null );
+                removeRemote( occupant, null );
             }
         }
 
@@ -1933,7 +1942,7 @@ public class FMUCHandler
             // The node now gives this nickname to another user: the occupant that held it is gone.
             if ( sameNickname( parsed.nickname(), stale.getNickname() ) && !author.asBareJID().equals( stale.getUserAddress().asBareJID() ) && inbound.isAwaitingConfirmation( stale.getUserAddress() ) ) {
                 inbound.confirmed( stale.getUserAddress() );
-                room.removeRemoteOccupant( stale, null );
+                removeRemote( stale, null );
             }
         }
         announce( node, request, parsed );
@@ -1951,7 +1960,7 @@ public class FMUCHandler
             final MUCOccupant occupant = occupantThrough( node, address );
             if ( occupant != null ) {
                 Log.debug( "(room: '{}'): Removing '{}', which '{}' did not announce again after it joined again.", room.getJID(), address, node );
-                room.removeRemoteOccupant( occupant, null );
+                removeRemote( occupant, null );
             }
         }
     }
@@ -1980,6 +1989,20 @@ public class FMUCHandler
             case PRESENCE_UNAVAILABLE:
                 federation.confirmed( parsed.author() );
                 occupantLeft( federation, parsed );
+                break;
+            case NICK_CHANGE:
+                federation.confirmed( parsed.author() );
+                nicknameChanged( node, (Presence) stanza, parsed );
+                break;
+            case PRIVATE_MESSAGE:
+                // A node sends its private messages only after its presences, as it does its groupchat messages (R15).
+                if ( federation.isConfirming() ) {
+                    removeUnconfirmed( federation );
+                }
+                routePrivateMessage( node, (Message) stanza, parsed );
+                break;
+            case ERROR:
+                returnedPrivateMessage( node, stanza, parsed );
                 break;
             case MESSAGE:
                 // A node sends its messages only after its presences, so anything it did not announce by now is gone (R15).
@@ -2010,7 +2033,8 @@ public class FMUCHandler
 
     /**
      * Handles an available presence that a node announced for one of its occupants: an occupant that the room does not
-     * know through that node joins, and one that it knows is updated (R18).
+     * know through that node joins, one that it knows is updated (R18), and one that it knows under another nickname is
+     * renamed (R20).
      *
      * @param node the bare address of the node.
      * @param presence the presence.
@@ -2020,14 +2044,122 @@ public class FMUCHandler
     {
         final MUCOccupant known = occupantThrough( node, parsed.author() );
         if ( known != null ) {
-            if ( sameNickname( known.getNickname(), parsed.nickname() ) ) {
-                applyUpdate( known, presence, parsed );
-            } else {
-                Log.debug( "(room: '{}'): Ignoring a presence of '{}' from '{}' under a new nickname: renames are not applied yet.", room.getJID(), parsed.author(), node );
+            if ( !sameNickname( known.getNickname(), parsed.nickname() ) ) {
+                if ( !rename( known, parsed.nickname(), forRoom( presence ) ) ) {
+                    return;
+                }
             }
+            applyUpdate( known, presence, parsed );
             return;
         }
         admit( node, presence, parsed );
+    }
+
+    /**
+     * Handles an unavailable presence with status code 303 from a node (R20): the occupant that the room knows through
+     * that node under the nickname it leaves takes the new nickname that the presence names. Anything else of that form
+     * is dropped.
+     *
+     * @param node the bare address of the node.
+     * @param presence the presence.
+     * @param parsed the presence as parsed.
+     */
+    private void nicknameChanged( @Nonnull final JID node, @Nonnull final Presence presence, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final MUCOccupant known = occupantThrough( node, parsed.author() );
+        if ( known == null || !sameNickname( known.getNickname(), parsed.nickname() ) ) {
+            Log.debug( "(room: '{}'): Dropping a change of nickname from '{}' for '{}', which the room does not know through that node under '{}'.", room.getJID(), node, parsed.author(), parsed.nickname() );
+            return;
+        }
+        final Element x = presence.getElement().element( MUC_USER );
+        final Element item = x == null ? null : x.element( "item" );
+        final String newNickname = item == null ? null : item.attributeValue( "nick" );
+        if ( newNickname == null || newNickname.isBlank() ) {
+            Log.debug( "(room: '{}'): Dropping a change of nickname from '{}' for '{}' that names no new nickname.", room.getJID(), node, parsed.author() );
+            return;
+        }
+        rename( known, newNickname.trim(), known.getPresence() );
+    }
+
+    /**
+     * Renames an occupant known through a node (R20) and passes the change on to every other federated node as the two
+     * presences of XEP-0045 (R22). A new nickname that another occupant holds, or that is not a valid nickname, is not
+     * taken: the change is dropped.
+     *
+     * @param occupant the occupant, known through a node.
+     * @param newNickname the nickname it takes.
+     * @param presence the presence it has under the new nickname, without FMUC payload.
+     * @return true when the occupant was renamed.
+     */
+    private boolean rename( @Nonnull final MUCOccupant occupant, @Nonnull final String newNickname, @Nonnull final Presence presence )
+    {
+        try {
+            new JID( room.getJID().getNode(), room.getJID().getDomain(), newNickname );
+        } catch ( final IllegalArgumentException e ) {
+            Log.debug( "(room: '{}'): Dropping a change of nickname of '{}' to a nickname that is not valid.", room.getJID(), occupant.getUserAddress() );
+            return false;
+        }
+        for ( final MUCOccupant other : room.getOccupants() ) {
+            if ( other != occupant && sameNickname( newNickname, other.getNickname() ) ) {
+                Log.debug( "(room: '{}'): Dropping a change of nickname of '{}' to '{}', which another occupant holds.", room.getJID(), occupant.getUserAddress(), newNickname );
+                return false;
+            }
+        }
+        // The first presence of XEP-0045 7.6: unavailable under the old nickname, naming the new one, with status 303.
+        final Presence leaving = leaveOf( occupant, null );
+        final Element x = leaving.getElement().element( MUC_USER );
+        x.element( "item" ).addAttribute( "nick", newNickname );
+        x.addElement( "status" ).addAttribute( "code", STATUS_NICKNAME_CHANGE );
+
+        room.renameRemoteOccupant( occupant, newNickname, presence );
+
+        sendToFederatedNodes( leaving, occupant, null );
+        sendToFederatedNodes( occupant.getPresence(), occupant, null );
+        return true;
+    }
+
+    /**
+     * Builds the presence with which the leave of an occupant is shown and passed on: a copy of its presence,
+     * unavailable, without status text, with role 'none' in its 'muc#user' item and, when given, a status code.
+     *
+     * @param occupant the occupant.
+     * @param statusCode a status code to add, or null.
+     * @return the leave.
+     */
+    @Nonnull
+    private static Presence leaveOf( @Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode )
+    {
+        final Presence leave = occupant.getPresence();
+        leave.setType( Presence.Type.unavailable );
+        leave.setStatus( null );
+        leave.setFrom( occupant.getOccupantJID() );
+        Element x = leave.getElement().element( MUC_USER );
+        if ( x == null ) {
+            x = leave.getElement().addElement( MUC_USER );
+        }
+        Element item = x.element( "item" );
+        if ( item == null ) {
+            item = x.addElement( "item" );
+        }
+        item.addAttribute( "role", Role.none.toString() );
+        if ( statusCode != null ) {
+            x.addElement( "status" ).addAttribute( "code", String.valueOf( statusCode ) );
+        }
+        return leave;
+    }
+
+    /**
+     * Removes an occupant known through a node, which the local occupants see as leaving, and passes its leave on to
+     * every other federated node (R22), so that a chain of rooms does not keep listing it.
+     *
+     * @param occupant the occupant, known through a node.
+     * @param statusCode a status code to show with the leave, or null.
+     */
+    private void removeRemote( @Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode )
+    {
+        final Presence leave = leaveOf( occupant, statusCode );
+        room.removeRemoteOccupant( occupant, statusCode );
+        sendToFederatedNodes( leave, occupant, null );
     }
 
     /**
@@ -2055,7 +2187,10 @@ public class FMUCHandler
                 return;
             }
         }
-        room.admitRemoteOccupant( node, author, parsed.nickname(), parsed.role(), parsed.affiliation(), forRoom( presence ) );
+        final MUCOccupant admitted = room.admitRemoteOccupant( node, author, parsed.nickname(), parsed.role(), parsed.affiliation(), forRoom( presence ) );
+        if ( admitted != null ) {
+            sendToFederatedNodes( admitted.getPresence(), admitted, null );
+        }
     }
 
     /**
@@ -2090,6 +2225,7 @@ public class FMUCHandler
             return;
         }
         room.updateRemoteOccupant( occupant, parsed.role(), parsed.affiliation(), stripped );
+        sendToFederatedNodes( occupant.getPresence(), occupant, null );
     }
 
     /**
@@ -2137,7 +2273,7 @@ public class FMUCHandler
             return;
         }
         final boolean last = occupantsThrough( node ).stream().allMatch( remaining -> remaining == occupant );
-        room.removeRemoteOccupant( occupant, null );
+        removeRemote( occupant, null );
         if ( federation.getRole() == FMUCFederation.Role.JOINED && last ) {
             Log.info( "(room: '{}'): The last occupant of '{}' left. The federation with it is over.", room.getJID(), node );
             state.removeInbound( node );
@@ -2160,6 +2296,12 @@ public class FMUCHandler
             Log.debug( "(room: '{}'): Dropping a message from '{}' for '{}', which the room does not know through that node.", room.getJID(), node, parsed.author() );
             return;
         }
+        // R29: in a moderated room, only a remote occupant whose node announced it as a participant or a moderator has
+        // voice. The announced role counts for this and for the subject (R32), and for nothing else (R39).
+        if ( room.isModerated() && author.getRole() != Role.participant && author.getRole() != Role.moderator ) {
+            Log.debug( "(room: '{}'): Dropping a message from '{}' by '{}', whose announced role '{}' has no voice in this moderated room.", room.getJID(), node, author.getUserAddress(), author.getRole() );
+            return;
+        }
         // A room delivers a given message once (R28): a message that it already holds is dropped, also when it comes
         // back in another way than it first arrived.
         final String identity = parsed.originId();
@@ -2174,7 +2316,172 @@ public class FMUCHandler
         // one is given none: a node never invents an identity for a message that it did not first accept.
         FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
         remember( identity, message, node, author.getUserAddress(), clock.instant() );
+        final Message toPassOn = stripped.createCopy();
         room.deliverFederatedMessage( stripped, author );
+        // Passed on to every other federated node with its author and identity unchanged (R22).
+        sendToFederatedNodes( toPassOn, author, identity );
+    }
+
+    // ================================================================================================================
+    // Private messages (R30, R31)
+    // ================================================================================================================
+
+    /**
+     * Returns whether a message that the room hands to the handler is a private message: one that is not a groupchat
+     * message or an error, addressed to an occupant's nickname.
+     *
+     * @param message the message.
+     * @return true for a private message.
+     */
+    private static boolean isPrivateMessage( @Nonnull final Message message )
+    {
+        return message.getType() != Message.Type.groupchat && message.getType() != Message.Type.error
+            && message.getTo() != null && message.getTo().getResource() != null;
+    }
+
+    /**
+     * Returns the occupant that holds a nickname in the room, compared without regard to case.
+     *
+     * @param nickname the nickname.
+     * @return the occupant, or null when no occupant holds it.
+     */
+    @Nullable
+    private MUCOccupant occupantWithNickname( @Nullable final String nickname )
+    {
+        if ( nickname == null ) {
+            return null;
+        }
+        for ( final MUCOccupant occupant : room.getOccupants() ) {
+            if ( sameNickname( nickname, occupant.getNickname() ) ) {
+                return occupant;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Sends a private message of a local occupant to an occupant known through a node (R30): to that occupant's
+     * nickname in the room of the node it is known through, from the sender's occupant address, with 'fmuc from' the
+     * sender's real address. Never to the occupant's real address (R23). The room has applied its own rule on who may
+     * send private messages before it hands the message over. A message for an occupant that is not known through a
+     * node, or whose federation does not let anything be sent, is not sent.
+     *
+     * @param message the private message, as the room hands it over.
+     * @param sender the local occupant that sent it.
+     */
+    private void sendPrivateMessage( @Nonnull final Message message, @Nonnull final MUCOccupant sender )
+    {
+        final MUCOccupant recipient = occupantWithNickname( message.getTo().getResource() );
+        if ( recipient == null || recipient.getFmucNode() == null || sender.getUserAddress() == null || sender.getOccupantJID() == null ) {
+            Log.trace( "(room: '{}'): Not sending a private message that is not for an occupant known through another node: {}", room.getJID(), message.toXML() );
+            return;
+        }
+        final FMUCFederation federation = federationWith( recipient.getFmucNode() );
+        if ( federation == null ) {
+            Log.debug( "(room: '{}'): Not sending a private message to '{}': the room has no federation with '{}'.", room.getJID(), recipient.getNickname(), recipient.getFmucNode() );
+            return;
+        }
+        final Message toSend = FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null );
+        toSend.setFrom( sender.getOccupantJID() );
+        toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
+        sendVia( federation, toSend );
+    }
+
+    /**
+     * Routes a private message that a node sent for one of the occupants known through it (R30, R31). A message for a
+     * local occupant is delivered to them from the sender's occupant address in the local room; one for an occupant
+     * known through another node is passed on to that node; one for a nickname that is not in the room is returned to
+     * the sending node as an error ('item-not-found') with its 'fmuc' element. A message whose sender the room does not
+     * know through the sending node is dropped (R44), and so is one for an occupant known through the sending node.
+     *
+     * @param node the bare address of the node that sent the message.
+     * @param message the message.
+     * @param parsed the message as parsed.
+     */
+    private void routePrivateMessage( @Nonnull final JID node, @Nonnull final Message message, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        final MUCOccupant sender = occupantThrough( node, parsed.author() );
+        if ( sender == null ) {
+            Log.debug( "(room: '{}'): Dropping a private message from '{}' for '{}', which the room does not know through that node.", room.getJID(), node, parsed.author() );
+            return;
+        }
+        final MUCOccupant recipient = occupantWithNickname( message.getTo().getResource() );
+        if ( recipient == null ) {
+            // R31: returned to the address it came from, from the address it was sent to, keeping its 'fmuc' element so
+            // that the node can find its occupant.
+            final Message error = message.createCopy();
+            error.setType( Message.Type.error );
+            error.setError( PacketError.Condition.item_not_found );
+            error.setFrom( message.getTo() );
+            error.setTo( message.getFrom() );
+            final FMUCFederation federation = federationWith( node );
+            if ( federation != null ) {
+                sendVia( federation, error );
+            }
+            return;
+        }
+        if ( recipient.getFmucNode() == null ) {
+            final Message stripped = FMUCStanzas.strip( message );
+            stripped.setFrom( sender.getOccupantJID() );
+            stripped.setTo( recipient.getOccupantJID() );
+            room.deliverFederatedPrivateMessage( stripped, sender, recipient );
+            return;
+        }
+        if ( recipient.getFmucNode().equals( node ) ) {
+            Log.debug( "(room: '{}'): Dropping a private message from '{}' for '{}', an occupant known through that same node.", room.getJID(), node, recipient.getNickname() );
+            return;
+        }
+        final FMUCFederation other = federationWith( recipient.getFmucNode() );
+        if ( other == null ) {
+            Log.debug( "(room: '{}'): Not passing on a private message to '{}': the room has no federation with '{}'.", room.getJID(), recipient.getNickname(), recipient.getFmucNode() );
+            return;
+        }
+        final Message toSend = FMUCStanzas.enrich( message, sender.getUserAddress(), clock.instant(), null );
+        toSend.setFrom( sender.getOccupantJID() );
+        toSend.setTo( new JID( recipient.getFmucNode().getNode(), recipient.getFmucNode().getDomain(), recipient.getNickname() ) );
+        sendVia( other, toSend );
+    }
+
+    /**
+     * Handles an error with an 'fmuc' element that a node returned (R31): a private message that could not be delivered
+     * there, which comes back as a message with the condition 'item-not-found'. When 'fmuc from' names a local occupant, the error is delivered to them, without the 'fmuc' element, from
+     * the occupant address in the local room that the message was sent to. When it names an occupant known through
+     * another node, the error is passed back to that node. Any other error is logged and changes nothing (R55).
+     *
+     * @param node the bare address of the node that returned the error.
+     * @param stanza the error stanza.
+     * @param parsed the error as parsed.
+     */
+    private void returnedPrivateMessage( @Nonnull final JID node, @Nonnull final Packet stanza, @Nonnull final FMUCStanzas.Parsed parsed )
+    {
+        if ( !( stanza instanceof Message ) || parsed.error() != PacketError.Condition.item_not_found || parsed.author() == null || parsed.nickname() == null ) {
+            Log.debug( "(room: '{}'): An error returned by '{}' changes nothing: {}", room.getJID(), node, stanza.toXML() );
+            return;
+        }
+        final JID from = new JID( room.getJID().getNode(), room.getJID().getDomain(), parsed.nickname() );
+        for ( final MUCOccupant occupant : room.getOccupants() ) {
+            if ( !parsed.author().equals( occupant.getUserAddress() ) ) {
+                continue;
+            }
+            if ( occupant.getFmucNode() == null ) {
+                final Message error = FMUCStanzas.strip( (Message) stanza );
+                error.setFrom( from );
+                error.setTo( occupant.getUserAddress() );
+                occupant.send( error );
+                return;
+            }
+            if ( !occupant.getFmucNode().equals( node ) ) {
+                final FMUCFederation other = federationWith( occupant.getFmucNode() );
+                if ( other != null ) {
+                    final Message error = (Message) stanza.createCopy();
+                    error.setFrom( from );
+                    error.setTo( new JID( occupant.getFmucNode().getNode(), occupant.getFmucNode().getDomain(), occupant.getNickname() ) );
+                    sendVia( other, error );
+                }
+                return;
+            }
+        }
+        Log.debug( "(room: '{}'): An error returned by '{}' names no occupant that it can be given to: {}", room.getJID(), node, stanza.toXML() );
     }
 
     /**
@@ -2217,7 +2524,11 @@ public class FMUCHandler
         final Message stripped = FMUCStanzas.strip( message );
         stripped.setFrom( author.getOccupantJID() );
         stripped.setTo( room.getJID() );
+        final Message toPassOn = stripped.createCopy();
         room.applyFederatedSubject( stripped, madeAt );
+        // Passed on to every other federated node with its author and the time it was made unchanged (R22, R33): the
+        // room now holds that time with the subject, which is the time a subject change is sent with.
+        sendToFederatedNodes( toPassOn, author, null );
     }
 
     /**
@@ -2866,7 +3177,7 @@ public class FMUCHandler
     {
         for ( final MUCOccupant occupant : occupantsThrough( node ) ) {
             try {
-                room.removeRemoteOccupant( occupant, statusCode );
+                removeRemote( occupant, statusCode );
             } catch ( final RuntimeException e ) {
                 Log.warn( "(room: '{}'): Could not remove occupant '{}', known through '{}'.", room.getJID(), occupant.getNickname(), node, e );
             }

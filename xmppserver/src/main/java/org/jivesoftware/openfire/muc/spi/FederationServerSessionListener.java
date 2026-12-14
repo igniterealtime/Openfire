@@ -81,6 +81,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     private final Supplier<Collection<JID>> roomsWithDeadlines;
     private final Function<String, Lock> lockOfRoom;
     private final Function<String, MUCRoom> roomInMemory;
+    private final Function<MUCRoom, FMUCHandler> handlerOfRoom;
     private final Consumer<MUCRoom> sync;
     private final Executor executor;
 
@@ -117,6 +118,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * @param roomsWithDeadlines the bare addresses of the rooms of the server that have an FMUC deadline.
      * @param lockOfRoom returns the lock of a room of the service, by name.
      * @param roomInMemory returns a room of the service that is in memory, by name, or null; never loads one.
+     * @param handlerOfRoom returns an FMUC handler for a room of the service.
      * @param sync makes the changes to a room visible to other cluster nodes.
      * @param executor runs the work on the rooms, away from the thread that reports the close.
      */
@@ -124,6 +126,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
                                     @Nonnull final Supplier<Collection<JID>> roomsWithDeadlines,
                                     @Nonnull final Function<String, Lock> lockOfRoom,
                                     @Nonnull final Function<String, MUCRoom> roomInMemory,
+                                    @Nonnull final Function<MUCRoom, FMUCHandler> handlerOfRoom,
                                     @Nonnull final Consumer<MUCRoom> sync,
                                     @Nonnull final Executor executor)
     {
@@ -131,6 +134,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         this.roomsWithDeadlines = roomsWithDeadlines;
         this.lockOfRoom = lockOfRoom;
         this.roomInMemory = roomInMemory;
+        this.handlerOfRoom = handlerOfRoom;
         this.sync = sync;
         this.executor = executor;
     }
@@ -228,9 +232,10 @@ final class FederationServerSessionListener implements ServerSessionEventListene
             if (room == null) {
                 return;
             }
+            final FMUCHandler handler = handlerOfRoom.apply(room);
             boolean changed = false;
             for (final String domain : domains) {
-                changed |= room.getFmucHandler().serverSessionClosed(domain);
+                changed |= handler.serverSessionClosed(domain);
             }
             if (changed) {
                 // Ensure that other cluster nodes see the changes applied by the method above.

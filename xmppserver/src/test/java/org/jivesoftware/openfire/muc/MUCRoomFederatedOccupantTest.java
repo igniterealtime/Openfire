@@ -15,18 +15,38 @@
  */
 package org.jivesoftware.openfire.muc;
 
+import org.dom4j.DocumentHelper;
+import org.jivesoftware.Fixtures;
+import org.jivesoftware.openfire.PacketRouter;
+import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.muc.spi.FMUCHandler;
+import org.jivesoftware.openfire.muc.spi.FMUCServiceCoordinator;
+import org.jivesoftware.openfire.muc.spi.MultiUserChatServiceImpl;
+import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
+import org.xmpp.packet.Presence;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Date;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.withSettings;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.atLeastOnce;
@@ -164,7 +184,6 @@ public class MUCRoomFederatedOccupantTest
         final MultiUserChatService service = mock(MultiUserChatService.class);
         lenient().when(service.getChatRoomLock("harbour")).thenReturn(new java.util.concurrent.locks.ReentrantLock());
         final MUCRoom room = roomWithOneLocalOccupant(service, "Bea");
-        setField(room, "fmucHandler", mock(org.jivesoftware.openfire.muc.spi.FMUCHandler.class));
 
         // Act
         room.removeLocalOccupantForConflict(room.occupants.get(0));
@@ -191,6 +210,79 @@ public class MUCRoomFederatedOccupantTest
         lenient().when(occupant.getPresence()).thenAnswer(invocation -> presence.createCopy());
         room.occupants.add(occupant);
         return room;
+    }
+
+    /**
+     * A clustered room cache hands out a copy of a room built by {@link MUCRoom#readExternal}; the federation state of
+     * the room must be found from such a copy, because it is kept by the room's service, by room address, not on the
+     * room object.
+     */
+    @Test
+    public void federationStateSurvivesACopyOfTheRoom() throws Exception {
+        // Arrange: a room of a real service, with FMUC switched on, that a permitted room has joined.
+        Fixtures.reconfigureOpenfireHome();
+        Fixtures.disableDatabasePersistence();
+        org.jivesoftware.util.cache.CacheFactory.initialize();
+        final XMPPServer server = Fixtures.mockXMPPServer();
+        final MultiUserChatManager manager = mock(MultiUserChatManager.class, withSettings().lenient());
+        doReturn(manager).when(server).getMultiUserChatManager();
+        doReturn(mock(PacketRouter.class, withSettings().lenient())).when(server).getPacketRouter();
+        doReturn(mock(org.jivesoftware.openfire.RoutingTable.class, withSettings().lenient())).when(server).getRoutingTable();
+        doReturn(org.jivesoftware.openfire.cluster.NodeID.getInstance(new byte[] {1})).when(server).getNodeID();
+        //noinspection deprecation
+        XMPPServer.setInstance(server);
+        MultiUserChatManager.MASTER_KEY.setValue("a-site-key-for-occupant-ids");
+        FMUCHandler.FMUC_ENABLED.setValue(true);
+        final MultiUserChatServiceImpl service = new MultiUserChatServiceImpl(1L, "talk", null, false);
+        lenient().when(manager.getMultiUserChatService(anyString())).thenReturn(service);
+        try {
+            final JID west = new JID("quay@chat.west.example");
+            final MUCRoom room = new MUCRoom(service, "harbour-" + UUID.randomUUID());
+            room.addFirstOwner(new JID("ada@" + Fixtures.XMPP_DOMAIN));
+            room.unlock(Affiliation.owner);
+            room.setFmucEnabled(true);
+            room.setFmucInboundNodes(Set.of(west));
+            final Field localRoomsField = MultiUserChatServiceImpl.class.getDeclaredField("localMUCRoomManager");
+            localRoomsField.setAccessible(true);
+            final Object localRooms = localRoomsField.get(service);
+            final Method add = localRooms.getClass().getDeclaredMethod("add", MUCRoom.class);
+            add.setAccessible(true);
+            add.invoke(localRooms, room);
+            final String joinRequest = "<presence xmlns='jabber:client' from='" + west + "/Cy' to='" + room.getJID() + "/Cy'>"
+                + "<fmuc xmlns='http://isode.com/protocol/fmuc' from='cy@west.example/phone' initial='true' sync_stamp='"
+                + XMPPDateTimeFormat.format(new Date()) + "'/>"
+                + "<x xmlns='http://jabber.org/protocol/muc'/>"
+                + "<x xmlns='http://jabber.org/protocol/muc#user'><item affiliation='none' role='participant'/></x></presence>";
+            service.processPacket(new Presence(DocumentHelper.parseText(joinRequest).getRootElement(), true));
+            assertEquals(List.of(west), peersOf(room), "scenario: the permitted room must have joined the room");
+
+            // Act: copy the room as a clustered cache does.
+            final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (final ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+                room.writeExternal(out);
+            }
+            final MUCRoom copy = new MUCRoom();
+            try (final ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+                copy.readExternal(in);
+            }
+
+            // Assert
+            assertEquals(List.of(west), peersOf(copy), "a copy of the room must find the federation of the room it was copied from");
+        } finally {
+            // The coordinator cannot be stopped from this package: stop it, and the threads it started, by reflection.
+            final Method coordinatorOf = MultiUserChatServiceImpl.class.getDeclaredMethod("getFmucCoordinator");
+            coordinatorOf.setAccessible(true);
+            final Object coordinator = coordinatorOf.invoke(service);
+            final Method stop = coordinator.getClass().getDeclaredMethod("stop");
+            stop.setAccessible(true);
+            stop.invoke(coordinator);
+            FMUCHandler.FMUC_ENABLED.setValue(FMUCHandler.FMUC_ENABLED.getDefaultValue());
+            Fixtures.clearExistingProperties();
+        }
+    }
+
+    private static List<JID> peersOf(final MUCRoom room) {
+        return FMUCServiceCoordinator.of(room.getMUCService()).getFederationStatus(room).stream().map(FMUCHandler.FederationStatus::getPeer).toList();
     }
 
     @Test

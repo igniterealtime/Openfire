@@ -13,17 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.jivesoftware.openfire.muc.spi;
+package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
 import org.jivesoftware.openfire.cluster.ClusterManager;
-import org.jivesoftware.openfire.muc.Affiliation;
-import org.jivesoftware.openfire.muc.HistoryRequest;
-import org.jivesoftware.openfire.muc.HistoryStrategy;
-import org.jivesoftware.openfire.muc.MUCEventDispatcher;
-import org.jivesoftware.openfire.muc.MUCOccupant;
-import org.jivesoftware.openfire.muc.MUCRoom;
-import org.jivesoftware.openfire.muc.Role;
+import org.jivesoftware.openfire.muc.spi.FMUCHandler;
+import org.jivesoftware.openfire.muc.spi.FMUCMode;
+import org.jivesoftware.openfire.muc.spi.FMUCRoom;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
@@ -42,9 +38,14 @@ import java.util.Set;
 /**
  * Gives {@link FMUCHandler} what it needs from a {@link MUCRoom}.
  *
+ * This is the one class that performs the operations of federated group chat (XEP-0289) on a room: admitting, updating,
+ * renaming and removing the occupants that another node announces, and applying the messages, subjects and history
+ * that another node sends. Those operations are not public methods of the room, so this class is in the room's
+ * package. It is public only because the FMUC handler, in another package, creates it.
+ *
  * @author Matthew Vivian
  */
-final class MUCRoomFMUCAdapter implements FMUCRoom
+public final class MUCRoomFMUCAdapter implements FMUCRoom
 {
     private final MUCRoom room;
 
@@ -53,7 +54,7 @@ final class MUCRoomFMUCAdapter implements FMUCRoom
      *
      * @param room the room.
      */
-    MUCRoomFMUCAdapter(@Nonnull final MUCRoom room) {
+    public MUCRoomFMUCAdapter(@Nonnull final MUCRoom room) {
         this.room = room;
     }
 

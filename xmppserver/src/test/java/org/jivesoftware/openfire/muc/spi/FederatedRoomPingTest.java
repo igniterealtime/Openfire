@@ -120,11 +120,12 @@ public class FederatedRoomPingTest
         room.setFmucOutboundNode(NORTH);
         room.setFmucInboundNodes(Set.of(WEST));
 
-        // The handler is watched, so that a test can tell whether it was told of a ping.
-        handler = spy(room.getFmucHandler());
-        final Field handlerField = MUCRoom.class.getDeclaredField("fmucHandler");
-        handlerField.setAccessible(true);
-        handlerField.set(room, handler);
+        // The handler is watched, so that a test can tell whether it was told of a ping. A handler is built for each
+        // call, over the state that the coordinator keeps for the room; this one, built over the same room and state,
+        // is used for every call that the coordinator makes for the room.
+        handler = spy(service.getFmucCoordinator().handlerFor(room));
+        final JID watched = room.getJID();
+        service.getFmucCoordinator().decorateHandlers((address, built) -> watched.equals(address) ? handler : built);
 
         final Field manager = MultiUserChatServiceImpl.class.getDeclaredField("localMUCRoomManager");
         manager.setAccessible(true);

@@ -91,7 +91,6 @@ public class FederationServerSessionListenerTest
         FMUCTestHarness.setFmucEnabledForServer(true);
         h = new FMUCTestHarness();
         room = mock(MUCRoom.class);
-        doReturn(h.handler).when(room).getFmucHandler();
         lock = mock(Lock.class);
         roomsWithDeadlines = Set.of(ROOM);
         executor = Runnable::run;
@@ -107,7 +106,7 @@ public class FederationServerSessionListenerTest
         return new FederationServerSessionListener(ROOM.getDomain(), () -> roomsWithDeadlines, name -> lock, name -> {
             looked.add(name);
             return roomInMemory.apply(name);
-        }, synced::add, task -> executor.execute(task));
+        }, r -> h.handler, synced::add, task -> executor.execute(task));
     }
 
     private void settle(JID node) {
@@ -230,7 +229,7 @@ public class FederationServerSessionListenerTest
         final Supplier<Collection<JID>> rooms = mock(Supplier.class);
         @SuppressWarnings("unchecked")
         final Function<String, Lock> locks = mock(Function.class);
-        listener = new FederationServerSessionListener(ROOM.getDomain(), rooms, locks, name -> room, synced::add, Runnable::run);
+        listener = new FederationServerSessionListener(ROOM.getDomain(), rooms, locks, name -> room, r -> h.handler, synced::add, Runnable::run);
         final LocalIncomingServerSession session = incomingValidatedFor(NORTH.getDomain());
 
         // Act

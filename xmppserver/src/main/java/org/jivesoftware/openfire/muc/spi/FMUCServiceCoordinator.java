@@ -31,26 +31,42 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.Lock;
+import java.util.function.BiFunction;
 
 /**
- * Owns the parts of FMUC (XEP-0289) that serve every room of one group chat service: the routing of the stanzas that
- * other FMUC nodes send to the rooms, the probes from other rooms and the answers to this service's probes, the errors
- * that peers return, the ticker that tells the rooms the time, the thread that sends what the rooms queue, and the
- * source that tells the rooms when a server-to-server session closes.
+ * Owns the parts of FMUC (XEP-0289) that serve every room of one group chat service: the federation state of the rooms,
+ * kept in a store by room address, the routing of the stanzas that other FMUC nodes send to the rooms, the probes from
+ * other rooms and the answers to this service's probes, the errors that peers return, the ticker that tells the rooms
+ * the time, the thread that sends what the rooms queue, and the source that tells the rooms when a server-to-server
+ * session closes.
+ *
+ * A room holds no FMUC object: for each call, the coordinator builds an FMUC handler over the room and the state that
+ * it keeps for the room, so that a copy of the room (as a clustered room cache hands out for each read) finds the same
+ * state. A room has state while FMUC is switched on for the server and for the room; the state is forgotten when the
+ * room is destroyed or removed from memory, or FMUC is switched off for it (R1).
  *
  * Each service has one coordinator, which it creates with itself and reaches through one call at each point where FMUC
  * is involved. The coordinator is started when the service is initialised and stopped when it shuts down; stopping it
  * affects that service only.
  *
  * Every room is acted on as the other entry points of the service act on a room: its lock is taken, the room is looked
- * up, its FMUC handler is called, and a change is made visible to the cluster before the lock is released. While
+ * up, an FMUC handler for it is called, and a change is made visible to the cluster before the lock is released. While
  * clustering is started, every room behaves as with FMUC switched off (R81); the coordinator tells the rooms of this
  * node when clustering starts or stops.
  *
+ * The public methods are what a room, and the admin console, ask of FMUC: the room tells the coordinator when a user
+ * joins, when it sends a stanza and when it is destroyed, and the admin console reads and stops a room's federations
+ * and has a change to a room's settings applied. A room reaches the coordinator of its service through
+ * {@link #of(MultiUserChatService)}. Each public method is to be invoked while holding the lock of the room.
+ *
  * @author Matthew Vivian
  */
-final class FMUCServiceCoordinator
+public final class FMUCServiceCoordinator
 {
     private static final Logger Log = LoggerFactory.getLogger(FMUCServiceCoordinator.class);
 
@@ -58,6 +74,23 @@ final class FMUCServiceCoordinator
     private final LocalMUCRoomManager rooms;
     private final FMUCTicker ticker;
     private final FMUCSendExecutor sendExecutor;
+
+    /**
+     * The federation state of the rooms of the service, by room address.
+     */
+    private final FMUCStateStore store = new InMemoryFMUCStateStore();
+
+    /**
+     * What is kept for each room that has state on this server only (its send queue, the times of stray end notices,
+     * two warnings), by room address. An entry is added and removed with the room's state.
+     */
+    private final ConcurrentMap<JID, FMUCRoomLocalState> localStates = new ConcurrentHashMap<>();
+
+    /**
+     * Applied to each handler that the coordinator builds for its own calls, so that a test can watch the handlers.
+     * Returns the handler unchanged otherwise.
+     */
+    private volatile BiFunction<JID, FMUCHandler, FMUCHandler> handlerDecorator = (room, handler) -> handler;
 
     /**
      * Tells the rooms that a server-to-server session closed (R58). Null until the coordinator is started.
@@ -74,7 +107,7 @@ final class FMUCServiceCoordinator
     FMUCServiceCoordinator(@Nonnull final MultiUserChatServiceImpl service, @Nonnull final LocalMUCRoomManager rooms) {
         this.service = service;
         this.rooms = rooms;
-        this.ticker = new FMUCTicker(service);
+        this.ticker = new FMUCTicker(service, this);
         this.sendExecutor = new FMUCSendExecutor(service.getServiceName());
     }
 
@@ -85,7 +118,7 @@ final class FMUCServiceCoordinator
      * @return the coordinator, or null.
      */
     @Nullable
-    static FMUCServiceCoordinator of(@Nullable final MultiUserChatService service) {
+    public static FMUCServiceCoordinator of(@Nullable final MultiUserChatService service) {
         return service instanceof MultiUserChatServiceImpl impl ? impl.getFmucCoordinator() : null;
     }
 
@@ -105,7 +138,7 @@ final class FMUCServiceCoordinator
         // not by the thread that closes the connection, and only rooms in memory are looked at.
         if (linkCloseSource == null) {
             linkCloseSource = new FederationServerSessionListener(service.getServiceDomain(), ticker::getRooms,
-                service::getChatRoomLock, rooms::get, service::syncChatRoom, TaskEngine.getInstance()::submit);
+                service::getChatRoomLock, rooms::get, this::handlerFor, service::syncChatRoom, TaskEngine.getInstance()::submit);
             linkCloseSource.start();
         }
         ticker.start();
@@ -147,6 +180,91 @@ final class FMUCServiceCoordinator
     }
 
     // ================================================================================================================
+    // State
+    // ================================================================================================================
+
+    /**
+     * Returns the store that holds the federation state of the rooms of the service.
+     *
+     * @return the store.
+     */
+    @Nonnull
+    FMUCStateStore getStateStore() {
+        return store;
+    }
+
+    /**
+     * Builds an FMUC handler for a room of the service, over the state that the coordinator keeps for it. A handler is
+     * built for each call: it holds nothing that the next call needs.
+     *
+     * @param room the room.
+     * @return the handler.
+     */
+    @Nonnull
+    FMUCHandler handlerFor(@Nonnull final MUCRoom room) {
+        return handlerDecorator.apply(room.getJID(), new FMUCHandler(room, this));
+    }
+
+    /**
+     * Has each handler that the coordinator builds for its own calls passed through a function first, so that a test
+     * can watch them.
+     *
+     * @param decorator given the address of the room and the handler, returns the handler to use.
+     */
+    void decorateHandlers(@Nonnull final BiFunction<JID, FMUCHandler, FMUCHandler> decorator) {
+        this.handlerDecorator = decorator;
+    }
+
+    /**
+     * Returns the federation state of a room, for a handler that is built for it. A room that has none gets state that
+     * is kept in the store when FMUC is switched on for the server and the room, and that nothing keeps otherwise (a
+     * room that does not federate, or one that is destroyed, leaves no state behind (R1)).
+     *
+     * @param room the room.
+     * @return the state.
+     */
+    @Nonnull
+    FMUCState stateFor(@Nonnull final MUCRoom room) {
+        final FMUCState state = store.get(room.getJID());
+        if (state != null) {
+            return state;
+        }
+        if (room.isDestroyed || !room.isFmucEnabled() || !FMUCHandler.FMUC_ENABLED.getValue()) {
+            return new FMUCState();
+        }
+        return store.getOrCreate(room.getJID());
+    }
+
+    /**
+     * Returns what is kept for a room on this server only, for a handler that is built for it. It is kept while the
+     * room has state in the store; otherwise nothing keeps it after the call.
+     *
+     * @param room the address of the room.
+     * @return what is kept for the room on this server.
+     */
+    @Nonnull
+    FMUCRoomLocalState localStateFor(@Nonnull final JID room) {
+        final JID address = room.asBareJID();
+        if (store.get(address) == null) {
+            return new FMUCRoomLocalState();
+        }
+        return localStates.computeIfAbsent(address, key -> new FMUCRoomLocalState());
+    }
+
+    /**
+     * Forgets the state of a room: FMUC was switched off for it, or it was destroyed or removed from memory (R1). The
+     * room is no longer told the time. Stanzas that it queued before are still sent.
+     *
+     * @param room the address of the room.
+     */
+    void forget(@Nonnull final JID room) {
+        final JID address = room.asBareJID();
+        store.remove(address);
+        localStates.remove(address);
+        ticker.deregister(address);
+    }
+
+    // ================================================================================================================
     // Stanzas
     // ================================================================================================================
 
@@ -185,7 +303,7 @@ final class FMUCServiceCoordinator
             if (room == null) {
                 return false;
             }
-            final FMUCHandler handler = room.getFmucHandler();
+            final FMUCHandler handler = handlerFor(room);
             final boolean claimed = probeAnswer ? handler.processProbeAnswer((IQ) packet) : handler.processPeerError(packet);
             if (claimed) {
                 // Ensure that other cluster nodes see the changes applied by the method above.
@@ -228,11 +346,13 @@ final class FMUCServiceCoordinator
             if (room == null) {
                 answer.setChildElement(iq.getChildElement().createCopy());
                 answer.setError(PacketError.Condition.item_not_found);
-            } else if (!room.getFmucHandler().isProbeFromPeer(from)) {
-                // Not for FMUC: answered by the caller as any ping.
-                return false;
             } else {
-                room.getFmucHandler().probeReceived(from);
+                final FMUCHandler handler = handlerFor(room);
+                if (!handler.isProbeFromPeer(from)) {
+                    // Not for FMUC: answered by the caller as any ping.
+                    return false;
+                }
+                handler.probeReceived(from);
                 // Ensure that other cluster nodes see the changes applied by the method above.
                 service.syncChatRoom(room);
             }
@@ -272,7 +392,7 @@ final class FMUCServiceCoordinator
         try {
             final MUCRoom chatRoom = service.getChatRoom(roomName);
             if (chatRoom != null) {
-                chatRoom.getFmucHandler().process(packet);
+                handlerFor(chatRoom).process(packet);
                 // Ensure that other cluster nodes see the changes applied by the method above.
                 service.syncChatRoom(chatRoom);
             } else {
@@ -297,6 +417,125 @@ final class FMUCServiceCoordinator
     }
 
     // ================================================================================================================
+    // What a room and the admin console ask of FMUC
+    // ================================================================================================================
+
+    /**
+     * Returns whether FMUC is switched off for the server or for a room. A room for which it is off federates with no
+     * room, so a call from it returns at once, before any federation state is looked up or built: FMUC then costs
+     * nothing for each message of the room.
+     *
+     * @param room the room.
+     * @return true when FMUC is switched off for the server or the room.
+     */
+    private static boolean isOffFor(@Nonnull final MUCRoom room) {
+        return !FMUCHandler.FMUC_ENABLED.getValue() || !room.isFmucEnabled();
+    }
+
+    /**
+     * Tells FMUC that a user joins a room. When the room is configured to join another room and is not federated with
+     * it, the user's presence is sent to that room as a join request (R6, R7). The user is admitted at once, whatever
+     * the state of the federation (R8). Returns at once when FMUC is switched off for the server or the room.
+     *
+     * @param room the room.
+     * @param occupant the occupant data with which the user joins the room.
+     */
+    public void join(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant) {
+        if (isOffFor(room)) {
+            return;
+        }
+        handlerFor(room).join(occupant);
+    }
+
+    /**
+     * Passes a stanza that a room sends on to the rooms that it is federated with. Nothing waits for the other nodes:
+     * the returned future is always complete. Returns at once when FMUC is switched off for the server or the room.
+     *
+     * @param room the room.
+     * @param stanza the stanza.
+     * @param sender the occupant that is the original author of the stanza.
+     * @return a completed future.
+     */
+    @Nonnull
+    public CompletableFuture<?> propagate(@Nonnull final MUCRoom room, @Nonnull final Packet stanza, @Nonnull final MUCOccupant sender) {
+        if (isOffFor(room)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return handlerFor(room).propagate(stanza, sender);
+    }
+
+    /**
+     * Ends every federation of a room that is being destroyed. Returns at once when the room has no federation state.
+     *
+     * @param room the room.
+     */
+    public void roomDestroyed(@Nonnull final MUCRoom room) {
+        if (store.get(room.getJID().asBareJID()) == null) {
+            return;
+        }
+        handlerFor(room).stop();
+    }
+
+    /**
+     * Has FMUC apply the federation settings of a room again, after they changed.
+     *
+     * @param room the room.
+     */
+    public void applyConfigurationChanges(@Nonnull final MUCRoom room) {
+        handlerFor(room).applyConfigurationChanges();
+    }
+
+    /**
+     * Returns what the admin console shows of each federation of a room that is under way (R71): the federation with
+     * the room that this room joins first, then those with the rooms that joined it, in order of their address. An
+     * empty list means that the room has no ongoing federation.
+     *
+     * @param room the room.
+     * @return a snapshot of the state of each ongoing federation.
+     */
+    @Nonnull
+    public List<FMUCHandler.FederationStatus> getFederationStatus(@Nonnull final MUCRoom room) {
+        return handlerFor(room).getFederationStatus();
+    }
+
+    /**
+     * Returns why a room does not federate although federation is switched on for the server and the room, for the
+     * admin console to show in place of the state of its federations (R81).
+     *
+     * @param room the room.
+     * @return the reason, in the language of the server, or null when nothing stops the room federating.
+     */
+    @Nullable
+    public String getUnavailableReason(@Nonnull final MUCRoom room) {
+        return handlerFor(room).getUnavailableReason();
+    }
+
+    /**
+     * Ends the federation of a room with one peer, as an administrator's stop (R71): the federation ends now; the room
+     * joins its outbound peer again after the retry interval while it has occupants, and a joining room may establish
+     * its federation again (R14).
+     *
+     * @param room the room.
+     * @param peer the bare address of the room at the other end of the federation.
+     * @return true when the room had a federation with the peer, which was stopped.
+     */
+    public boolean stopFederation(@Nonnull final MUCRoom room, @Nonnull final JID peer) {
+        final FMUCHandler handler = handlerFor(room);
+        boolean stopped = false;
+        for (final FMUCHandler.FederationStatus status : handler.getFederationStatus()) {
+            if (status.getPeer().equals(peer)) {
+                if (status.isOutbound()) {
+                    handler.stopOutbound();
+                } else {
+                    handler.stopInbound(peer);
+                }
+                stopped = true;
+            }
+        }
+        return stopped;
+    }
+
+    // ================================================================================================================
     // Rooms
     // ================================================================================================================
 
@@ -307,12 +546,13 @@ final class FMUCServiceCoordinator
      * @param room the room.
      */
     void roomLoaded(@Nonnull final MUCRoom room) {
-        room.getFmucHandler().applyConfigurationChanges();
+        handlerFor(room).applyConfigurationChanges();
     }
 
     /**
      * Tells the FMUC handler of every room of the service to apply its settings again, because FMUC was switched on or
-     * off for the server. Each room is looked up as for any stanza addressed to it.
+     * off for the server. Each room is looked up as for any stanza addressed to it; a room that cannot be found (it was
+     * deleted after the names were read) is skipped.
      */
     void fmucSwitched() {
         service.getAllRoomNames().forEach(name -> {
@@ -320,7 +560,11 @@ final class FMUCServiceCoordinator
             lock.lock();
             try {
                 final MUCRoom room = service.getChatRoom(name);
-                room.getFmucHandler().applyConfigurationChanges();
+                if (room == null) {
+                    Log.debug("Room '{}' no longer exists: FMUC being switched on or off does not apply to it.", name);
+                    return;
+                }
+                handlerFor(room).applyConfigurationChanges();
 
                 // Ensure that other cluster nodes see the changes applied above.
                 service.syncChatRoom(room);
@@ -333,8 +577,8 @@ final class FMUCServiceCoordinator
     /**
      * Tells the FMUC handler of each room of this node that has federation switched on to apply its settings again,
      * because clustering started or stopped (R81). While clustering is started a room does not federate, so its
-     * federations are ended; once it stops, a room joins its outbound peer again. The rooms of this node are the ones
-     * whose handlers hold federation state: a copy of a room read from a clustered cache has a handler of its own.
+     * federations are ended; once it stops, a room joins its outbound peer again. Only the rooms in the memory of this
+     * node are told: the coordinator of this node holds state only for those.
      *
      * Returns at once when FMUC is switched off for the server: no room then holds federation state.
      */
@@ -350,7 +594,7 @@ final class FMUCServiceCoordinator
                 if (room == null || !room.isFmucEnabled()) {
                     continue;
                 }
-                room.getFmucHandler().applyConfigurationChanges();
+                handlerFor(room).applyConfigurationChanges();
                 // Ensure that other cluster nodes see the changes applied by the method above.
                 service.syncChatRoom(room);
             } catch (final RuntimeException e) {

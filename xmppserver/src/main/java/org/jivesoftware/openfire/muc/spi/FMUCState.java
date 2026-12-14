@@ -22,6 +22,9 @@ import org.xmpp.packet.Presence;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import java.io.InvalidObjectException;
+import java.io.ObjectInputStream;
+import java.io.Serial;
 import java.io.Serializable;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -32,16 +35,19 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Everything that FMUC remembers for one room: the federation with the room that it joins (if any), the federations
  * with the rooms that join it, and the answer to a join request that is in progress. The occupants known through each
  * room are not kept here: they are the room's own occupants, each of which records the node through which it is known.
  *
- * The state is kept in memory only. It is one value object per room so that a later change can share it between
- * cluster nodes.
+ * The coordinator of the room's group chat service keeps the state in a store, by the room's address (see
+ * {@link FMUCStateStore}), not on the room object: a copy of the room (as a clustered room cache hands out) finds the
+ * same state. It is one serialisable value per room, so that the store can later be shared between cluster nodes.
  *
- * Instances are not thread safe: they are to be used while holding the lock of the room that they belong to.
+ * Instances are not thread safe: they are to be used while holding the lock of the room that they belong to. The FMUC
+ * handler of the room also holds the instance's monitor while it uses it.
  *
  * @author Matthew Vivian
  */
@@ -51,15 +57,20 @@ final class FMUCState implements Serializable
 
     /**
      * The answer to the join request that is in progress, kept aside until it is complete (R10), or null when no join
-     * is in progress. It holds stanzas, so it is kept in memory only.
+     * is in progress.
      */
-    transient PendingAnswer pending;
+    PendingAnswer pending;
 
     /**
      * What a joining room keeps while it awaits the complete answer to its join request.
+     *
+     * It is serialised with its stanzas as XML text (see {@link SerialForm}), so that it can be part of a state that is
+     * shared between cluster nodes; in memory, it holds the stanzas themselves, which is how the room uses them.
      */
-    static final class PendingAnswer
+    static final class PendingAnswer implements Serializable
     {
+        private static final long serialVersionUID = 1L;
+
         /**
          * The real address of the occupant that the join request was for.
          */
@@ -95,6 +106,78 @@ final class FMUCState implements Serializable
         PendingAnswer(@Nonnull final JID requestAuthor, @Nonnull final String requestNickname) {
             this.requestAuthor = requestAuthor;
             this.requestNickname = requestNickname;
+        }
+
+        /**
+         * Replaces this answer, when it is serialised, by its serial form, which holds each stanza as XML text.
+         *
+         * @return the serial form.
+         */
+        @Serial
+        private Object writeReplace() {
+            final LinkedHashMap<JID, String> presenceXml = new LinkedHashMap<>();
+            presences.forEach((author, presence) -> presenceXml.put(author, presence.toXML()));
+            return new SerialForm(requestAuthor, requestNickname, presenceXml,
+                history.stream().map(Packet::toXML).collect(Collectors.toCollection(ArrayList::new)),
+                held.stream().map(Packet::toXML).collect(Collectors.toCollection(ArrayList::new)),
+                sawTimestamp);
+        }
+
+        /**
+         * An answer is read only through its serial form.
+         *
+         * @param in the stream.
+         * @throws InvalidObjectException always.
+         */
+        @Serial
+        private void readObject(final ObjectInputStream in) throws InvalidObjectException {
+            throw new InvalidObjectException("A pending answer is read through its serial form.");
+        }
+    }
+
+    /**
+     * The serial form of a {@link PendingAnswer}: its stanzas as XML text, as {@link Packet#toXML()} wrote them, in the
+     * order in which they arrived. A stanza that cannot be rebuilt when it is read is left out.
+     *
+     * @param requestAuthor the real address of the occupant that the join request was for.
+     * @param requestNickname the nickname of the occupant that the join request was for.
+     * @param presences the presences of the answer, by the real address of their author.
+     * @param history the history messages of the answer.
+     * @param held the live traffic that arrived during the join.
+     * @param sawTimestamp whether any stanza from the peer since the request carried a timestamp.
+     */
+    record SerialForm(JID requestAuthor, String requestNickname, LinkedHashMap<JID, String> presences,
+                      ArrayList<String> history, ArrayList<String> held, boolean sawTimestamp) implements Serializable
+    {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        /**
+         * Rebuilds the answer that this is the serial form of.
+         *
+         * @return the answer.
+         */
+        @Serial
+        private Object readResolve() {
+            final PendingAnswer answer = new PendingAnswer(requestAuthor, requestNickname);
+            presences.forEach((author, xml) -> {
+                if (FMUCStanzas.fromXml(xml) instanceof Presence presence) {
+                    answer.presences.put(author, presence);
+                }
+            });
+            history.forEach(xml -> {
+                if (FMUCStanzas.fromXml(xml) instanceof Message message) {
+                    answer.history.add(message);
+                }
+            });
+            held.forEach(xml -> {
+                final Packet stanza = FMUCStanzas.fromXml(xml);
+                if (stanza != null) {
+                    answer.held.add(stanza);
+                }
+            });
+            answer.sawTimestamp = sawTimestamp;
+            return answer;
         }
     }
 

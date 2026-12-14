@@ -2247,6 +2247,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             if (room != null) {
                 Log.debug("removing chat room:" + roomName + "|" + room.getClass().getName());
                 totalChatTime += room.getChatLength();
+                // A room that is gone from this service keeps no federation state (R1).
+                fmucCoordinator.forget(room.getJID());
             } else {
                 Log.info("No chatroom {} during removal.", roomName);
             }

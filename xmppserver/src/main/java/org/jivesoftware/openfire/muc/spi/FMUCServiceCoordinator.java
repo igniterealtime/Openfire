@@ -172,6 +172,17 @@ public final class FMUCServiceCoordinator
     }
 
     /**
+     * Returns the value of the service's setting that lists the presence extensions removed from the presence its
+     * rooms relay to a peer (R85). It is read each time, so that a change takes effect at once.
+     *
+     * @return the setting, or null when the service has none.
+     */
+    @Nullable
+    String getStrippedPresenceExtensions() {
+        return MUCPersistenceManager.getProperty(service.getServiceName(), FMUCStanzas.STRIPPED_PRESENCE_EXTENSIONS_PROPERTY);
+    }
+
+    /**
      * Returns the sender that schedules and writes what the rooms of the service send to each peer server.
      *
      * @return the sender.

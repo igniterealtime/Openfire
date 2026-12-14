@@ -41,6 +41,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -79,6 +80,11 @@ final class FMUCStanzas
      * The element in which a room gives a message its unique and stable identifier (XEP-0359).
      */
     private static final QName STANZA_ID = QName.get("stanza-id", "urn:xmpp:sid:0");
+
+    /**
+     * The element that carries an occupant's identifier in a room (XEP-0421).
+     */
+    static final QName OCCUPANT_ID = QName.get("occupant-id", "urn:xmpp:occupant-id:0");
 
     /**
      * Characters that end a line in some log viewers although they are not control characters.
@@ -779,6 +785,9 @@ final class FMUCStanzas
      * Returns a copy of a stanza that carries an 'fmuc' element naming its author, the time at which the local room
      * accepted it and, on a message, its identity.
      *
+     * The copy carries no 'stanza-id' and no 'occupant-id': they are identifiers that the sending room gave for its own
+     * use, the receiving room gives its own, and a message's identity travels as 'origin_id' (R28).
+     *
      * @param stanza the stanza to copy.
      * @param author the real address of the user that the stanza is from or about.
      * @param stamp the timestamp to send.
@@ -789,6 +798,8 @@ final class FMUCStanzas
     @SuppressWarnings("unchecked")
     static <S extends Packet> S enrich(S stanza, JID author, Instant stamp, String originIdOrNull) {
         final S result = strip(stanza);
+        result.getElement().elements(STANZA_ID).forEach(result.getElement()::remove);
+        result.getElement().elements(OCCUPANT_ID).forEach(result.getElement()::remove);
         final Element fmuc = result.getElement().addElement(FMUC);
         fmuc.addAttribute("from", author.toString());
         if (stamp != null) {
@@ -814,6 +825,60 @@ final class FMUCStanzas
         while (elementIterator.hasNext()) {
             elementIterator.next();
             elementIterator.remove();
+        }
+        return result;
+    }
+
+    /**
+     * The name of the service property that lists the presence extensions that are removed from the presence a room of
+     * the service relays to a peer (R85).
+     */
+    static final String STRIPPED_PRESENCE_EXTENSIONS_PROPERTY = "fmuc.relay.presence.strip";
+
+    /**
+     * The namespaces of the elements that a presence relayed to a peer needs, whatever the setting of R85 lists.
+     */
+    private static final List<String> NEVER_STRIPPED = List.of(FMUC.getNamespaceURI(), "http://jabber.org/protocol/muc", "http://jabber.org/protocol/muc#user");
+
+    /**
+     * Returns a presence without the extensions that a service's setting lists (R85), so that a narrow link does not
+     * carry what the other side's clients do not need, such as entity capabilities and the avatar hash. A stanza that is
+     * not a presence is returned as it is, as is a presence when the setting lists nothing.
+     *
+     * The setting is a comma-separated list. An entry is the namespace of an extension, which removes every child
+     * element of the presence in that namespace, or {@code {namespace}name}, which removes only the elements of that
+     * name in that namespace. Blank entries are ignored. The elements of the room (XEP-0045) and of the federation are
+     * never removed, whatever is listed.
+     *
+     * @param stanza the stanza to relay.
+     * @param setting the value of the setting, or null.
+     * @param <S> the type of stanza.
+     * @return the stanza itself when nothing is removed, otherwise a copy without the listed extensions.
+     */
+    @SuppressWarnings("unchecked")
+    static <S extends Packet> S withoutListedExtensions(S stanza, String setting) {
+        if (!(stanza instanceof Presence) || setting == null || setting.isBlank()) {
+            return stanza;
+        }
+        final List<String> entries = Arrays.stream(setting.split(","))
+            .map(String::trim)
+            .filter(entry -> !entry.isEmpty())
+            .toList();
+        if (entries.isEmpty()) {
+            return stanza;
+        }
+        final S result = (S) stanza.createCopy();
+        for (final Element child : List.copyOf(result.getElement().elements())) {
+            final String namespace = child.getNamespaceURI();
+            if (NEVER_STRIPPED.contains(namespace)) {
+                continue;
+            }
+            for (final String entry : entries) {
+                if (entry.equals(namespace) || entry.equals("{" + namespace + "}" + child.getName())) {
+                    result.getElement().remove(child);
+                    break;
+                }
+            }
         }
         return result;
     }

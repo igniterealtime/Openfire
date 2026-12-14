@@ -19,6 +19,7 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
@@ -82,6 +83,7 @@ public class FMUCLinkSupervisorTest
      * is thirty seconds.
      */
     @Test
+    @Tag("fmuc-R83")
     public void joinDeadlineMovesWithEachStanzaOfTheAnswer() {
         // Arrange
         h.room.outboundPeer = NORTH;
@@ -109,6 +111,7 @@ public class FMUCLinkSupervisorTest
      * An answer that stops arriving is given up once nothing has arrived for the join timeout.
      */
     @Test
+    @Tag("fmuc-R83")
     public void stalledAnswerStillTimesOut() {
         // Arrange
         h.room.outboundPeer = NORTH;
@@ -137,6 +140,7 @@ public class FMUCLinkSupervisorTest
      * does not pass while the peer's server confirms what is ahead of the probe, and runs from the last confirmation.
      */
     @Test
+    @Tag("fmuc-R83")
     public void probeTimeoutRunsFromWhenTheBacklogAheadOfItDrained() {
         // Arrange: a joined room with ten occupants, whose sender writes four repair stanzas at a time.
         h = new FMUCTestHarness(4, FMUCPeerTransmit.QUEUE_BOUND);
@@ -238,6 +242,7 @@ public class FMUCLinkSupervisorTest
      * peer misses the stanza, and only the join that follows a failure brings it up to date.
      */
     @Test
+    @Tag("fmuc-R82")
     public void refusedStanzaFailsTheLink() {
         // Arrange: a joined room with eight occupants, whose sender writes two repair stanzas at a time and holds five.
         h = new FMUCTestHarness(2, 5);
@@ -263,6 +268,7 @@ public class FMUCLinkSupervisorTest
      * listed for as long as its answer arrives, also when that takes longer than the link timeout.
      */
     @Test
+    @Tag("fmuc-R83")
     public void occupantsStayListedWhileTheAnswerToAJoinAfterAFailureArrives() {
         // Arrange
         h.room.outboundPeer = NORTH;
@@ -293,6 +299,7 @@ public class FMUCLinkSupervisorTest
      * the join timeout after its last stanza.
      */
     @Test
+    @Tag("fmuc-R83")
     public void occupantsAreRemovedWhenTheAnswerToAJoinAfterAFailureStalls() {
         // Arrange
         h.room.outboundPeer = NORTH;
@@ -321,6 +328,7 @@ public class FMUCLinkSupervisorTest
      * join whose answer waits behind the repair of other rooms does not time out while those windows arrive.
      */
     @Test
+    @Tag("fmuc-R83")
     public void joinDeadlineMovesWhileThePeersServerSendsWindowsOfRepairTraffic() {
         // Arrange
         h.room.outboundPeer = NORTH;

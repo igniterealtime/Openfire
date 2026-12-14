@@ -2055,10 +2055,53 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         // If FMUC is active, propagate the presence through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
-        // return a CompletableFuture object that is completed as soon as processing can continue.
-        return propagateThroughFmuc(stanza, sender)
+        // return a CompletableFuture object that is completed as soon as processing can continue. FMUC is told whose
+        // presence this is, which is not always who sent the broadcast: a change of role or affiliation is sent by the
+        // room itself.
+        return propagateThroughFmuc(stanza, occupantConcerned(stanza, sender))
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun(() -> broadcast(stanza, isJoinPresence));
+    }
+
+    /**
+     * Finds the occupant that a presence broadcast by this room is about, which is the occupant whose nickname the
+     * presence is from. That is the sender of the broadcast when an occupant updates its own presence, but not when
+     * the room announces a change of role or affiliation, which it sends as itself (its self-representation), or when
+     * a moderator's action changes another occupant's presence.
+     *
+     * When several occupants share the nickname (one user that joined from more than one device), the one whose real
+     * address the presence names is taken. When no occupant has the nickname (it already left, or changed its
+     * nickname), the sender is returned.
+     *
+     * @param presence the presence that is broadcast, from the occupant's address in this room.
+     * @param sender the occupant that initiated the broadcast.
+     * @return the occupant that the presence is about, or the sender when none can be found.
+     */
+    @Nonnull
+    private MUCOccupant occupantConcerned(@Nonnull final Presence presence, @Nonnull final MUCOccupant sender) {
+        final String nickname = presence.getFrom().getResource();
+        if (nickname == null || presence.getFrom().equals(sender.getOccupantJID())) {
+            return sender;
+        }
+        final List<MUCOccupant> named = occupants.stream()
+            .filter(occupant -> occupant.getNickname() != null && occupant.getNickname().equalsIgnoreCase(nickname))
+            .collect(Collectors.toList());
+        if (named.isEmpty()) {
+            return sender;
+        }
+        if (named.contains(sender)) {
+            return sender;
+        }
+        if (named.size() == 1) {
+            return named.get(0);
+        }
+        final Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        final Element item = x == null ? null : x.element("item");
+        final String realAddress = item == null ? null : item.attributeValue("jid");
+        return named.stream()
+            .filter(occupant -> occupant.getUserAddress() != null && occupant.getUserAddress().toString().equals(realAddress))
+            .findFirst()
+            .orElse(named.get(0));
     }
 
     /**

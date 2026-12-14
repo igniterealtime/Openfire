@@ -293,4 +293,21 @@ public class MUCPersistenceManagerTest
             MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>(List.of(new JID("b@conference.example.org"), new JID("a@conference.example.org")))),
             "a list with rooms is stored one on each line, in order");
     }
+
+    /**
+     * Verifies that a room loaded with no stored value and a room loaded with an empty stored value both permit no
+     * room (R3).
+     */
+    @Test
+    public void nullAndEmptyBothPermitNoRoomWhenLoaded()
+    {
+        final FMUCFakeRoom room = new FMUCFakeRoom(new JID("local@conference.example.org"), java.time.Clock.systemUTC());
+        final JID peer = new JID("room@conference.example.org");
+        for (final String stored : new String[] { null, "" }) {
+            room.permittedNodes = MUCPersistenceManager.parseFmucInboundNodes(stored);
+            assertFalse(new FMUCPeerPolicy(room).isPermitted(peer), "a room loaded with the stored value " + (stored == null ? "null" : "'" + stored + "'") + " must permit no room");
+        }
+        room.permittedNodes = MUCPersistenceManager.parseFmucInboundNodes(MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>()));
+        assertFalse(new FMUCPeerPolicy(room).isPermitted(peer), "an empty list that was stored and loaded again must permit no room");
+    }
 }

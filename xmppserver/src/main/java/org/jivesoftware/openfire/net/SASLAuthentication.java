@@ -139,9 +139,10 @@ public class SASLAuthentication {
         .build();
 
     /**
-     * Send an authorization identity in the Initial Response when attempting to authenticate using the SASL EXTERNAL
-     * mechanism with a remote XMPP domain. Sending the authzid in this manner is not required by the XMPP protocol
-     * specification, but is recommended in XEP-0178 for compatibility with older server implementations.
+     * Leave the authorization identity out of the Initial Response when attempting to authenticate using the SASL
+     * EXTERNAL mechanism with a remote XMPP domain. When false, the local domain is sent as the authorization identity.
+     * Sending the authzid in this manner is not required by the XMPP protocol specification, but is recommended in
+     * XEP-0178 for compatibility with older server implementations.
      *
      * @see <a href="https://xmpp.org/extensions/xep-0178.html">XEP-0178: Best Practices for Use of SASL EXTERNAL with Certificates</a>
      */

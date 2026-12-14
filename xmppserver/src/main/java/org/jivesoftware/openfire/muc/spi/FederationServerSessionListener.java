@@ -54,9 +54,9 @@ import java.util.function.Function;
 
 /**
  * Tells the FMUC handlers of the rooms of one service that a server-to-server session closed, so that a Federated
- * federation with a room on a domain that the session served probes the link at once (R58), and reports the state of
+ * federation with a room on a domain that the session served probes the link at once rather than waiting for its probe interval, and reports the state of
  * the outgoing session from the service to a peer server, so that the rooms can hold their deadlines while Stream
- * Management can still resume it, for at most the resumption hold (R90).
+ * Management can still resume it, for at most the resumption hold.
  *
  * Openfire announces every server session that it authenticates (ServerSessionEventDispatcher): each outgoing session
  * when a domain pair is authenticated on it, and each incoming session when the peer's server authenticated a domain
@@ -74,14 +74,14 @@ import java.util.function.Function;
  * moment, so that the close of a connection is seen also when the session is detached rather than ended: this is how
  * the room probes at once when an outgoing session that Stream Management can resume loses its connection. A
  * connection that Openfire opens to resume an outgoing session is not announced, so its close is not seen this way;
- * the rooms find that session detached when they read its state on their next tick (R90).
+ * the rooms find that session detached when they read its state on their next tick.
  *
  * The state of an outgoing session is read from the outgoing sessions that Openfire announced on this server, which
  * this class keeps from their announcement until they are reported as destroyed: whether the session is detached (or
  * being resumed, which leaves it without a connection), and how much longer Openfire keeps it while detached.
  *
  * When a room's probe goes unanswered for the probe timeout, this class closes the outgoing session to the peer's
- * domain that the probe went over, if it has a connection, so that the room starts again on a new connection (R91).
+ * domain that the probe went over, if it has a connection, so that the room starts again on a new connection rather than waiting behind a stalled one.
  * It remembers when it last did so for each domain, so that the probes of several rooms that went over one session
  * close it once, and it tells the rooms of that close as such: a probe that went over the closed connection is sent
  * again at once. Incoming sessions are left alone: the peer's server closes its own outgoing session when its probe
@@ -141,12 +141,12 @@ final class FederationServerSessionListener implements ServerSessionEventListene
 
     /**
      * For each peer server's domain (in lower case), when an outgoing session to it was last closed because a probe
-     * went unanswered (R91). Its own monitor guards it, and {@link #closedForStall} with it.
+     * went unanswered. Its own monitor guards it, and {@link #closedForStall} with it.
      */
     private final Map<String, Instant> stalledCloses = new HashMap<>();
 
     /**
-     * The outgoing sessions that were closed because a probe went unanswered, with when (R91), so that the rooms are
+     * The outgoing sessions that were closed because a probe went unanswered, with when, so that the rooms are
      * told of their close as such. Weakly held.
      */
     private final Map<LocalOutgoingServerSession, Instant> closedForStall = Collections.synchronizedMap(new WeakHashMap<>());
@@ -352,7 +352,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
 
     /**
      * Closes a session, away from the thread of the room that asked for it. With Stream Management, its stream is
-     * abandoned first (R91, R66): the close ends the stream rather than detaching the session, and what the peer did not
+     * abandoned first: the close ends the stream rather than detaching the session, and what the peer did not
      * acknowledge is not sent again over a new connection, as the stalled connection can still deliver it, and a peer
      * that does not recognise a repeat (one that follows only the published XEP) would show it twice.
      *
@@ -481,7 +481,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      *
      * @param domains the remote domains that the session served.
      * @param outgoing whether the session was an outgoing one, which carries what the rooms send.
-     * @param closedForStallAt when this listener closed the session because a probe went unanswered (R91), or null.
+     * @param closedForStallAt when this listener closed the session because a probe went unanswered, or null.
      * @param endedFor the remote domains for which an outgoing session that carried what this service sends ended,
      *                 rather than only lost its connection; empty for an incoming session.
      */

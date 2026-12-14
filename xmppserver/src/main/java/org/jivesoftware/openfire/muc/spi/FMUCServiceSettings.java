@@ -35,6 +35,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -58,7 +59,8 @@ import java.util.regex.Pattern;
  * {@code remote-kicks=true} or {@code remote-kicks=false} among them for the kick setting. A setting is named as its
  * system property is, without the prefix {@code xmpp.muc.room.fmuc.}. The service's kick default is
  * {@code fmuc.remote-kicks} (stored only when off) and a room's own kick setting {@code fmuc.room-remote-kicks.<room>}.
- * The settings are read each time a room needs them, so a change takes effect at once.
+ * The settings are read each time a room needs them, so a change takes effect at once; what was resolved from them is
+ * reused while they are unchanged.
  *
  * Used by the group chat service's FMUC settings page of the admin console.
  *
@@ -150,18 +152,18 @@ public final class FMUCServiceSettings
      */
     public enum Timing
     {
-        JOIN_TIMEOUT(FMUCHandler.JOIN_TIMEOUT),
-        RETRY_INITIAL(FMUCHandler.RETRY_INITIAL),
-        RETRY_MAX(FMUCHandler.RETRY_MAX),
-        CONFIRM_DELAY(FMUCHandler.CONFIRM_DELAY),
-        PROBE_INTERVAL(FMUCHandler.PROBE_INTERVAL),
-        PROBE_TIMEOUT(FMUCHandler.PROBE_TIMEOUT),
-        LINK_TIMEOUT(FMUCHandler.LINK_TIMEOUT),
+        JOIN_TIMEOUT(FMUCSettings.JOIN_TIMEOUT),
+        RETRY_INITIAL(FMUCSettings.RETRY_INITIAL),
+        RETRY_MAX(FMUCSettings.RETRY_MAX),
+        CONFIRM_DELAY(FMUCSettings.CONFIRM_DELAY),
+        PROBE_INTERVAL(FMUCSettings.PROBE_INTERVAL),
+        PROBE_TIMEOUT(FMUCSettings.PROBE_TIMEOUT),
+        LINK_TIMEOUT(FMUCSettings.LINK_TIMEOUT),
         /**
          * How long, at most, the deadlines are held while the session to the peer's server can be resumed (R90); zero
          * holds nothing.
          */
-        RESUMPTION_HOLD(FMUCHandler.RESUMPTION_HOLD, 0);
+        RESUMPTION_HOLD(FMUCSettings.RESUMPTION_HOLD, 0);
 
         private final SystemProperty<Duration> property;
         private final long minSeconds;
@@ -247,8 +249,30 @@ public final class FMUCServiceSettings
         Collection<String> names();
     }
 
+    /**
+     * What the settings for a peer were last resolved from: the server-wide settings, the stored overrides that apply
+     * to the peer (with the domain they are kept for), and the stored service default of each timing setting, in the
+     * order of {@link Timing#values()}.
+     */
+    private record Inputs(FMUCSettings serverWide, List<Map.Entry<String, String>> overrides, List<String> serviceDefaults) {}
+
+    /**
+     * Settings for a peer, and what they were resolved from.
+     */
+    private record Resolved(Inputs inputs, FMUCSettings settings) {}
+
+    /**
+     * The most peers whose resolved settings are kept; beyond it they are all forgotten, and resolved again as needed.
+     */
+    private static final int MAX_RESOLVED = 1000;
+
     private final Store store;
     private final Supplier<FMUCSettings> serverWide;
+
+    /**
+     * The settings last resolved for each peer domain, reused while what they were resolved from is unchanged.
+     */
+    private final Map<String, Resolved> resolved = new ConcurrentHashMap<>();
 
     /**
      * Creates the settings of a service over a store of its properties.
@@ -309,45 +333,60 @@ public final class FMUCServiceSettings
      * setting, the override for the peer's domain or the nearest of its parent domains that has one, else the
      * service's default, else the server-wide value; then kept within bounds, as server-wide values are.
      *
+     * The properties are read on every call, so that a change takes effect at once. Parsing and bounding them is done
+     * again only when what was read differs from what the settings for the peer were last resolved from.
+     *
      * @param peerDomain the domain of the peer room's group chat service.
      * @return the settings.
      */
     @Nonnull
     FMUCSettings forPeer(@Nonnull final String peerDomain) {
-        final FMUCSettings server = serverWide.get();
-        final Map<Timing, Duration> peer = overridesApplyingTo(peerDomain);
-        final EnumMap<Timing, Duration> resolved = new EnumMap<>(Timing.class);
+        final List<Map.Entry<String, String>> overrides = storedOverridesApplyingTo(peerDomain);
+        final String[] serviceDefaults = new String[Timing.values().length];
         for (final Timing timing : Timing.values()) {
-            Duration value = peer.get(timing);
-            if (value == null) {
-                value = parseSeconds(store.get(TIMING_PREFIX + timing.getKey()));
-            }
-            resolved.put(timing, value != null ? value : timing.of(server));
+            serviceDefaults[timing.ordinal()] = store.get(TIMING_PREFIX + timing.getKey());
         }
-        return new FMUCSettings(
-            resolved.get(Timing.JOIN_TIMEOUT),
-            resolved.get(Timing.RETRY_INITIAL),
-            resolved.get(Timing.RETRY_MAX),
-            resolved.get(Timing.CONFIRM_DELAY),
-            resolved.get(Timing.PROBE_INTERVAL),
-            resolved.get(Timing.PROBE_TIMEOUT),
-            resolved.get(Timing.LINK_TIMEOUT),
-            resolved.get(Timing.RESUMPTION_HOLD)
-        ).withinBounds();
+        final Inputs inputs = new Inputs(serverWide.get(), overrides, Arrays.asList(serviceDefaults));
+        final Resolved last = resolved.get(peerDomain);
+        if (last != null && last.inputs().equals(inputs)) {
+            return last.settings();
+        }
+        final FMUCSettings settings = resolve(inputs);
+        if (resolved.size() >= MAX_RESOLVED) {
+            resolved.clear();
+        }
+        resolved.put(peerDomain, new Resolved(inputs, settings));
+        return settings;
     }
 
     /**
-     * Returns the overrides that apply to a peer's domain: each setting from the nearest of the domain itself and its
-     * parent domains whose overrides set it.
+     * Resolves the settings for a peer from what was read for it.
      */
     @Nonnull
-    private Map<Timing, Duration> overridesApplyingTo(@Nonnull final String peerDomain) {
+    private static FMUCSettings resolve(@Nonnull final Inputs inputs) {
         // Nearest domain first: each setting comes from the nearest domain whose overrides set it.
         final Map<Timing, Duration> peer = new EnumMap<>(Timing.class);
-        for (final Map.Entry<String, String> override : storedOverridesApplyingTo(peerDomain)) {
+        for (final Map.Entry<String, String> override : inputs.overrides()) {
             parseOverrides(override.getKey(), override.getValue()).forEach(peer::putIfAbsent);
         }
-        return peer;
+        final EnumMap<Timing, Duration> values = new EnumMap<>(Timing.class);
+        for (final Timing timing : Timing.values()) {
+            Duration value = peer.get(timing);
+            if (value == null) {
+                value = parseSeconds(inputs.serviceDefaults().get(timing.ordinal()));
+            }
+            values.put(timing, value != null ? value : timing.of(inputs.serverWide()));
+        }
+        return new FMUCSettings(
+            values.get(Timing.JOIN_TIMEOUT),
+            values.get(Timing.RETRY_INITIAL),
+            values.get(Timing.RETRY_MAX),
+            values.get(Timing.CONFIRM_DELAY),
+            values.get(Timing.PROBE_INTERVAL),
+            values.get(Timing.PROBE_TIMEOUT),
+            values.get(Timing.LINK_TIMEOUT),
+            values.get(Timing.RESUMPTION_HOLD)
+        ).withinBounds();
     }
 
     /**

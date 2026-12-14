@@ -326,6 +326,31 @@ public class FMUCLinkSupervisorTest
     }
 
     /**
+     * A join request from the room that this room joins, which this room refuses, does not move the join timeout: the
+     * join fails at the configured timeout however often the peer asks to join.
+     */
+    @Test
+    @Tag("fmuc-R13")
+    public void refusedJoinRequestsOfThePeerDoNotPostponeTheJoinTimeout() {
+        // Arrange
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+        final Duration joinTimeout = h.settings.get().joinTimeout();
+        final Duration step = joinTimeout.dividedBy(5);
+
+        // Act: the peer asks to join, and is refused, four times during the join timeout.
+        for (int i = 0; i < 4; i++) {
+            h.elapse(step);
+            h.receive(h.joinRequest(NORTH, "Ben", "ben@north.example/desk"));
+        }
+        h.elapse(step.plusSeconds(2));
+
+        // Assert
+        assertEquals(FMUCFederation.Phase.WAITING, h.handler.getOutboundFederation().getPhase(),
+            "a refused join request of the peer is no progress of the answer: the join must time out as configured");
+    }
+
+    /**
      * A join request from the room that this room joins, which this room refuses, is not a stanza of the answer to its
      * own join request: it does not keep the occupants of the peer listed beyond the link deadline.
      */

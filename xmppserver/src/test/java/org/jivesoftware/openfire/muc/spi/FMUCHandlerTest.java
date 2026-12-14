@@ -4152,8 +4152,8 @@ public class FMUCHandlerTest
         @Tag("fmuc-R57")
         public void testLinkTimeoutPropertyDefaultsToTenSeconds() {
             assertAll(
-                () -> assertEquals(Duration.ofSeconds(10), FMUCHandler.LINK_TIMEOUT.getDefaultValue(), "the system property of the link timeout defaults to ten seconds"),
-                () -> assertEquals(FMUCSettings.defaults().linkTimeout(), FMUCHandler.LINK_TIMEOUT.getDefaultValue(), "the default of the system property and that of the settings agree"));
+                () -> assertEquals(Duration.ofSeconds(10), FMUCSettings.LINK_TIMEOUT.getDefaultValue(), "the system property of the link timeout defaults to ten seconds"),
+                () -> assertEquals(FMUCSettings.defaults().linkTimeout(), FMUCSettings.LINK_TIMEOUT.getDefaultValue(), "the default of the system property and that of the settings agree"));
         }
 
         @Test

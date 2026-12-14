@@ -15,8 +15,11 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.jivesoftware.util.SystemProperty;
+
 import javax.annotation.Nonnull;
 import java.time.Duration;
+import java.time.temporal.ChronoUnit;
 import java.util.function.Supplier;
 
 /**
@@ -39,6 +42,94 @@ import java.util.function.Supplier;
  */
 record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryMax, Duration confirmDelay, Duration probeInterval, Duration probeTimeout, Duration linkTimeout, Duration resumptionHold)
 {
+    // The server-wide values of the settings. Each takes effect between MIN_DURATION and MAX_DURATION (from zero for
+    // the resumption hold), as withinBounds() applies; a value outside is taken as the nearest bound. The bounds are not
+    // declared on the properties, since a property returns its default, not the nearest bound, for a value outside them.
+
+    /**
+     * How long a joining room waits, without any progress of the answer, for a complete answer to a join request.
+     */
+    static final SystemProperty<Duration> JOIN_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.join.timeout")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofSeconds(30))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * The interval after which a joining room first tries again to join.
+     */
+    static final SystemProperty<Duration> RETRY_INITIAL = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.retry.initial")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofSeconds(5))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * The longest interval between two attempts to join.
+     */
+    static final SystemProperty<Duration> RETRY_MAX = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.retry.max")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofMinutes(1))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * How long after sending a stanza to a federated room the link is probed.
+     */
+    static final SystemProperty<Duration> CONFIRM_DELAY = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.confirm-delay")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofSeconds(5))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * How long nothing may be received from a federated room before the link is probed.
+     */
+    static final SystemProperty<Duration> PROBE_INTERVAL = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.probe-interval")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofMinutes(5))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * How long a probe may go unanswered, without any other progress on the link, before the link is regarded as failed.
+     */
+    static final SystemProperty<Duration> PROBE_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.probe-timeout")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofSeconds(30))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * How long the occupants of a federated room stay listed after a failure or an end notice.
+     */
+    static final SystemProperty<Duration> LINK_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.timeout")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ofSeconds(10))
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
+    /**
+     * How long, at most, the join timeout, the probe timeout and the link timeout of a federation are held while the
+     * outgoing server-to-server session to the peer's server is detached and Stream Management can still resume it
+     * (R90). Zero, the default, holds nothing, so that a peer that stopped or crashed is found out as quickly as
+     * without Stream Management.
+     */
+    static final SystemProperty<Duration> RESUMPTION_HOLD = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.muc.room.fmuc.link.resumption-hold")
+        .setDynamic(true)
+        .setDefaultValue(Duration.ZERO)
+        .setMinValue(Duration.ZERO)
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .build();
+
     /**
      * Creates settings that hold nothing while a session can be resumed.
      */
@@ -92,14 +183,14 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
      */
     static FMUCSettings serverWide() {
         return new FMUCSettings(
-            FMUCHandler.JOIN_TIMEOUT.getValue(),
-            FMUCHandler.RETRY_INITIAL.getValue(),
-            FMUCHandler.RETRY_MAX.getValue(),
-            FMUCHandler.CONFIRM_DELAY.getValue(),
-            FMUCHandler.PROBE_INTERVAL.getValue(),
-            FMUCHandler.PROBE_TIMEOUT.getValue(),
-            FMUCHandler.LINK_TIMEOUT.getValue(),
-            FMUCHandler.RESUMPTION_HOLD.getValue()
+            FMUCSettings.JOIN_TIMEOUT.getValue(),
+            FMUCSettings.RETRY_INITIAL.getValue(),
+            FMUCSettings.RETRY_MAX.getValue(),
+            FMUCSettings.CONFIRM_DELAY.getValue(),
+            FMUCSettings.PROBE_INTERVAL.getValue(),
+            FMUCSettings.PROBE_TIMEOUT.getValue(),
+            FMUCSettings.LINK_TIMEOUT.getValue(),
+            FMUCSettings.RESUMPTION_HOLD.getValue()
         );
     }
 

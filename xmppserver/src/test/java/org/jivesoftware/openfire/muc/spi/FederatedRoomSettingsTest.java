@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -102,6 +103,10 @@ public class FederatedRoomSettingsTest
     private final Map<String, String> stored = new TreeMap<>();
 
     private FMUCServiceSettings service() {
+        return service(() -> SERVER_WIDE);
+    }
+
+    private FMUCServiceSettings service(final java.util.function.Supplier<FMUCSettings> serverWide) {
         return new FMUCServiceSettings(new FMUCServiceSettings.Store() {
             @Override
             public String get(final String name) {
@@ -122,7 +127,55 @@ public class FederatedRoomSettingsTest
             public Collection<String> names() {
                 return List.copyOf(stored.keySet());
             }
-        }, () -> SERVER_WIDE);
+        }, serverWide);
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void resolvedSettingsAreReusedWhileNothingThatTheyComeFromChanges() {
+        // Arrange
+        final FMUCServiceSettings service = service();
+        service.setServiceDefaults(Map.of(FMUCServiceSettings.Timing.PROBE_TIMEOUT, Duration.ofSeconds(60)));
+        service.setPeerOverride("south.example", Map.of(FMUCServiceSettings.Timing.LINK_TIMEOUT, Duration.ofSeconds(120)));
+
+        // Act
+        final FMUCSettings first = service.forPeer("conference.south.example");
+        final FMUCSettings second = service.forPeer("conference.south.example");
+
+        // Assert
+        assertSame(first, second, "settings whose properties did not change must not be resolved again for each stanza");
+    }
+
+    @Test
+    @Tag("fmuc-R86")
+    public void changeToATimingSettingTakesEffectOnTheNextResolution() {
+        // Arrange
+        final java.util.concurrent.atomic.AtomicReference<FMUCSettings> serverWide = new java.util.concurrent.atomic.AtomicReference<>(SERVER_WIDE);
+        final FMUCServiceSettings service = service(serverWide::get);
+        final String peer = "conference.south.example";
+        final FMUCSettings before = service.forPeer(peer);
+
+        // Act: each level changes in turn, written to the properties directly rather than through the setters.
+        stored.put(FMUCServiceSettings.TIMING_PREFIX + FMUCServiceSettings.Timing.PROBE_TIMEOUT.getKey(), "61");
+        final FMUCSettings afterServiceDefault = service.forPeer(peer);
+        stored.put(FMUCServiceSettings.PEER_PREFIX + "south.example", FMUCServiceSettings.Timing.PROBE_TIMEOUT.getKey() + "=62");
+        final FMUCSettings afterParentOverride = service.forPeer(peer);
+        stored.put(FMUCServiceSettings.PEER_PREFIX + peer, FMUCServiceSettings.Timing.PROBE_TIMEOUT.getKey() + "=63");
+        final FMUCSettings afterOwnOverride = service.forPeer(peer);
+        serverWide.set(new FMUCSettings(Duration.ofSeconds(32), SERVER_WIDE.retryInitial(), SERVER_WIDE.retryMax(), SERVER_WIDE.confirmDelay(),
+            SERVER_WIDE.probeInterval(), SERVER_WIDE.probeTimeout(), SERVER_WIDE.linkTimeout(), SERVER_WIDE.resumptionHold()));
+        final FMUCSettings afterServerWide = service.forPeer(peer);
+        stored.remove(FMUCServiceSettings.PEER_PREFIX + peer);
+        final FMUCSettings afterOwnOverrideRemoved = service.forPeer(peer);
+
+        // Assert
+        assertAll(
+            () -> assertEquals(SERVER_WIDE.probeTimeout(), before.probeTimeout(), "scenario: the server-wide value applies at first"),
+            () -> assertEquals(Duration.ofSeconds(61), afterServiceDefault.probeTimeout(), "a changed service default must apply to the next resolution"),
+            () -> assertEquals(Duration.ofSeconds(62), afterParentOverride.probeTimeout(), "a new override for a parent domain must apply to the next resolution"),
+            () -> assertEquals(Duration.ofSeconds(63), afterOwnOverride.probeTimeout(), "a new override for the peer's own domain must apply to the next resolution"),
+            () -> assertEquals(Duration.ofSeconds(32), afterServerWide.joinTimeout(), "a changed server-wide value must apply to the next resolution"),
+            () -> assertEquals(Duration.ofSeconds(62), afterOwnOverrideRemoved.probeTimeout(), "a removed override must stop applying at the next resolution"));
     }
 
     @Test
@@ -247,7 +300,7 @@ public class FederatedRoomSettingsTest
     public void resumptionHoldIsOffByDefault() {
         assertAll(
             () -> assertEquals(Duration.ZERO, FMUCSettings.defaults().resumptionHold(), "by default, no deadline is held while a session can be resumed"),
-            () -> assertEquals(Duration.ZERO, FMUCHandler.RESUMPTION_HOLD.getDefaultValue(), "the server-wide property must default to no hold"));
+            () -> assertEquals(Duration.ZERO, FMUCSettings.RESUMPTION_HOLD.getDefaultValue(), "the server-wide property must default to no hold"));
     }
 
     @Test

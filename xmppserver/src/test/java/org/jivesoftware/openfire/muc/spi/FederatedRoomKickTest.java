@@ -619,7 +619,7 @@ public class FederatedRoomKickTest
         final MUCOccupant bea = room.getOccupantsByNickname("Bea").get(0);
 
         // Act
-        new org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter(room).tellOfRemoteKick(bea, WEST, "Mo");
+        org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter.of(room, FMUCRoom.Access.GRANTED).tellOfRemoteKick(bea, WEST, "Mo");
 
         // Assert
         final List<Message> toBea = routedTo(BEA, false).stream().filter(Message.class::isInstance).map(Message.class::cast).collect(Collectors.toList());

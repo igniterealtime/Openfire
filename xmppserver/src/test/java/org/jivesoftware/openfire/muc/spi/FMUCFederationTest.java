@@ -22,7 +22,6 @@ import org.jivesoftware.openfire.muc.spi.FMUCFederation.Role;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
-import org.xmpp.packet.Message;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -74,16 +73,6 @@ public class FMUCFederationTest
      * An action, with the time of the tick that returned it.
      */
     private record Timed(Instant at, Action action) {}
-
-    private static Message stanza(String body) {
-        final Message message = new Message();
-        message.setType(Message.Type.groupchat);
-        message.setFrom(new JID("harbour@talk.south.example/Ada"));
-        message.setTo(PEER);
-        message.setID("id-" + body);
-        message.setBody(body);
-        return message;
-    }
 
     /**
      * Lets time pass, a second at a time, calling tick after each second and reacting as the handler does to a retry
@@ -369,7 +358,7 @@ public class FMUCFederationTest
     public void testCompletedJoinReturnsTheTimeTheLastAnsweredProbeWasSent() {
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         final Instant probeSent = probes.get(0).at();
@@ -392,14 +381,11 @@ public class FMUCFederationTest
     @Tag("fmuc-R12")
     public void testStanzaIsSentWhileFederated() {
         final FMUCFederation federation = federated(Role.JOINING, S);
-        final Message stanza = stanza("one");
 
-        final List<Action> actions = federation.stanzaToSend(stanza, now, S);
+        final List<Action> actions = federation.stanzaToSend(now);
 
         final List<Action> sends = actionsOf(actions, FMUCFederation.Send.class);
-        assertAll(
-            () -> assertEquals(1, sends.size(), "a stanza for a federated peer must be sent, once"),
-            () -> assertEquals(stanza.toXML(), ((FMUCFederation.Send) sends.get(0)).stanzaXml(), "the stanza must be sent as it was given"));
+        assertEquals(1, sends.size(), "a stanza for a federated peer must be sent, once");
     }
 
     @Test
@@ -419,11 +405,11 @@ public class FMUCFederationTest
 
         // Assert
         assertAll(
-            () -> assertTrue(fresh.stanzaToSend(stanza("one"), now, S).isEmpty(), "nothing is sent to a peer with which there is no federation"),
-            () -> assertTrue(joining.stanzaToSend(stanza("one"), now, S).isEmpty(), "nothing but the join request is sent while a join is in progress"),
-            () -> assertTrue(waiting.stanzaToSend(stanza("one"), now, S).isEmpty(), "nothing is sent while waiting to retry"),
-            () -> assertTrue(interruptedJoining.stanzaToSend(stanza("one"), now, S).isEmpty(), "after a failure the joining node sends the peer nothing more"),
-            () -> assertTrue(interruptedJoined.stanzaToSend(stanza("one"), now, S).isEmpty(), "after a failure the joined node sends the peer nothing more"));
+            () -> assertTrue(fresh.stanzaToSend(now).isEmpty(), "nothing is sent to a peer with which there is no federation"),
+            () -> assertTrue(joining.stanzaToSend(now).isEmpty(), "nothing but the join request is sent while a join is in progress"),
+            () -> assertTrue(waiting.stanzaToSend(now).isEmpty(), "nothing is sent while waiting to retry"),
+            () -> assertTrue(interruptedJoining.stanzaToSend(now).isEmpty(), "after a failure the joining node sends the peer nothing more"),
+            () -> assertTrue(interruptedJoined.stanzaToSend(now).isEmpty(), "after a failure the joined node sends the peer nothing more"));
     }
 
     // --- Ending -----------------------------------------------------------------------------------------------------
@@ -446,7 +432,7 @@ public class FMUCFederationTest
             () -> assertNull(federation.getNextAttempt(), "no attempt may be scheduled after an end without retry"),
             () -> assertNull(federation.getLinkDeadline(), "no link deadline may be set when the peer's occupants were removed"),
             () -> assertTrue(later.isEmpty(), "a federation that ended has no deadline left: no timer runs for it"),
-            () -> assertTrue(federation.stanzaToSend(stanza("one"), now, S).isEmpty(), "nothing is sent to a peer after the federation ended"));
+            () -> assertTrue(federation.stanzaToSend(now).isEmpty(), "nothing is sent to a peer after the federation ended"));
     }
 
     @Test
@@ -479,7 +465,7 @@ public class FMUCFederationTest
         assertAll(
             () -> assertEquals(Phase.WAITING, federation.getPhase(), "a joining node that receives an end notice while it has occupants is Waiting"),
             () -> assertEquals(now.plus(S.retryInitial()), federation.getNextAttempt(), "it must join again after the initial retry interval"),
-            () -> assertTrue(federation.stanzaToSend(stanza("one"), now, S).isEmpty(), "it must stop sending to the peer"));
+            () -> assertTrue(federation.stanzaToSend(now).isEmpty(), "it must stop sending to the peer"));
     }
 
     @Test
@@ -545,12 +531,12 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final Link afterSending = federation.getLink();
 
         // Act
         final List<Timed> early = elapse(federation, S.confirmDelay().minusSeconds(2), S);
-        federation.stanzaToSend(stanza("two"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> late = elapse(federation, Duration.ofSeconds(4), S);
         final List<Timed> after = elapse(federation, Duration.ofSeconds(10), S);
 
@@ -568,7 +554,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         now = now.plusSeconds(60);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         final Instant sentAt = probes.get(0).at();
@@ -591,7 +577,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant confirmedAtJoin = federation.getLastConfirmed();
         now = now.plusSeconds(60);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         elapse(federation, S.confirmDelay().plusSeconds(2), S);
 
         // Act
@@ -610,7 +596,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant confirmedAtJoin = federation.getLastConfirmed();
         now = now.plusSeconds(60);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         elapse(federation, S.probeTimeout().plusSeconds(3), S);
@@ -629,14 +615,14 @@ public class FMUCFederationTest
     public void testNewStanzaAfterAnAnsweredProbeIsFollowedByANewProbe() {
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> first = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, first.size(), "scenario: a probe must follow the first stanza");
         federation.probeAnswered(((FMUCFederation.SendProbe) first.get(0).action()).id(), now);
         final List<Timed> quiet = elapse(federation, Duration.ofSeconds(30), S);
 
         // Act
-        federation.stanzaToSend(stanza("two"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> second = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
 
         // Assert
@@ -651,7 +637,7 @@ public class FMUCFederationTest
     public void testNoProbeIsSentWhileAJoinIsInProgress() {
         final FMUCFederation federation = new FMUCFederation(PEER, Role.JOINING);
         federation.joinRequested(now, S);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
 
         final List<Timed> actions = elapse(federation, S.joinTimeout().minusSeconds(2), S);
 
@@ -693,7 +679,7 @@ public class FMUCFederationTest
     public void testProbeThatIsNotAnsweredWithinTheProbeTimeoutIsAFailure() {
         // Arrange
         final FMUCFederation federation = federated(Role.JOINED, S);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         final Instant sentAt = probes.get(0).at();
@@ -972,7 +958,7 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation federation = federated(Role.JOINING, S);
         federation.received(now, Instant.parse("2026-11-28T09:59:59.500Z"));
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         elapse(federation, S.confirmDelay().plusSeconds(2), S);
 
         // Act
@@ -1003,8 +989,8 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation joining = federated(Role.JOINING, S);
         final FMUCFederation joined = federated(Role.JOINED, S);
-        joining.stanzaToSend(stanza("one"), now, S);
-        joined.stanzaToSend(stanza("one"), now, S);
+        joining.stanzaToSend(now);
+        joined.stanzaToSend(now);
 
         // Act
         final List<Action> joiningActions = joining.failure("message returned: remote-server-timeout", now, S);
@@ -1027,7 +1013,7 @@ public class FMUCFederationTest
      * @return when the probe was sent.
      */
     private Instant probeAfterAStanza(FMUCFederation federation) {
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         final List<Timed> probes = of(elapse(federation, S.confirmDelay().plusSeconds(2), S), FMUCFederation.SendProbe.class);
         assertEquals(1, probes.size(), "scenario: a probe must follow the stanza");
         pendingProbeId = idOf(probes.get(0));
@@ -1045,8 +1031,8 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation joining = federated(Role.JOINING, S);
         final FMUCFederation joined = federated(Role.JOINED, S);
-        joining.stanzaToSend(stanza("one"), now, S);
-        joined.stanzaToSend(stanza("one"), now, S);
+        joining.stanzaToSend(now);
+        joined.stanzaToSend(now);
         final List<Timed> actions = new ArrayList<>();
 
         // Act
@@ -1195,7 +1181,7 @@ public class FMUCFederationTest
         final FMUCFederation federation = federated(Role.JOINING, S);
         final Instant closedAt = now;
         now = now.plusSeconds(1);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
 
         // Act: the notice of the close reaches the room late.
         final List<Action> actions = federation.serverSessionClosed(now.plusSeconds(1), true, closedAt, true, S);
@@ -1212,8 +1198,8 @@ public class FMUCFederationTest
         // Arrange
         final FMUCFederation joining = federated(Role.JOINING, S);
         final FMUCFederation joined = federated(Role.JOINED, S);
-        joining.stanzaToSend(stanza("one"), now, S);
-        joined.stanzaToSend(stanza("one"), now, S);
+        joining.stanzaToSend(now);
+        joined.stanzaToSend(now);
         now = now.plusSeconds(1);
 
         // Act
@@ -1234,7 +1220,7 @@ public class FMUCFederationTest
     public void testOutgoingConnectionThatClosesWithoutTheSessionEndingDoesNotInterrupt() {
         // Arrange: Stream Management may hold what was sent, and deliver it when the session is resumed.
         final FMUCFederation federation = federated(Role.JOINING, S);
-        federation.stanzaToSend(stanza("one"), now, S);
+        federation.stanzaToSend(now);
         now = now.plusSeconds(1);
 
         // Act

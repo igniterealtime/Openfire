@@ -210,8 +210,21 @@ final class FMUCLinkSupervisor implements Serializable
      */
     void heard( @Nonnull final Instant now )
     {
-        silent = false;
+        heardOutsideTheAnswer( now );
         joinProgress = moved( joinProgress, now );
+    }
+
+    /**
+     * Records that a stanza was received from the peer room that is no part of the answer to this room's join request,
+     * such as a join request of the peer that this room refuses. The link is no longer silent, and the probe timeout
+     * counts from now; the join timeout does not move, so that a peer that keeps sending such stanzas cannot keep a
+     * join that is not answered in progress.
+     *
+     * @param now the current time.
+     */
+    void heardOutsideTheAnswer( @Nonnull final Instant now )
+    {
+        silent = false;
         probeProgress = moved( probeProgress, now );
     }
 
@@ -686,17 +699,6 @@ final class FMUCLinkSupervisor implements Serializable
             return linkDeadline;
         }
         return later( linkDeadline, graceProgress.plus( graceFor ) );
-    }
-
-    /**
-     * Returns the link deadline as counted from the failure or end notice, without any grace.
-     *
-     * @return the time, or null when no link deadline is set.
-     */
-    @Nullable
-    Instant getLinkDeadlineWithoutGrace()
-    {
-        return linkDeadline;
     }
 
     /**

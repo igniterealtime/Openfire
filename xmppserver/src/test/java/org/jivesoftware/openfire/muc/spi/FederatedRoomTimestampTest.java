@@ -123,6 +123,74 @@ public class FederatedRoomTimestampTest
     }
 
     @Test
+    public void testLiveMessageThatTheRoomDropsDoesNotAdvanceTheTimestamp() {
+        // Arrange: NORTH contributed Ben; Cy was never announced.
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+        final Instant before = h.handler.getOutboundFederation().getLatestStamp();
+        h.clock.advance(Duration.ofSeconds(2));
+
+        // Act
+        h.receive(h.peerMessage(NORTH, "Cy", "cy@north.example/phone", "m-1", "From someone the room does not know", UUID.randomUUID().toString()));
+
+        // Assert
+        assertEquals(before, h.handler.getOutboundFederation().getLatestStamp(), "a message that the room dropped must not advance the timestamp handed back as 'since', or a later join would not ask for it again");
+    }
+
+    @Test
+    public void testLiveMessageThatTheRoomDeliversAdvancesTheTimestamp() {
+        // Arrange
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
+        h.clock.advance(Duration.ofSeconds(2));
+        final Instant said = h.now();
+
+        // Act
+        h.receive(h.peerMessage(NORTH, "Ben", BEN, "m-1", "Hello", UUID.randomUUID().toString()));
+
+        // Assert
+        assertEquals(said, h.handler.getOutboundFederation().getLatestStamp(), "a message that the room delivered advances the timestamp");
+    }
+
+    @Test
+    public void testHeldMessageThatTheRoomDropsDoesNotAdvanceTheTimestamp() {
+        // Arrange: the room joins NORTH again, and while it is joining NORTH sends a message by Cy, whom its answer
+        // does not list, dated after everything in the answer.
+        northFailed();
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(1));
+        final Instant answeredAt = h.now();
+        h.receive(h.peerMessage(NORTH, "Cy", "cy@north.example/phone", "m-2", "Held, then dropped", UUID.randomUUID().toString())
+            .replaceFirst("sync_stamp='[^']*'", "sync_stamp='" + FMUCTestHarness.stamp(answeredAt.plusSeconds(30)) + "'"));
+
+        // Act
+        h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+        h.receive(h.joinSubject(NORTH, "", START));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "scenario: the join must complete"),
+            () -> assertEquals(answeredAt, h.handler.getOutboundFederation().getLatestStamp(), "a held message that the room dropped must not advance the timestamp"));
+    }
+
+    @Test
+    public void testHistoryOfAnAnswerThatTheRoomDropsDoesNotAdvanceTheTimestamp() {
+        // Arrange: the room joins NORTH again, whose answer holds a history message whose original time cannot be read.
+        northFailed();
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().retryInitial().plusSeconds(1));
+        final Instant answeredAt = h.now();
+        final String unreadable = h.peerHistory(NORTH, "Ben", BEN, "m-old", "Said at no readable time", UUID.randomUUID().toString(), answeredAt.plusSeconds(30))
+            .replaceFirst("stamp='[^']*'", "stamp='yesterday-ish'");
+
+        // Act
+        h.receive(h.peerPresence(NORTH, "Ben", BEN, ""));
+        h.receive(unreadable);
+        h.receive(h.joinSubject(NORTH, "", START));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "scenario: the join must complete"),
+            () -> assertEquals(answeredAt, h.handler.getOutboundFederation().getLatestStamp(), "a history message that the room dropped must not advance the timestamp"));
+    }
+
+    @Test
     public void historyWhoseDelayStampCannotBeReadIsDropped() {
         // Arrange
         h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));

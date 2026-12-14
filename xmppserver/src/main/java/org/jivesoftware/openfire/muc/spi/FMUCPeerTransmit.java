@@ -395,6 +395,10 @@ final class FMUCPeerTransmit
         queued -= dropped;
         queuedRepairs -= dropped;
         releaseLiveAtHead( lane );
+        if ( lane.isEmpty() ) {
+            // A repair of the room pair that starts later takes its place behind the repairs that started before it.
+            repairs.remove( new Pair( room.asBareJID(), peerRoom.asBareJID() ) );
+        }
         if ( queued < queueBound ) {
             fullLogged = false;
         }
@@ -563,7 +567,9 @@ final class FMUCPeerTransmit
                     written++;
                 }
                 try {
-                    Log.trace( "Sending to '{}': {}", peerDomain, stanza.toXML() );
+                    if ( Log.isTraceEnabled() ) {
+                        Log.trace( "Sending to '{}': {}", peerDomain, stanza.toXML() );
+                    }
                     outbox.send( stanza );
                 } catch ( final RuntimeException | LinkageError e ) {
                     Log.warn( "An exception occurred while sending an FMUC stanza to '{}'.", stanza.getTo(), e );
@@ -594,7 +600,14 @@ final class FMUCPeerTransmit
             taken( false );
             return liveStanza;
         }
-        repairs.values().removeIf( Deque::isEmpty );
+        // A lane that supersedeAnswer emptied is kept for the answer that takes its place; once it reaches the head
+        // empty, that answer did not come in time, and the lane is dropped.
+        for ( final Iterator<Deque<Entry>> lanes = repairs.values().iterator(); lanes.hasNext(); ) {
+            if ( !lanes.next().isEmpty() ) {
+                break;
+            }
+            lanes.remove();
+        }
         if ( repairs.isEmpty() ) {
             return null;
         }

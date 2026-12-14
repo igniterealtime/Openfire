@@ -143,8 +143,83 @@ class FMUCMessageIdentity
     @Nullable
     FMUCState.Remembered remembered( @Nullable final String originIdOrNull, @Nonnull final Message message )
     {
+        return remembered( new Keys( originIdOrNull, message ) );
+    }
+
+    /**
+     * The two keys by which a message is recognised (R28): its identity, and the second key, which is a digest of its
+     * body and is computed only when it is first needed, once.
+     */
+    static final class Keys
+    {
+        private final String originId;
+        private final Message message;
+        private boolean fallbackKeyComputed;
+        private String fallbackKey;
+
+        /**
+         * Creates the keys of a message. Nothing is computed yet.
+         *
+         * @param originIdOrNull the identity of the message, or null.
+         * @param message the message, whose nickname, 'id' attribute and body give the second key.
+         */
+        Keys( @Nullable final String originIdOrNull, @Nonnull final Message message )
+        {
+            this.originId = originIdOrNull;
+            this.message = message;
+        }
+
+        @Nullable
+        String originId()
+        {
+            return originId;
+        }
+
+        @Nullable
+        String fallbackKey()
+        {
+            if ( !fallbackKeyComputed ) {
+                fallbackKey = FMUCStanzas.fallbackKey( message ).orElse( null );
+                fallbackKeyComputed = true;
+            }
+            return fallbackKey;
+        }
+    }
+
+    /**
+     * Returns what the room remembers of a message, matching either key (R28). The second key is computed only when
+     * the identity matches nothing.
+     *
+     * @param keys the keys of the message.
+     * @return what is remembered, or null when the room does not hold the message.
+     */
+    @Nullable
+    FMUCState.Remembered remembered( @Nonnull final Keys keys )
+    {
         ensureMemory();
-        return state.findMessage( originIdOrNull, FMUCStanzas.fallbackKey( message ).orElse( null ) );
+        return find( keys );
+    }
+
+    /**
+     * Returns the remembered message that the keys match, computing the second key only when the identity matches
+     * nothing. A message with an identity of its own matches by its second key only a message remembered without an
+     * identity: one remembered with another identity is a different message that has the same nickname, 'id' attribute
+     * and body, as when a client reuses stanza ids. The memory must be built.
+     */
+    @Nullable
+    private FMUCState.Remembered find( @Nonnull final Keys keys )
+    {
+        if ( keys.originId() != null ) {
+            final FMUCState.Remembered byIdentity = state.findMessage( keys.originId(), null );
+            if ( byIdentity != null ) {
+                return byIdentity;
+            }
+        }
+        final FMUCState.Remembered bySecondKey = state.findMessage( null, keys.fallbackKey() );
+        if ( bySecondKey != null && keys.originId() != null && bySecondKey.originId() != null ) {
+            return null;
+        }
+        return bySecondKey;
     }
 
     /**
@@ -158,8 +233,22 @@ class FMUCMessageIdentity
      */
     void remember( @Nullable final String originIdOrNull, @Nonnull final Message message, @Nullable final JID node, @Nullable final JID author, @Nonnull final Instant acceptedAt )
     {
+        remember( new Keys( originIdOrNull, message ), node, author, acceptedAt );
+    }
+
+    /**
+     * Remembers a message that the room accepted (R28), by keys of which the second may already have been computed to
+     * look the message up.
+     *
+     * @param keys the keys of the message.
+     * @param node the bare address of the node it came from, or null for a message of a local occupant.
+     * @param author the real address of its author.
+     * @param acceptedAt the time at which the room accepted it.
+     */
+    void remember( @Nonnull final Keys keys, @Nullable final JID node, @Nullable final JID author, @Nonnull final Instant acceptedAt )
+    {
         ensureMemory();
-        state.rememberMessage( new FMUCState.Remembered( originIdOrNull, FMUCStanzas.fallbackKey( message ).orElse( null ),
+        state.rememberMessage( new FMUCState.Remembered( keys.originId(), keys.fallbackKey(),
             node == null ? FMUCState.Source.LOCAL : FMUCState.Source.NODE, node, author, acceptedAt ) );
     }
 
@@ -208,7 +297,7 @@ class FMUCMessageIdentity
             if ( stored.getBody() == null ) {
                 continue;
             }
-            final FMUCState.Remembered remembered = state.findMessage( FMUCStanzas.ownStanzaId( stored, room.getJID() ), FMUCStanzas.fallbackKey( stored ).orElse( null ) );
+            final FMUCState.Remembered remembered = find( new Keys( FMUCStanzas.ownStanzaId( stored, room.getJID() ), stored ) );
             final Instant acceptedAt = remembered != null && remembered.acceptedAt() != null ? remembered.acceptedAt() : FMUCStanzas.acceptedStamp( stored );
             result.add( new HeldMessage( stored, remembered, acceptedAt ) );
         }
@@ -317,19 +406,26 @@ class FMUCMessageIdentity
      *
      * @param node the bare address of the node that sent the messages.
      * @param received the messages as received, in order of arrival.
+     * @return the messages received that the room accepted or already held, in order of arrival; not those it dropped.
      */
-    void acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
+    @Nonnull
+    List<Message> acceptHistory( @Nonnull final JID node, @Nonnull final List<Message> received )
     {
         final Instant now = clock.instant();
         final List<AcceptedHistory> accepted = new ArrayList<>();
+        final List<Message> applied = new ArrayList<>();
         for ( final Message message : received ) {
             final FMUCStanzas.Parsed parsed = FMUCStanzas.parse( message, now );
             if ( parsed.kind() != FMUCStanzas.Kind.MESSAGE || !parsed.delayed() ) {
                 continue;
             }
             final String identity = parsed.originId();
-            if ( remembered( identity, message ) != null ) {
-                Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+            final Keys keys = new Keys( identity, message );
+            if ( remembered( keys ) != null ) {
+                if ( Log.isTraceEnabled() ) {
+                    Log.trace( "(room: '{}'): Dropping a history message from '{}' that the room already holds: {}", room.getJID(), node, message.toXML() );
+                }
+                applied.add( message );
                 continue;
             }
             if ( parsed.delayStamp() == null ) {
@@ -342,7 +438,9 @@ class FMUCMessageIdentity
             if ( forgottenUntil != null && !parsed.delayStamp().isAfter( forgottenUntil ) ) {
                 // R28: the room may have delivered a message this old and no longer recognise it, because it has left
                 // the room's history or its memory of messages. Delivering it again would show it twice.
-                Log.debug( "(room: '{}'): Dropping a history message from '{}' dated {}, no later than {}: the room may have delivered it and no longer recognises it: {}", room.getJID(), node, parsed.delayStamp(), forgottenUntil, message.toXML() );
+                if ( Log.isDebugEnabled() ) {
+                    Log.debug( "(room: '{}'): Dropping a history message from '{}' dated {}, no later than {}: the room may have delivered it and no longer recognises it: {}", room.getJID(), node, parsed.delayStamp(), forgottenUntil, message.toXML() );
+                }
                 continue;
             }
             final String refusal = handler.peerPolicy().historyRefusal( node, parsed );
@@ -363,17 +461,19 @@ class FMUCMessageIdentity
             stripped.setTo( room.getJID() );
             FMUCStanzas.withDelay( stripped, original, room.getJID() );
             FMUCStanzas.setOwnStanzaId( stripped, room.getJID(), identity );
-            remember( identity, message, node, parsed.author(), now );
+            remember( keys, node, parsed.author(), now );
             accepted.add( new AcceptedHistory( stripped, parsed.author(), identity, original ) );
+            applied.add( message );
         }
         if ( accepted.isEmpty() ) {
-            return;
+            return applied;
         }
         // In order of original time; messages of the same time keep their order of arrival.
         accepted.sort( Comparator.comparing( AcceptedHistory::original ) );
         room.mergeHistory( accepted.stream().map( AcceptedHistory::message ).collect( Collectors.toList() ),
             accepted.stream().map( AcceptedHistory::author ).collect( Collectors.toList() ) );
         passOnHistory( node, accepted, now );
+        return applied;
     }
 
     /**

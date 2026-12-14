@@ -17,6 +17,7 @@ package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
 
+import org.xmpp.packet.Presence;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -100,6 +101,26 @@ final class FMUCRoomLocalState
     final List<PendingKick> pendingKicks = new ArrayList<>();
 
     /**
+     * A kick that a node announced for an occupant known through a third node, which the room passed on to that third
+     * node (R87), remembered until the link timeout so that a refusal by the third node is returned to the node that
+     * sent the kick (R88).
+     *
+     * @param id the 'id' of the kick that was passed on, by which a refusal is matched to it.
+     * @param node the bare address of the node that the kick was passed to.
+     * @param user the real address of the kicked occupant.
+     * @param origin the bare address of the node that sent the kick.
+     * @param kick the kick as that node sent it, to which a refusal is returned.
+     * @param deadline when the kick is forgotten.
+     */
+    record PassedKick(String id, JID node, JID user, JID origin, Presence kick, Instant deadline) {}
+
+    /**
+     * The kicks passed on to a third node that are not yet confirmed, refused or forgotten. Used while holding the lock
+     * of the room.
+     */
+    final List<PassedKick> passedKicks = new ArrayList<>();
+
+    /**
      * Forgets every relayed kick, which can no longer be confirmed (the room is destroyed, or FMUC is switched off for
      * it), and answers the moderators' requests that wait on them with 'not-allowed'.
      */
@@ -107,6 +128,7 @@ final class FMUCRoomLocalState
     {
         final List<PendingKick> abandoned = List.copyOf( pendingKicks );
         pendingKicks.clear();
+        passedKicks.clear();
         abandoned.forEach( kick -> kick.answers().forEach( FMUCKickAnswer::notCarriedOut ) );
     }
 
@@ -117,10 +139,15 @@ final class FMUCRoomLocalState
      * @param node the bare address of the node that it was sent to.
      * @param nickname the nickname that it was sent to.
      * @param sender the real address of the occupant that sent it.
+     * @param senderNode the bare address of the node through which the room knows the occupant that sent it, or null
+     *                   when that occupant joined the room directly. With the real address it identifies the one
+     *                   occupant that an error is given back to.
+     * @param senderNickname the nickname that the occupant had when it sent the message, which is the address that an
+     *                       error without an 'fmuc' element is returned to.
      * @param id the 'id' of the message, or null when it had none.
      * @param sentAt when it was sent.
      */
-    record RelayedPrivateMessage(JID node, String nickname, JID sender, String id, Instant sentAt) {}
+    record RelayedPrivateMessage(JID node, String nickname, JID sender, JID senderNode, String senderNickname, String id, Instant sentAt) {}
 
     /**
      * The most private messages that are remembered as relayed; the oldest is forgotten first.

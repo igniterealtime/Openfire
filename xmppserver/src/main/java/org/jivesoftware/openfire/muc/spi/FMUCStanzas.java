@@ -1092,34 +1092,6 @@ final class FMUCStanzas
     }
 
     /**
-     * Parses the JID from an FMUC stanza.
-     *
-     * More specifically, this method returns the JID representation of the 'from' attribute value of the 'fmuc' child
-     * element in the stanza. A runtime exception is thrown when no such value exists, or when that value is not a
-     * valid JID.
-     *
-     * @param stanza An FMUC stanza
-     * @return A JID.
-     * @throws RuntimeException when no valid JID value is found in the 'from' attribute of the FMUC child element.
-     */
-    static JID getFMUCFromJID( @Nonnull final Packet stanza )
-    {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if ( fmuc == null ) {
-            throw new IllegalArgumentException( "Argument 'stanza' should be an FMUC stanza, but it does not appear to be: it is missing the FMUC child element." );
-        }
-
-        final String fromValue = fmuc.attributeValue( "from" );
-
-        if ( fromValue == null ) {
-            throw new IllegalArgumentException( "Argument 'stanza' should be a valid FMUC stanza, but it does not appear to be: it is missing a 'from' attribute value in the FMUC child element." );
-        }
-
-        final JID userJID = new JID( fromValue );
-        return userJID;
-    }
-
-    /**
      * Creates the subject stanza of a room that has no subject.
      *
      * @param room The address of the local room.
@@ -1134,45 +1106,5 @@ final class FMUCStanzas
         roomSubject.setID( UUID.randomUUID().toString() );
         roomSubject.getElement().addElement( "subject" );
         return roomSubject;
-    }
-
-    static boolean isSubject( @Nonnull final Packet stanza )
-    {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result = stanza instanceof Message && stanza.getElement().element("subject") != null;
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a MUC subject.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
-    }
-
-    static boolean isFMUCReject( @Nonnull final Packet stanza )
-    {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result = stanza instanceof Presence && fmuc.element("reject") != null;
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a FMUC join reject.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
-    }
-
-    static boolean isFMUCJoinRequest( @Nonnull Packet stanza )
-    {
-        final Element fmuc = stanza.getElement().element(FMUC);
-        if (fmuc == null) {
-            throw new IllegalArgumentException( "Provided stanza must have an 'fmuc' child element (but does not).");
-        }
-
-        final boolean result =
-            (stanza instanceof Presence) &&
-                stanza.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc") ) != null &&
-                stanza.getElement().element( QName.get( "x", "http://jabber.org/protocol/muc#user") ) != null;
-
-        Log.trace( "Stanza from '{}' was determined to {} a stanza containing a FMUC join request.", stanza.getFrom(), result ? "be" : "not be" );
-        return result;
     }
 }

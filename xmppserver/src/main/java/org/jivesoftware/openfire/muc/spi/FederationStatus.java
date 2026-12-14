@@ -26,7 +26,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * A read-only snapshot of one federation of a room, as the admin console shows it (R71).
+ * A read-only snapshot of one federation of a room, as the admin console shows it.
  *
  * @author Matthew Vivian
  */

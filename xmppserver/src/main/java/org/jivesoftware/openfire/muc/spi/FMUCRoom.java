@@ -32,12 +32,29 @@ import java.util.Set;
  * What {@link FMUCHandler} needs from the room that it federates. The server uses
  * {@link org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter}, which implements this over a
  * {@link org.jivesoftware.openfire.muc.MUCRoom}; tests use a small fake room. It is public only because that adapter
- * is in the room's package, where the operations that FMUC performs on a room are visible.
+ * is in the room's package, where the operations that FMUC performs on a room are visible. The adapter is built only
+ * with {@link Access}, which only this package holds, so code elsewhere cannot obtain this view of a room.
  *
  * @author Matthew Vivian
  */
 public interface FMUCRoom
 {
+    /**
+     * The key with which the adapter of a {@link org.jivesoftware.openfire.muc.MUCRoom} is built. Its one instance is
+     * visible only in this package, so only FMUC can perform the operations of federation on a room.
+     */
+    final class Access
+    {
+        /**
+         * The one instance of the key.
+         */
+        static final Access GRANTED = new Access();
+
+        private Access()
+        {
+        }
+    }
+
     /**
      * Returns the bare address of the room.
      *

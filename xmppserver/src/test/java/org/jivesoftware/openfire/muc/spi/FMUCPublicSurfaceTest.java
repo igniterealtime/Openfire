@@ -20,6 +20,7 @@ import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.muc.MUCRoomHistory;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,6 +46,8 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies that the public and protected members through which plugins and other callers can reach federated group
@@ -129,6 +132,24 @@ public class FMUCPublicSurfaceTest
 
         // Assert
         assertEquals(List.of(), reachable, "a member that " + REMOVED + " lists as removed or narrowed must not be public or protected");
+    }
+
+    @Test
+    public void roomAdapterIsBuiltOnlyWithTheKeyOfTheFederationPackage() throws Exception {
+        // Arrange
+        final Class<?> adapter = org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter.class;
+        final Method factory = adapter.getMethod("of", MUCRoom.class, FMUCRoom.Access.class);
+
+        // Act
+        final List<String> publicConstructors = Arrays.stream(adapter.getDeclaredConstructors())
+            .filter(constructor -> reachable(constructor.getModifiers())).map(Constructor::toString).collect(Collectors.toList());
+        final java.lang.reflect.InvocationTargetException withoutKey = assertThrows(java.lang.reflect.InvocationTargetException.class,
+            () -> factory.invoke(null, Mockito.mock(MUCRoom.class), null));
+
+        // Assert
+        assertEquals(List.of(), publicConstructors, "a plugin must not be able to build the adapter, through which the operations of federation are performed on any room");
+        assertTrue(withoutKey.getCause() instanceof NullPointerException, "the adapter must not be built without the key that only the federation package holds");
+        assertTrue(Modifier.isPrivate(FMUCRoom.Access.class.getDeclaredConstructor().getModifiers()), "only the federation package may hold the key");
     }
 
     @Test

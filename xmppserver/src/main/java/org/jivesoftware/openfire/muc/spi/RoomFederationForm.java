@@ -27,7 +27,7 @@ import java.util.Set;
 
 /**
  * Reads and checks the federation settings (XEP-0289) that an administrator submits on the Federation page of a room
- * in the admin console (R70): the room that the room joins (its outbound peer) and the rooms that may join it (one
+ * in the admin console: the room that the room joins (its outbound peer) and the rooms that may join it (one
  * bare room address on each line).
  *
  * Refused are: an address that is not a bare room address (it must have a node and no resource), the room's own

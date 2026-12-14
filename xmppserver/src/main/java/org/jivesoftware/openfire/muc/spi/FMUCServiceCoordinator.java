@@ -337,19 +337,6 @@ public final class FMUCServiceCoordinator
         return source != null && source.closeStalledOutgoingSession(peerDomain, probeSentAt, now);
     }
 
-    /**
-     * Returns what the rooms of the service have waiting to be written to a peer server, for whatever supervises the
-     * links to that server: how many stanzas wait, how many of them are repair stanzas, whether a window of repair
-     * stanzas awaits the peer's confirmation, and whether the bound on what may wait is reached.
-     *
-     * @param peerDomain the domain of the peer's group chat service.
-     * @return the backlog, which is empty when nothing waits for that server.
-     */
-    @Nonnull
-    FMUCPeerTransmit.Backlog getBacklog(@Nonnull final String peerDomain) {
-        return transmitter.backlog(peerDomain);
-    }
-
     // ================================================================================================================
     // State
     // ================================================================================================================
@@ -617,7 +604,15 @@ public final class FMUCServiceCoordinator
         final JID recipient = packet.getTo();
         final String roomName = recipient != null ? recipient.getNode() : null;
         if (roomName == null) {
-            Log.warn("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
+            // Any sender can address the service itself, as often as it likes: the stanza is logged in full at DEBUG
+            // only, and at WARN at most once a minute for each sending domain (R72).
+            if (Log.isDebugEnabled()) {
+                Log.debug("Unable to process FMUC stanza, as it does not address a room: {}", packet.toXML());
+            }
+            final String domain = packet.getFrom() == null ? "" : packet.getFrom().getDomain();
+            if (FMUCDropLog.SHARED.shouldWarn(domain, Instant.now())) {
+                Log.warn("Unable to process FMUC stanza from '{}', as it does not address a room. Any more like it from that domain in the next minute are logged at DEBUG only.", domain);
+            }
             return true;
         }
         Packet answerForMissingRoom = null;
@@ -798,6 +793,19 @@ public final class FMUCServiceCoordinator
             return false;
         }
         return handlerFor(room).kickRemoteOccupant(occupant, moderator, reason, answer);
+    }
+
+    /**
+     * Returns whether a kick of an occupant known through another node can be relayed to that node now: FMUC is on for
+     * the room, and the room is federated with the node. A kick of several occupants is relayed only when each can be,
+     * so that the moderator is never told of success while one of them stays.
+     *
+     * @param room the room.
+     * @param occupant the occupant.
+     * @return true when the kick can be sent.
+     */
+    public boolean canRelayKick(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant) {
+        return !isOffFor(room) && handlerFor(room).canRelayKick(occupant);
     }
 
     /**

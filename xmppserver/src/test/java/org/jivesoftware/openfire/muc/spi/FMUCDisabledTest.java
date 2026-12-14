@@ -256,7 +256,6 @@ public class FMUCDisabledTest
 
         // Act
         h.handler.applyConfigurationChanges();
-        h.handler.startOutbound();
         h.handler.stopOutbound();
         h.handler.stopInbound();
         h.handler.stopInbound(WEST);

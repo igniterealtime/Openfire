@@ -16,7 +16,6 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
-import org.xmpp.packet.Packet;
 
 import java.io.Serializable;
 import java.time.Duration;
@@ -115,11 +114,9 @@ final class FMUCFederation implements Serializable
     sealed interface Action permits Send, SendProbe, JoinTimedOut, RetryJoin, Interrupted, Lost, CloseStalledSession {}
 
     /**
-     * Send this stanza to the peer.
-     *
-     * @param stanzaXml the stanza, as XML.
+     * Send the stanza to the peer: the stanza that the caller asked about.
      */
-    record Send(String stanzaXml) implements Action {}
+    record Send() implements Action {}
 
     /**
      * Send a probe with this identifier to the peer.
@@ -193,6 +190,12 @@ final class FMUCFederation implements Serializable
      * join. The room then asks to join it no more until its federation settings change.
      */
     private boolean peerWithoutFmuc;
+
+    /**
+     * The nickname under which the room's ordinary occupant is still to leave a peer that does not implement FMUC,
+     * because the sender refused the leave; null when no leave is owed.
+     */
+    private String owedOrdinaryLeave;
 
     /**
      * The interval that was used for the last retry, or null when the next failure is the first since the federation
@@ -389,16 +392,6 @@ final class FMUCFederation implements Serializable
      */
     boolean hasPendingProbe() {
         return supervisor.hasPendingProbe();
-    }
-
-    /**
-     * Returns whether nothing was heard from the peer since the link last failed or a join request went unanswered, so
-     * that the link is probed before the room asks to join again (R14).
-     *
-     * @return true when the link is silent.
-     */
-    boolean isLinkSilent() {
-        return supervisor.isSilent();
     }
 
     /**
@@ -623,6 +616,26 @@ final class FMUCFederation implements Serializable
     }
 
     /**
+     * Records that the room's ordinary occupant in a peer that does not implement FMUC is still to leave it, or, with
+     * null, that it left.
+     *
+     * @param nicknameOrNull the nickname of that occupant, or null.
+     */
+    void owesOrdinaryLeave(String nicknameOrNull) {
+        owedOrdinaryLeave = nicknameOrNull;
+    }
+
+    /**
+     * Returns the nickname under which the room's ordinary occupant is still to leave a peer that does not implement
+     * FMUC.
+     *
+     * @return the nickname, or null when no leave is owed.
+     */
+    String getOwedOrdinaryLeave() {
+        return owedOrdinaryLeave;
+    }
+
+    /**
      * Records that the room's federation settings changed: a peer that was found not to implement FMUC may be asked to
      * join again.
      */
@@ -667,12 +680,10 @@ final class FMUCFederation implements Serializable
      * has passed since the first stanza that no probe covers (R54). Otherwise nothing is sent (R56), and nothing is
      * kept for sending again.
      *
-     * @param stanza the stanza.
      * @param now the current time.
-     * @param s the settings.
      * @return the actions to carry out: a Send while federated, otherwise nothing.
      */
-    List<Action> stanzaToSend(Packet stanza, Instant now, FMUCSettings s) {
+    List<Action> stanzaToSend(Instant now) {
         if (phase != Phase.FEDERATED) {
             return List.of();
         }
@@ -683,7 +694,7 @@ final class FMUCFederation implements Serializable
             unconfirmedSince = now;
         }
         link = Link.CONFIRMING;
-        return List.of(new Send(stanza.toXML()));
+        return List.of(new Send());
     }
 
     /**
@@ -711,7 +722,11 @@ final class FMUCFederation implements Serializable
     private void received(Instant now, Instant stampOrNull, boolean partOfTheAnswer) {
         lastReceived = now;
         final boolean wasSilent = supervisor.isSilent();
-        supervisor.heard(now);
+        if (partOfTheAnswer) {
+            supervisor.heard(now);
+        } else {
+            supervisor.heardOutsideTheAnswer(now);
+        }
         if (partOfTheAnswer && role == Role.JOINING && phase == Phase.JOINING) {
             supervisor.answerProgressed(now);
         }
@@ -721,6 +736,18 @@ final class FMUCFederation implements Serializable
             supervisor.clearProbe();
             nextAttempt = now;
         }
+        applied(now, stampOrNull);
+    }
+
+    /**
+     * Records the timestamp of a stanza from the peer that the room applied: a presence, or a message that it delivered
+     * or already held. The latest is handed back as 'since' at the next join (R62), so a message that the room dropped
+     * must not count, or that join would not ask for it, nor for anything older, again.
+     *
+     * @param now the current time.
+     * @param stampOrNull the timestamp that the peer put on the stanza, or null.
+     */
+    void applied(Instant now, Instant stampOrNull) {
         // A timestamp more than the minute of R49 ahead of this server's clock is not kept: it would stay the latest for
         // good, and every later join would ask for history since a time that has not come (R62).
         if (stampOrNull != null && !stampOrNull.isAfter(now.plus(FMUCHandler.MAX_CLOCK_AHEAD))

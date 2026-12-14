@@ -49,7 +49,7 @@ record FMUCCause(@Nonnull Kind kind, @Nonnull List<String> parameters) implement
     enum Kind
     {
         SWITCHED_OFF("federation was switched off"),
-        CLUSTERING("clustering is started on this server"),
+        CLUSTERING("clustering is enabled on this server"),
         JOIN_REQUEST_NOT_SENT("a join request could not be sent"),
         ROOM_DESTROYED("the room was destroyed"),
         STOPPED_BY_ADMINISTRATOR("stopped by an administrator"),

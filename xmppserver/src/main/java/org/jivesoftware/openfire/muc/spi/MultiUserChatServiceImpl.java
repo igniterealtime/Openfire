@@ -3478,8 +3478,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         }
         // TODO does this work properly when the rooms are not known on the other nodes?
 
-        // Federation stays off while clustering is started, since FMUC state is held on one node only; the rooms of this
-        // node end their federations.
+        // Federation stays off while clustering is enabled or started, since FMUC state is held on one node only; the
+        // rooms of this node end their federations.
         fmucCoordinator.clusteringChanged();
     }
 
@@ -3525,7 +3525,8 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
         // Send presence 'leave' for all of these users to the users that remain in the chatroom (on this node)
         makeOccupantsOnDisconnectedClusterNodesLeave(occupantsOnRemovedNodes, null);
 
-        // With clustering stopped, the federation settings of the rooms apply again.
+        // The rooms apply their federation settings again: they federate once clustering is no longer enabled, and stay
+        // off on a node that left a cluster while clustering stays enabled.
         fmucCoordinator.clusteringChanged();
     }
 

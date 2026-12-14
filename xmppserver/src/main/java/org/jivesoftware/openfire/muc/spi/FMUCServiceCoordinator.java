@@ -61,8 +61,8 @@ import java.util.function.BiFunction;
  *
  * Every room is acted on as the other entry points of the service act on a room: its lock is taken, the room is looked
  * up, an FMUC handler for it is called, and a change is made visible to the cluster before the lock is released. While
- * clustering is started, every room behaves as with FMUC switched off (R81); the coordinator tells the rooms of this
- * node when clustering starts or stops.
+ * clustering is enabled in the configuration or started, every room behaves as with FMUC switched off (R81); the
+ * coordinator tells the rooms of this node when this node joins or leaves a cluster.
  *
  * The public methods are what a room, and the admin console, ask of FMUC: the room tells the coordinator when a user
  * joins, when it sends a stanza and when it is destroyed, and the admin console reads and stops a room's federations
@@ -92,6 +92,19 @@ public final class FMUCServiceCoordinator
             }
         ))
         .build();
+
+    /**
+     * Returns whether clustering is enabled in the configuration of this server ({@code clustering.enabled}) or
+     * started on it. While it is, no room federates (R81). Reading the configuration as well as the cluster's state
+     * keeps FMUC off at start-up, before the clustering plugin starts clustering, and on a node that has left a
+     * cluster while clustering stays enabled; a server with clustering enabled and no clustering plugin installed does
+     * not federate either.
+     *
+     * @return true while clustering is enabled or started.
+     */
+    public static boolean isClusteringConfiguredOrStarted() {
+        return ClusterManager.isClusteringEnabled() || ClusterManager.isClusteringStarted();
+    }
 
     private final MultiUserChatServiceImpl service;
     private final LocalMUCRoomManager rooms;
@@ -644,8 +657,8 @@ public final class FMUCServiceCoordinator
     /**
      * Hands a presence or message without an 'fmuc' element to the FMUC handler of the room it is addressed to, when
      * it comes from that room's outbound peer, so that the room can tell that the peer's server does not implement FMUC
-     * (R14). Returns false at once when FMUC is switched off for the server or clustering is started, for an IQ or an
-     * error, for a stanza from
+     * (R14). Returns false at once when FMUC is switched off for the server or clustering is enabled or started, for an
+     * IQ or an error, for a stanza from
      * this service's own domain, and for a room that is not in memory or whose outbound peer is another room; only then
      * is the room locked.
      *
@@ -654,8 +667,9 @@ public final class FMUCServiceCoordinator
      */
     boolean processStanzaWithoutFmuc(@Nonnull final Packet packet) {
         if (!FMUC_ENABLED.getValue() || packet instanceof IQ || "error".equals(packet.getElement().attributeValue("type"))
-            || ClusterManager.isClusteringStarted()) {
-            // While clustering is started no room federates (R81), and a look-up in the room cache is not local.
+            || isClusteringConfiguredOrStarted()) {
+            // While clustering is enabled or started no room federates (R81), and a look-up in the room cache may not
+            // be local.
             return false;
         }
         final JID to = packet.getTo();
@@ -892,9 +906,11 @@ public final class FMUCServiceCoordinator
 
     /**
      * Tells the FMUC handler of each room of this node that has federation switched on to apply its settings again,
-     * because clustering started or stopped (R81). While clustering is started a room does not federate, so its
-     * federations are ended; once it stops, a room joins its outbound peer again. Only the rooms in the memory of this
-     * node are told: the coordinator of this node holds state only for those.
+     * because this node joined or left a cluster (R81). While clustering is enabled or started a room does not
+     * federate, so its federations are ended. A node that leaves a cluster while clustering stays enabled keeps its
+     * rooms from federating; once clustering is switched off, which makes this node leave the cluster, a room joins its
+     * outbound peer again. Only the rooms in the memory of this node are told: the coordinator of this node holds state
+     * only for those.
      *
      * Returns at once when FMUC is switched off for the server: no room then holds federation state.
      */
@@ -914,7 +930,7 @@ public final class FMUCServiceCoordinator
                 // Ensure that other cluster nodes see the changes applied by the method above.
                 service.syncChatRoom(room);
             } catch (final RuntimeException e) {
-                Log.warn("Unable to apply the federation settings of room '{}' after clustering started or stopped.", roomName, e);
+                Log.warn("Unable to apply the federation settings of room '{}' after this node joined or left a cluster.", roomName, e);
             } finally {
                 lock.unlock();
             }

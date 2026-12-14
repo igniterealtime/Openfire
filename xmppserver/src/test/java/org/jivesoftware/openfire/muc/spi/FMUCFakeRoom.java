@@ -403,18 +403,18 @@ final class FMUCFakeRoom implements FMUCRoom
     }
 
     /**
-     * Whether clustering is started on the server of this room, which a test sets (R81).
+     * Whether clustering is enabled or started on the server of this room, which a test sets (R81).
      */
-    boolean clusteringStarted;
+    boolean clusteringConfiguredOrStarted;
 
     /**
-     * Returns whether clustering is started on the server of this room (R81). The interface gains this method with
-     * R81, so it is not marked as an override here; the room of a real server answers from the cluster manager.
+     * Returns whether clustering is enabled or started on the server of this room (R81). The interface gains this method
+     * with R81, so it is not marked as an override here; the room of a real server answers from the cluster manager.
      *
-     * @return true while clustering is started.
+     * @return true while clustering is enabled or started.
      */
-    public boolean isClusteringStarted() {
-        return clusteringStarted;
+    public boolean isClusteringConfiguredOrStarted() {
+        return clusteringConfiguredOrStarted;
     }
 
     @Override

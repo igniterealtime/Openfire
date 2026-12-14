@@ -49,18 +49,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Unit tests of rule R81 of the FMUC profile (doc/plans/2026-11-28-fmuc-federated-muc-rework.md): while clustering is
- * started on this server, every room behaves as R1 describes for FMUC switched off, whatever the server-wide switch
- * and the room's own setting say; a federation that exists when clustering starts is ended as R51 describes; a warning
- * naming the reason is logged once each time this takes effect; and when clustering stops, the settings apply again.
+ * enabled or started on this server, every room behaves as R1 describes for FMUC switched off, whatever the
+ * server-wide switch and the room's own setting say; a federation that exists when clustering takes effect is ended as
+ * R51 describes; a warning naming the reason is logged once each time this takes effect; and when clustering is
+ * switched off, the settings apply again. FMUCClusteringConfiguredTest covers the room of a real server, which reads
+ * clustering from the cluster manager.
  *
  * The room is configured as a federated room would be, with FMUC on for the server and the room, an outbound peer
  * (NORTH) and a permitted room (WEST), so that only clustering stands between it and a federation.
  *
- * Clustering is observed through the room: the fake room answers {@code isClusteringStarted()} as the test sets it, as
- * the room of a real server answers from the cluster manager. When clustering starts or stops, the service tells each
+ * Clustering is observed through the room: the fake room answers {@code isClusteringConfiguredOrStarted()} as the
+ * test sets it, as the room of a real server answers from the cluster manager. When clustering starts or stops, the
+ * service tells each
  * room's handler through {@link FMUCHandler#applyConfigurationChanges()}, as for any change to the federation
  * settings. A handler also reads the room's answer whenever it acts, so a room whose handler is created while
- * clustering is started behaves as if FMUC were off without being told.
+ * clustering is enabled behaves as if FMUC were off without being told.
  *
  * @author Matthew Vivian
  */
@@ -98,25 +101,25 @@ public class FMUCClusteringTest
     private void assertNoFederationAndNothingSent(String why) {
         final FMUCFederation outbound = h.handler.getOutboundFederation();
         assertAll(
-            () -> assertTrue(h.sent().isEmpty(), why + ": while clustering is started the room sends no stanza: " + describe(h.sent())),
-            () -> assertTrue(h.room.events.isEmpty(), why + ": while clustering is started nothing changes in the room: " + h.room.events),
-            () -> assertTrue(outbound == null || outbound.getPhase() == Phase.NOT_FEDERATED, why + ": while clustering is started there is no outbound federation"),
-            () -> assertTrue(h.handler.getInboundFederations().stream().allMatch(federation -> federation.getPhase() == Phase.NOT_FEDERATED), why + ": while clustering is started there is no inbound federation"),
-            () -> assertTrue(outbound == null || (outbound.getNextAttempt() == null && outbound.getLinkDeadline() == null), why + ": while clustering is started no deadline is kept, so no timer is needed"));
+            () -> assertTrue(h.sent().isEmpty(), why + ": while clustering is enabled the room sends no stanza: " + describe(h.sent())),
+            () -> assertTrue(h.room.events.isEmpty(), why + ": while clustering is enabled nothing changes in the room: " + h.room.events),
+            () -> assertTrue(outbound == null || outbound.getPhase() == Phase.NOT_FEDERATED, why + ": while clustering is enabled there is no outbound federation"),
+            () -> assertTrue(h.handler.getInboundFederations().stream().allMatch(federation -> federation.getPhase() == Phase.NOT_FEDERATED), why + ": while clustering is enabled there is no inbound federation"),
+            () -> assertTrue(outbound == null || (outbound.getNextAttempt() == null && outbound.getLinkDeadline() == null), why + ": while clustering is enabled no deadline is kept, so no timer is needed"));
     }
 
     private static List<String> aboutClustering(List<String> warnings) {
         return warnings.stream().filter(line -> line.toLowerCase(Locale.ROOT).contains("cluster")).collect(Collectors.toList());
     }
 
-    // --- While clustering is started, the room behaves as with FMUC off (R1) ------------------------------------------
+    // --- While clustering is enabled, the room behaves as with FMUC off (R1) ------------------------------------------
 
     @Test
     @Tag("fmuc-R81")
     @Tag("fmuc-needs-R1")
     public void testLocalJoinSendsNothingWhileClusteringIsStarted() {
         // Arrange
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         final MUCOccupant ada = h.addLocalOccupant("Ada", "<status>Here</status>");
 
         // Act
@@ -126,8 +129,8 @@ public class FMUCClusteringTest
 
         // Assert
         assertAll(
-            () -> assertTrue(join.isDone(), "while clustering is started a join does not wait for anything"),
-            () -> assertTrue(presence.isDone(), "while clustering is started a presence does not wait for anything"),
+            () -> assertTrue(join.isDone(), "while clustering is enabled a join does not wait for anything"),
+            () -> assertTrue(presence.isDone(), "while clustering is enabled a presence does not wait for anything"),
             () -> assertNoFederationAndNothingSent("a user joins a room whose outbound peer is set, with FMUC on for the server and the room"));
     }
 
@@ -136,7 +139,7 @@ public class FMUCClusteringTest
     @Tag("fmuc-needs-R1")
     public void testLocalTrafficSendsNothingWhileClusteringIsStarted() {
         // Arrange
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         final MUCOccupant ada = h.localJoins("Ada");
         final MUCOccupant bea = h.localJoins("Bea");
 
@@ -157,7 +160,7 @@ public class FMUCClusteringTest
     @Tag("fmuc-needs-R1")
     public void testJoinRequestFromAPermittedRoomIsIgnoredWhileClusteringIsStarted() {
         // Arrange
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.addLocalOccupant("Ada", "<status>Private</status>");
 
         // Act
@@ -173,7 +176,7 @@ public class FMUCClusteringTest
     @Tag("fmuc-needs-R1")
     public void testOtherFmucStanzasAreIgnoredWhileClusteringIsStarted() {
         // Arrange
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.addLocalOccupant("Ada", "");
 
         // Act
@@ -199,13 +202,13 @@ public class FMUCClusteringTest
     @Tag("fmuc-needs-R1")
     public void testIqRequestWithAnFmucElementIsAnsweredWithServiceUnavailableWhileClusteringIsStarted() {
         // Arrange
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
 
         // Act
         h.receive("<iq type='get' id='iq-1' from='" + WEST + "/Cy' to='" + ROOM + "/Ada'><vCard xmlns='vcard-temp'/><fmuc xmlns='" + FMUC_NS + "' from='" + CY + "'/></iq>");
 
         // Assert
-        assertEquals(1, h.sent().size(), "while clustering is started an IQ request that carries an 'fmuc' element is answered, once: " + describe(h.sent()));
+        assertEquals(1, h.sent().size(), "while clustering is enabled an IQ request that carries an 'fmuc' element is answered, once: " + describe(h.sent()));
         final Packet answer = h.sent().get(0);
         assertAll(
             () -> assertTrue(answer instanceof IQ && ((IQ) answer).getType() == IQ.Type.error, "the answer is an IQ error: " + describe(h.sent())),
@@ -226,7 +229,7 @@ public class FMUCClusteringTest
         h.forget();
 
         // Act
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.handler.applyConfigurationChanges();
 
         // Assert
@@ -249,7 +252,7 @@ public class FMUCClusteringTest
     public void testRoomDoesNotJoinAgainWhileClusteringIsStarted() {
         // Arrange
         h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.handler.applyConfigurationChanges();
         h.forget();
 
@@ -268,7 +271,7 @@ public class FMUCClusteringTest
     public void testWarningNamingClusteringIsLoggedOnceWhenItTakesEffect() {
         // Arrange
         final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN, ""));
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
 
         // Act
         final List<String> whenItTakesEffect = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.applyConfigurationChanges());
@@ -291,13 +294,13 @@ public class FMUCClusteringTest
     public void testWarningIsLoggedAgainEachTimeClusteringTakesEffectAgain() {
         // Arrange
         h.localJoins("Ada");
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         final List<String> first = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.applyConfigurationChanges());
-        h.room.clusteringStarted = false;
+        h.room.clusteringConfiguredOrStarted = false;
         h.handler.applyConfigurationChanges();
 
         // Act
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         final List<String> second = FMUCTestHarness.warningsLoggedDuring(() -> h.handler.applyConfigurationChanges());
 
         // Assert
@@ -323,18 +326,18 @@ public class FMUCClusteringTest
         final String reasonBefore = h.handler.getUnavailableReason();
 
         // Act
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.handler.applyConfigurationChanges();
         final String reasonWhileClustered = h.handler.getUnavailableReason();
         final List<FederationStatus> statusWhileClustered = h.handler.getFederationStatus();
-        h.room.clusteringStarted = false;
+        h.room.clusteringConfiguredOrStarted = false;
         h.handler.applyConfigurationChanges();
 
         // Assert
         assertAll(
             () -> assertNull(reasonBefore, "while nothing stops federation, the page is given no reason"),
-            () -> assertTrue(reasonWhileClustered != null && reasonWhileClustered.toLowerCase(Locale.ROOT).contains("cluster"), "while clustering is started, the page is given a reason that names clustering: " + reasonWhileClustered),
-            () -> assertTrue(statusWhileClustered.isEmpty(), "no federation is shown as under way while clustering is started: " + statusWhileClustered.size()),
+            () -> assertTrue(reasonWhileClustered != null && reasonWhileClustered.toLowerCase(Locale.ROOT).contains("cluster"), "while clustering is enabled, the page is given a reason that names clustering: " + reasonWhileClustered),
+            () -> assertTrue(statusWhileClustered.isEmpty(), "no federation is shown as under way while clustering is enabled: " + statusWhileClustered.size()),
             () -> assertNull(h.handler.getUnavailableReason(), "when clustering stops, the page is given no reason any more"));
     }
 
@@ -345,12 +348,12 @@ public class FMUCClusteringTest
     @Tag("fmuc-needs-R14")
     public void testRoomJoinsItsOutboundPeerAgainWhenClusteringStops() {
         // Arrange
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.localJoins("Ada");
-        assertTrue(h.sent().isEmpty(), "scenario: nothing may be sent while clustering is started: " + describe(h.sent()));
+        assertTrue(h.sent().isEmpty(), "scenario: nothing may be sent while clustering is enabled: " + describe(h.sent()));
 
         // Act
-        h.room.clusteringStarted = false;
+        h.room.clusteringConfiguredOrStarted = false;
         h.handler.applyConfigurationChanges();
 
         // Assert
@@ -363,13 +366,13 @@ public class FMUCClusteringTest
     public void testPermittedRoomCanJoinAgainWhenClusteringStops() {
         // Arrange
         h.room.outboundPeer = null;
-        h.room.clusteringStarted = true;
+        h.room.clusteringConfiguredOrStarted = true;
         h.localJoins("Ada");
         h.receive(h.joinRequest(WEST, "Cy", CY));
-        assertTrue(h.sent().isEmpty(), "scenario: a join request is ignored while clustering is started: " + describe(h.sent()));
+        assertTrue(h.sent().isEmpty(), "scenario: a join request is ignored while clustering is enabled: " + describe(h.sent()));
 
         // Act
-        h.room.clusteringStarted = false;
+        h.room.clusteringConfiguredOrStarted = false;
         h.handler.applyConfigurationChanges();
         h.receive(h.joinRequest(WEST, "Cy", CY));
 

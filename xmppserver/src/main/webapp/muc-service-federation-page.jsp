@@ -19,6 +19,7 @@
 <%--@elvariable id="mucname" type="java.lang.String"--%>
 <%--@elvariable id="mucnameEncoded" type="java.lang.String"--%>
 <%--@elvariable id="fmucEnabled" type="java.lang.Boolean"--%>
+<%--@elvariable id="clusteringKeepsFmucOff" type="java.lang.Boolean"--%>
 <%--@elvariable id="timings" type="java.util.List<org.jivesoftware.admin.servlet.MUCServiceFederationServlet.TimingRow>"--%>
 <%--@elvariable id="timing" type="org.jivesoftware.admin.servlet.MUCServiceFederationServlet.TimingRow"--%>
 <%--@elvariable id="serviceForm" type="org.jivesoftware.admin.servlet.MUCServiceFederationServlet.TimingForm"--%>
@@ -70,6 +71,9 @@
 <p><fmt:message key="muc.service.federation.info"><fmt:param value="${fn:escapeXml(mucname)}"/></fmt:message></p>
 <c:if test="${not fmucEnabled}">
     <admin:infobox type="info"><fmt:message key="muc.service.federation.disabled"/></admin:infobox>
+</c:if>
+<c:if test="${clusteringKeepsFmucOff}">
+    <admin:infobox type="warning"><fmt:message key="muc.service.federation.clustering"/></admin:infobox>
 </c:if>
 
 <%-- The service's defaults and its list of presence extensions: one form, saved by one button. --%>

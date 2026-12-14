@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -606,8 +606,14 @@ public class Roster implements Cacheable, Externalizable {
             if (contact.contains("@")) {
                 String node = contact.substring(0, contact.lastIndexOf("@"));
                 String domain = contact.substring(contact.lastIndexOf("@") + 1);
-                node = JID.escapeNode(node);
-                contact = new JID(node, domain, null).toBareJID();
+                try {
+                    node = JID.escapeNode(node);
+                    contact = new JID(node, domain, null).toBareJID();
+                } catch (IllegalArgumentException e) {
+                    // OF-3402: Skip a contact that cannot be represented as an XMPP address, instead of not notifying any contact.
+                    Log.warn("Not sending presence to shared contact '{}', as it cannot be used as an XMPP address: {}", contact, e.getMessage());
+                    continue;
+                }
             }
 
             packet.setTo(contact);

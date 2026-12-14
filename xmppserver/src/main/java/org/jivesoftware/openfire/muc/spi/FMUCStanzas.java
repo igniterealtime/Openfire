@@ -20,6 +20,7 @@ import org.dom4j.QName;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.Role;
+import org.jivesoftware.util.SAXReaderUtil;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +48,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.regex.Pattern;
 
 /**
@@ -895,6 +897,46 @@ final class FMUCStanzas
             // Every Java platform provides SHA-256; should one not, the message is not recognised by this key.
             Log.debug("{} is not available; a message is not remembered by its second key.", FALLBACK_KEY_DIGEST, e);
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Rebuilds a stanza from XML that FMUC holds as text (the stanzas of an answer to a join request, when the answer
+     * is read from its serial form): a message, presence or IQ, as {@link Packet#toXML()} wrote it.
+     *
+     * The text is parsed by SAXReaderUtil, whose readers refuse document type declarations and external entities
+     * (OF-2094). The calling thread waits for the parse, which takes no lock. Should the parser pool refuse the task
+     * because it is busy, the stanza cannot be rebuilt, and null is returned.
+     *
+     * @param xml the stanza, as XML.
+     * @return the stanza, or null when the text is not a message, presence or IQ that can be parsed.
+     */
+    static Packet fromXml(@Nonnull String xml) {
+        final Element element;
+        try {
+            element = SAXReaderUtil.readRootElement(xml);
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Log.debug("Interrupted while parsing a held FMUC stanza: {}", xml, e);
+            return null;
+        } catch (final ExecutionException | RuntimeException e) {
+            Log.debug("Could not parse a held FMUC stanza: {}", xml, e);
+            return null;
+        }
+        try {
+            switch (element.getName()) {
+                case "message":
+                    return new Message(element, true);
+                case "presence":
+                    return new Presence(element, true);
+                case "iq":
+                    return new IQ(element, true);
+                default:
+                    return null;
+            }
+        } catch (final RuntimeException e) {
+            Log.debug("Could not rebuild a held FMUC stanza: {}", xml, e);
+            return null;
         }
     }
 

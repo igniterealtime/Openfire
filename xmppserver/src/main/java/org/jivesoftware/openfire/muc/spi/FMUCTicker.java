@@ -41,8 +41,9 @@ import java.util.concurrent.locks.Lock;
  * service; it is scheduled when the first room registers and cancelled when none is left or the service shuts down,
  * so that a service on which no room has a deadline (FMUC switched off, or no federation in progress) runs no timer.
  *
- * For each registered room the task takes the room's lock, calls {@link FMUCHandler#tick(Instant)}, makes the change
- * visible to the cluster and releases the lock.
+ * For each registered room the task takes the room's lock, has the coordinator build an FMUC handler over the room's
+ * state, calls {@link FMUCHandler#tick(Instant)}, makes the change visible to the cluster and releases the lock. A room
+ * whose state the coordinator no longer keeps (it was forgotten, R1) is dropped.
  *
  * @author Matthew Vivian
  */
@@ -59,6 +60,11 @@ final class FMUCTicker
      * The service whose rooms are told the time.
      */
     private final MultiUserChatService service;
+
+    /**
+     * The coordinator that keeps the state of the rooms and builds their handlers.
+     */
+    private final FMUCServiceCoordinator coordinator;
 
     /**
      * The addresses of the rooms that have a deadline.
@@ -81,9 +87,11 @@ final class FMUCTicker
      * Creates the ticker of a service. No task is scheduled until a room registers.
      *
      * @param service the service whose rooms are told the time.
+     * @param coordinator the coordinator of the service, which keeps the state of its rooms.
      */
-    FMUCTicker(@Nonnull final MultiUserChatService service) {
+    FMUCTicker(@Nonnull final MultiUserChatService service, @Nonnull final FMUCServiceCoordinator coordinator) {
         this.service = service;
+        this.coordinator = coordinator;
     }
 
     /**
@@ -183,12 +191,16 @@ final class FMUCTicker
         final Lock lock = service.getChatRoomLock(roomAddress.getNode());
         lock.lock();
         try {
+            if (coordinator.getStateStore().get(roomAddress) == null) {
+                rooms.remove(roomAddress);
+                return;
+            }
             final MUCRoom room = service.getChatRoom(roomAddress.getNode());
             if (room == null) {
                 rooms.remove(roomAddress);
                 return;
             }
-            final FMUCHandler handler = room.getFmucHandler();
+            final FMUCHandler handler = coordinator.handlerFor(room);
             // The time is read once the lock is held, so that it is never earlier than a time the handler has already used.
             if (handler.tick(Instant.now())) {
                 // Make the change visible to other cluster nodes; a second in which nothing was due changes nothing.

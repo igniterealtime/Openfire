@@ -29,12 +29,14 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * What {@link FMUCHandler} needs from the room that it federates. The server uses {@link MUCRoomFMUCAdapter}, which
- * implements this over a {@link org.jivesoftware.openfire.muc.MUCRoom}; tests use a small fake room.
+ * What {@link FMUCHandler} needs from the room that it federates. The server uses
+ * {@link org.jivesoftware.openfire.muc.MUCRoomFMUCAdapter}, which implements this over a
+ * {@link org.jivesoftware.openfire.muc.MUCRoom}; tests use a small fake room. It is public only because that adapter
+ * is in the room's package, where the operations that FMUC performs on a room are visible.
  *
  * @author Matthew Vivian
  */
-interface FMUCRoom
+public interface FMUCRoom
 {
     /**
      * Returns the bare address of the room.

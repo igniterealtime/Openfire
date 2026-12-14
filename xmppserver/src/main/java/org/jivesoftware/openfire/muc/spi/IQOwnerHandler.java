@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -428,7 +428,10 @@ public class IQOwnerHandler {
         }
 
         // Apply any configuration changes to the FMUC state.
-        room.getFmucHandler().applyConfigurationChanges();
+        final FMUCServiceCoordinator fmuc = FMUCServiceCoordinator.of(room.getMUCService());
+        if (fmuc != null) {
+            fmuc.applyConfigurationChanges(room);
+        }
 
         // Set the new owners and admins of the room
         presences.addAll(room.addOwners(owners, actorAffiliation));

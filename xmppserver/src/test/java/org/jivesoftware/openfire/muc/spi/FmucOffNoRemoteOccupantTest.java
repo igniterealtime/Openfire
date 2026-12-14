@@ -202,7 +202,7 @@ public class FmucOffNoRemoteOccupantTest
         room.setFmucEnabled(off.roomFederation);
         room.setFmucOutboundNode(NORTH);
         room.setFmucInboundNodes(Set.of(WEST));
-        room.getFmucHandler().applyConfigurationChanges();
+        new FMUCHandler(room, FMUCServiceCoordinator.of(room.getMUCService())).applyConfigurationChanges();
         final Field manager = MultiUserChatServiceImpl.class.getDeclaredField("localMUCRoomManager");
         manager.setAccessible(true);
         final Object localRooms = manager.get(service);

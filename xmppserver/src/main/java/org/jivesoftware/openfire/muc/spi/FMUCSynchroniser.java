@@ -348,6 +348,9 @@ class FMUCSynchroniser
 
         state.pending = new FMUCState.PendingAnswer( occupant.getUserAddress(), occupant.getNickname(), request.getID() );
         outbound.joinRequested( now, settingsFor( outbound ) );
+        // The request announces its occupant, which the peer may refuse with a collision in place of an answer or right
+        // after it (R80). The answer may take long with progress, so the time counts again when the join completes.
+        handler.announced( outbound, occupant.getUserAddress(), occupant.getNickname(), settingsFor( outbound ).linkTimeout(), true );
         Log.info( "(room: '{}'): Asking to join '{}' for occupant '{}'.", room.getJID(), peer, occupant.getNickname() );
         // Whatever repair is left unsent for the peer is replaced by what follows this request, which must not wait behind it.
         handler.discardRepairs( peer );
@@ -582,6 +585,8 @@ class FMUCSynchroniser
         // R63 selects what to send back by the time last confirmed, which the join completing does not move: the
         // catch-up is sent after it, and may be lost with the next failure. The probe that follows the catch-up moves it.
         final Instant confirmedBefore = outbound.joinCompleted( clock.instant() );
+        // A collision for the request's occupant may follow the subject that completed the answer (R80).
+        handler.announced( outbound, pending.requestAuthor, pending.requestNickname, settingsFor( outbound ).joinTimeout(), true );
         final Instant sendBackAfter = confirmedBefore != null ? confirmedBefore : outbound.getFirstAttempt();
         Log.info( "(room: '{}'): Joined '{}'.", room.getJID(), peer );
         try {

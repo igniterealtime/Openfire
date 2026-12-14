@@ -24,6 +24,7 @@ FMUCException#new(Throwable)
 FMUCException#printStackTrace()
 FMUCException#printStackTrace(PrintStream)
 FMUCException#printStackTrace(PrintWriter)
+FMUCKickAnswer
 FMUCMode
 FMUCMode#MasterMaster
 FMUCMode#MasterSlave
@@ -66,7 +67,7 @@ FMUCServiceCoordinator#applyConfigurationChanges(MUCRoom)
 FMUCServiceCoordinator#getFederationStatus(MUCRoom)
 FMUCServiceCoordinator#getUnavailableReason(MUCRoom)
 FMUCServiceCoordinator#join(MUCRoom,MUCOccupant)
-FMUCServiceCoordinator#kickRemoteOccupant(MUCRoom,MUCOccupant,MUCOccupant,String)
+FMUCServiceCoordinator#kickRemoteOccupant(MUCRoom,MUCOccupant,MUCOccupant,String,FMUCKickAnswer)
 FMUCServiceCoordinator#of(MultiUserChatService)
 FMUCServiceCoordinator#propagate(MUCRoom,Packet,MUCOccupant)
 FMUCServiceCoordinator#roomDestroyed(MUCRoom)

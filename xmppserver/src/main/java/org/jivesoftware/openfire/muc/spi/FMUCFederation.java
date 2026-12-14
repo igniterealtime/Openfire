@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -212,6 +213,22 @@ final class FMUCFederation implements Serializable
      * the stanza awaits its answer.
      */
     private Instant unconfirmedSince;
+
+    /**
+     * The announcement of a local occupant to the peer under a nickname, which the peer may refuse with a collision
+     * until a deadline (R25).
+     *
+     * @param nickname the nickname under which the occupant was announced.
+     * @param openUntil until when a collision for it is honoured.
+     */
+    private record Announcement(String nickname, Instant openUntil) implements Serializable {}
+
+    /**
+     * The local occupants that were announced to the peer since the peer last started to build its view of this room,
+     * by real address, under the nickname of the last announcement. An entry stays after its deadline, so that an
+     * update of the occupant does not open it again; it is removed when the occupant leaves or changes its nickname.
+     */
+    private final HashMap<JID, Announcement> announcements = new HashMap<>();
 
     /**
      * Creates a federation that is not federated.
@@ -412,6 +429,9 @@ final class FMUCFederation implements Serializable
         phase = Phase.JOINING;
         nextAttempt = null;
         firstUncoveredSentAt = null;
+        // The peer builds its view of this room again from the request and the catch-up, which announce every local
+        // occupant again.
+        announcements.clear();
         supervisor.joinRequested(now);
         supervisor.joiningWhileLinkDeadlineStands(s);
     }
@@ -490,6 +510,8 @@ final class FMUCFederation implements Serializable
      */
     void rejoined(Instant now, FMUCSettings s) {
         established(now);
+        // The peer builds its view of this room again from the answer, which announces every local occupant again.
+        announcements.clear();
         supervisor.answeringWhileLinkDeadlineStands(now, s);
     }
 
@@ -982,6 +1004,53 @@ final class FMUCFederation implements Serializable
      */
     void confirmed(JID occupant) {
         awaitingConfirmation.remove(occupant);
+    }
+
+    /**
+     * Records that a local occupant was announced to the peer under a nickname: in a join request, a join answer, a
+     * catch-up, or live as it joined or changed its nickname. The peer may refuse it with a collision until the given
+     * deadline (R25). An occupant already announced under that nickname keeps its deadline, so that an update does not
+     * open the announcement again; with {@code reopen}, its deadline moves to the given one when that is later.
+     *
+     * @param occupant the real address of the local occupant.
+     * @param nickname the nickname under which it was announced.
+     * @param openUntil until when a collision for it is honoured.
+     * @param reopen true to extend the deadline of an occupant already announced under that nickname.
+     */
+    void announced(JID occupant, String nickname, Instant openUntil, boolean reopen) {
+        final Announcement known = announcements.get(occupant);
+        if (known != null && FMUCHandler.sameNickname(known.nickname(), nickname)) {
+            if (reopen && openUntil.isAfter(known.openUntil())) {
+                announcements.put(occupant, new Announcement(known.nickname(), openUntil));
+            }
+            return;
+        }
+        announcements.put(occupant, new Announcement(nickname, openUntil));
+    }
+
+    /**
+     * Records that a local occupant left, or was announced leaving its nickname, so that its next announcement opens
+     * again.
+     *
+     * @param occupant the real address of the local occupant.
+     */
+    void announcedLeaving(JID occupant) {
+        announcements.remove(occupant);
+    }
+
+    /**
+     * Returns whether the peer may still refuse the announcement of a local occupant under a nickname with a collision
+     * (R25): the occupant was announced to it under that nickname, and the deadline of that announcement has not
+     * passed.
+     *
+     * @param occupant the real address of the local occupant.
+     * @param nickname the nickname that the collision names.
+     * @param now the current time.
+     * @return true when a collision for the occupant is honoured.
+     */
+    boolean isAnnouncementOpen(JID occupant, String nickname, Instant now) {
+        final Announcement known = announcements.get(occupant);
+        return known != null && FMUCHandler.sameNickname(known.nickname(), nickname) && now.isBefore(known.openUntil());
     }
 
     /**

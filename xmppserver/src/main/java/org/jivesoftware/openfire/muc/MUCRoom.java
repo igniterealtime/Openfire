@@ -2907,6 +2907,25 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      */
     public List<Presence> kickOccupant(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final Role actorRole, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status) throws ForbiddenException, NotAllowedException
     {
+        return kickOccupant(userAddress, actorAffiliation, actorRole, actorJID, actorNickname, reason, status, null);
+    }
+
+    /**
+     * Kicks a user from the room, as {@link #kickOccupant(JID, Affiliation, Role, JID, String, String, int)} does. When
+     * the user is an occupant known through another node of a federated room (XEP-0289), the kick is relayed to that
+     * node, and the given answer to the moderator's request waits until the occupant has left (R88).
+     *
+     * @param userAddress the (real) JID of the occupant to change to visitor
+     * @param actorJID      The JID of the actor that initiated the kick.
+     * @param actorNickname The actor nickname.
+     * @param reason        An optional reason why the user was kicked (can be {@code null}).
+     * @param status        The status code that references the reason for the kick (typically 307).
+     * @param relayedKickAnswer the answer to the moderator's request, which a relayed kick waits on, or null.
+     * @return the list of updated presences of all the client resources that the occupant has used to join the room.
+     * @throws ForbiddenException Thrown if trying to ban an owner or an administrator.
+     */
+    public List<Presence> kickOccupant(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final Role actorRole, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status, @Nullable final FMUCKickAnswer relayedKickAnswer) throws ForbiddenException, NotAllowedException
+    {
         if (Affiliation.admin != actorAffiliation && Affiliation.owner != actorAffiliation && Role.moderator != actorRole) {
             throw new ForbiddenException();
         }
@@ -2915,7 +2934,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // kick is sent to that node, which decides whether its user leaves it, and the occupant leaves this room only
         // when that node reports it gone (R88). Its role is not changed here (R40).
         if (isKnownOnlyThroughFmuc(userAddress)) {
-            return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status);
+            return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status, relayedKickAnswer);
         }
 
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
@@ -2962,16 +2981,19 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     /**
      * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node
      * (R88). The occupant stays in this room until that node reports it gone, so that the two rooms never disagree
-     * when the node does not carry out the kick; the moderator is then told, in a message from the room. The request
-     * succeeds as a kick of a local occupant does. The kick is refused when it is not a moderator's kick (status code
-     * 307) by an occupant of this server, when the occupant's affiliation is higher than the actor's, or when the node
-     * cannot be reached because the room is not federated with it.
+     * when the node does not carry out the kick; the moderator is then told, in a message from the room. The given
+     * answer to the moderator's request waits: it is sent with success once the occupant has left, and with
+     * 'not-allowed' when the node refuses the kick or does not report the occupant gone within the link timeout
+     * (XEP-0045 section 8.2). The kick is refused at once when it is not a moderator's kick (status code 307) by an
+     * occupant of this server, when the occupant's affiliation is higher than the actor's, or when the node cannot be
+     * reached because the room is not federated with it.
      *
+     * @param relayedKickAnswer the answer to the moderator's request, or null when there is none to send.
      * @return an empty list: the occupant's leave is shown when its node reports it.
      * @throws NotAllowedException when the kick is refused.
      */
     @Nonnull
-    private List<Presence> relayKickThroughFmuc(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status) throws NotAllowedException
+    private List<Presence> relayKickThroughFmuc(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status, @Nullable final FMUCKickAnswer relayedKickAnswer) throws NotAllowedException
     {
         final FMUCServiceCoordinator fmuc = fmuc();
         final MUCOccupant actor = actorJID == null ? null : getOccupantByFullJID(actorJID);
@@ -2989,7 +3011,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
         boolean relayed = false;
         for (final MUCOccupant target : targets) {
-            relayed |= fmuc.kickRemoteOccupant(this, target, actor, reason);
+            relayed |= fmuc.kickRemoteOccupant(this, target, actor, reason, relayedKickAnswer);
         }
         if (!relayed) {
             throw new NotAllowedException();

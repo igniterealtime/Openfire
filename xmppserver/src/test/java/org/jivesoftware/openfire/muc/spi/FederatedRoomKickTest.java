@@ -259,15 +259,14 @@ public class FederatedRoomKickTest
             () -> assertEquals("Ada", actor == null ? null : actor.attributeValue("nick"), "and the moderator who kicked as its actor"),
             () -> assertTrue(isOccupant("Cy"), "the occupant stays here until its room reports it gone"),
             () -> assertEquals(List.of("federated"), federationStates(), "the federation does not end at the moment of the kick"),
-            () -> assertEquals(1, answers.size(), "the moderator's request is answered once: " + FMUCTestHarness.describe(answers)),
-            () -> assertEquals(IQ.Type.result, answers.get(0).getType(), "with success, as for a kick of a local occupant (XEP-0045): " + FMUCTestHarness.describe(answers)));
+            () -> assertTrue(answers.isEmpty(), "the moderator's request is not answered while the occupant is still in the room (XEP-0045 section 8.2): " + FMUCTestHarness.describe(answers)));
     }
 
     @Test
     @Tag("fmuc-R88")
     public void relayedKickRemovesTheOccupantWhenItsRoomReportsTheKick() throws Exception {
         // Arrange
-        adaKicksCy();
+        final IQ request = adaKicksCy();
         assertNotNull(awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable), "scenario: the kick must be relayed to WEST");
         routed.clear();
 
@@ -284,7 +283,10 @@ public class FederatedRoomKickTest
         final List<Presence> leaveShownToAda = routedTo(ADA, false).stream().filter(Presence.class::isInstance).map(Presence.class::cast)
             .filter(presence -> presence.getType() == Presence.Type.unavailable && presence.getFrom() != null && "Cy".equals(presence.getFrom().getResource()))
             .collect(Collectors.toList());
+        final List<IQ> answers = answersTo(request);
         assertAll(
+            () -> assertEquals(1, answers.size(), "the moderator's request is answered once the occupant has left: " + FMUCTestHarness.describe(routedTo(ADA, false))),
+            () -> assertEquals(IQ.Type.result, answers.get(0).getType(), "with success, as for a kick of a local occupant (XEP-0045 section 8.2)"),
             () -> assertFalse(isOccupant("Cy"), "the occupant is removed once its room reports it gone"),
             () -> assertEquals(1, leaveShownToAda.size(), "the moderator is shown the occupant leaving: " + FMUCTestHarness.describe(routedTo(ADA, false))),
             () -> assertTrue(statusCodes(leaveShownToAda.get(0)).contains("307"), "as kicked: " + leaveShownToAda.get(0).toXML()),
@@ -295,7 +297,7 @@ public class FederatedRoomKickTest
     @Tag("fmuc-R88")
     public void moderatorIsToldWhenTheOccupantsRoomRefusesTheKick() throws Exception {
         // Arrange
-        adaKicksCy();
+        final IQ request = adaKicksCy();
         final Presence kick = awaitPresenceToWest(presence -> presence.getType() == Presence.Type.unavailable && statusCodes(presence).contains("307"));
         assertNotNull(kick, "scenario: the kick must be relayed to WEST");
         routed.clear();
@@ -306,8 +308,11 @@ public class FederatedRoomKickTest
 
         // Assert
         final List<Message> toAda = routedTo(ADA, false).stream().filter(Message.class::isInstance).map(Message.class::cast).collect(Collectors.toList());
+        final List<IQ> answers = answersTo(request);
         assertEquals(1, toAda.size(), "the moderator is sent one message: " + FMUCTestHarness.describe(routedTo(ADA, false)));
         assertAll(
+            () -> assertEquals(1, answers.size(), "the moderator's request is answered once: " + FMUCTestHarness.describe(routedTo(ADA, false))),
+            () -> assertEquals(org.xmpp.packet.PacketError.Condition.not_allowed, answers.get(0).getError() == null ? null : answers.get(0).getError().getCondition(), "with 'not-allowed', as the kick was not carried out"),
             () -> assertEquals(room.getJID(), toAda.get(0).getFrom(), "from the room"),
             () -> assertEquals(Message.Type.groupchat, toAda.get(0).getType(), "shown in the room"),
             () -> assertTrue(toAda.get(0).getBody() != null && toAda.get(0).getBody().contains("Cy") && toAda.get(0).getBody().contains(WEST.toBareJID()),

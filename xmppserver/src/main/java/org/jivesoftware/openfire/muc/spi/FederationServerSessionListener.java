@@ -17,6 +17,7 @@ package org.jivesoftware.openfire.muc.spi;
 
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.ConnectionCloseListener;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.event.ServerSessionEventListener;
 import org.jivesoftware.openfire.muc.MUCRoom;
 import org.jivesoftware.openfire.session.DomainPair;
@@ -62,14 +63,17 @@ import java.util.function.Supplier;
  * The rooms are not acted on by the thread that closes the connection, which is the connection's I/O thread: the work
  * is handed to an executor, and the close listener returns at once. Only rooms that are in memory and have a deadline
  * are looked at: a room with a Federated federation always has one, as its link is probed when idle, so it is
- * registered with the ticker (FMUCTicker). No room is loaded from the database. Each room is handled as the other FMUC
- * entry points of the service handle it: its lock is taken, the room is looked up in memory, its handler is called,
- * and a change is made visible to the cluster before the lock is released. The probe itself is only queued while the
- * lock is held; it is sent by the FMUC send executor.
+ * registered with the ticker of the service (FMUCTicker). No room is loaded from the database. Each room is handled as
+ * the other FMUC entry points of the service handle it: its lock is taken, the room is looked up in memory, its
+ * handler is called, and a change is made visible to the cluster before the lock is released. The probe itself is only
+ * queued while the lock is held; it is sent by the send executor of the service.
+ *
+ * The FMUC coordinator of the service (FMUCServiceCoordinator) creates this listener, starts it when the service is
+ * initialised and stops it when the service shuts down.
  *
  * @author Matthew Vivian
  */
-final class FederationServerSessionListener implements ServerSessionEventListener
+final class FederationServerSessionListener implements ServerSessionEventListener, FMUCLinkCloseSource
 {
     private static final Logger Log = LoggerFactory.getLogger(FederationServerSessionListener.class);
 
@@ -132,10 +136,21 @@ final class FederationServerSessionListener implements ServerSessionEventListene
     }
 
     /**
-     * Stops acting on closes: the service shut down. The close listeners already registered on connections stay, and
-     * do nothing.
+     * Starts listening for the server sessions that Openfire announces.
      */
-    void stop() {
+    @Override
+    public void start() {
+        stopped = false;
+        ServerSessionEventDispatcher.addListener(this);
+    }
+
+    /**
+     * Stops acting on closes: the service shut down. The close listeners already registered on connections stay until
+     * those close, and do nothing.
+     */
+    @Override
+    public void stop() {
+        ServerSessionEventDispatcher.removeListener(this);
         stopped = true;
     }
 

@@ -27,7 +27,9 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Runs the tasks that send the queued FMUC stanzas of every room of the server, one at a time, on a thread of its own.
+ * Runs the tasks that send the queued FMUC stanzas of every room of one group chat service, one at a time, on a thread
+ * of its own. Each service has one, owned by its FMUC coordinator (FMUCServiceCoordinator), so that shutting down one
+ * service does not stop or delay the sending of another.
  *
  * A task is never run on the thread that submits it. That thread holds the lock of a room, and a send to a room on the
  * same server needs that room's lock: running the send there could make two rooms wait for each other, or make a room
@@ -48,23 +50,28 @@ final class FMUCSendExecutor implements Executor
      */
     private static final long SHUTDOWN_WAIT_SECONDS = 5;
 
-    private static final FMUCSendExecutor INSTANCE = new FMUCSendExecutor();
+    /**
+     * The start of the name of every thread that sends FMUC stanzas.
+     */
+    static final String THREAD_NAME_PREFIX = "fmuc-send-";
+
+    /**
+     * The prefix of the name of the thread, which names the service.
+     */
+    private final String threadNamePrefix;
 
     /**
      * The executor, or null when none is running. Guarded by this.
      */
     private ExecutorService executor;
 
-    private FMUCSendExecutor() {
-    }
-
     /**
-     * Returns the executor of the server.
+     * Creates an executor. No thread is started until the first task is submitted.
      *
-     * @return the executor.
+     * @param serviceName the name of the service whose rooms send through it, used in the name of its thread.
      */
-    static FMUCSendExecutor getInstance() {
-        return INSTANCE;
+    FMUCSendExecutor(@Nonnull final String serviceName) {
+        this.threadNamePrefix = THREAD_NAME_PREFIX + serviceName + "-";
     }
 
     @Override
@@ -72,7 +79,7 @@ final class FMUCSendExecutor implements Executor
         final ExecutorService current;
         synchronized (this) {
             if (executor == null || executor.isShutdown()) {
-                executor = Executors.newSingleThreadExecutor(new NamedThreadFactory("fmuc-send-", true, null, null, null));
+                executor = Executors.newSingleThreadExecutor(new NamedThreadFactory(threadNamePrefix, true, null, null, null));
             }
             current = executor;
         }

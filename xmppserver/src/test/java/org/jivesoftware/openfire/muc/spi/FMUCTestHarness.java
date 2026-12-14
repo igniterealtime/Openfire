@@ -230,7 +230,7 @@ final class FMUCTestHarness
     }
 
     /**
-     * Lets time pass, a second at a time, calling the handler's tick after each second, as the ticker of the server
+     * Lets time pass, a second at a time, calling the handler's tick after each second, as the ticker of the service
      * does.
      */
     void elapse(Duration duration) {

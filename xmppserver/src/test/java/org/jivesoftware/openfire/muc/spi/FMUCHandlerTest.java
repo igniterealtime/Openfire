@@ -2491,8 +2491,8 @@ public class FMUCHandlerTest
         }
 
         @Test
-        @Tag("fmuc-R41")
-        public void testKickOfALocalOccupantAnnouncedByAnotherNodeIsNotCarriedOut() {
+        @Tag("fmuc-R87")
+        public void testKickOfALocalOccupantByAnOccupantThatIsNotAModeratorIsNotCarriedOut() {
             final MUCOccupant ada = h.localJoins("Ada");
             h.acceptJoinFrom(WEST, "Cy");
 
@@ -2500,7 +2500,7 @@ public class FMUCHandlerTest
                 + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='none'><actor nick='Cy'/><reason>Out</reason></item><status code='307'/></x></presence>");
 
             assertAll(
-                () -> assertTrue(h.room.events.isEmpty(), "a local occupant is not removed because another node says so: " + h.room.events),
+                () -> assertTrue(h.room.events.isEmpty(), "a local occupant is not removed by a kick whose actor is not a moderator: " + h.room.events),
                 () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"),
                 () -> assertTrue(h.room.entry(ada).sentDirectly.isEmpty(), "the local occupant is sent nothing about it"));
         }

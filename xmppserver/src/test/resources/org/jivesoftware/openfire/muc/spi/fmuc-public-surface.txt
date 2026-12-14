@@ -8,6 +8,14 @@
 #
 # One entry on each line: Type, Type#member, Type#method(ParameterTypes), Type#new(ParameterTypes) for a constructor,
 # Outer.Inner for a nested class. Lines that start with # are comments.
+FMUCConfigurationCheck
+FMUCConfigurationCheck#of(MUCRoom)
+FMUCConfigurationCheck#of(boolean,JID,FMUCMode,Set)
+FMUCConfigurationCheck.Warning
+FMUCConfigurationCheck.Warning#NO_PEER
+FMUCConfigurationCheck.Warning#PRIMARY_REPLICA
+FMUCConfigurationCheck.Warning#ROOM_SWITCHED_OFF
+FMUCConfigurationCheck.Warning#getKey()
 FMUCException
 FMUCException#new()
 FMUCException#new(String)
@@ -42,12 +50,14 @@ FMUCRoom#isModerated()
 FMUCRoom#isNicknameReserved(String)
 FMUCRoom#isSemiAnonymous()
 FMUCRoom#keepsHistoryAcrossRestart()
+FMUCRoom#kickLocalOccupant(MUCOccupant,String,String)
 FMUCRoom#mergeHistory(List)
 FMUCRoom#mergeHistory(List,List)
 FMUCRoom#removeLocalOccupantForConflict(MUCOccupant)
 FMUCRoom#removeRemoteOccupant(MUCOccupant,Integer)
 FMUCRoom#renameRemoteOccupant(MUCOccupant,String,Presence)
 FMUCRoom#restampSubject(Instant)
+FMUCRoom#tellOfRemoteKick(MUCOccupant,JID,String)
 FMUCRoom#updateRemoteOccupant(MUCOccupant,Role,Affiliation,Presence)
 FMUCServiceCoordinator
 FMUCServiceCoordinator#FMUC_ENABLED
@@ -55,6 +65,7 @@ FMUCServiceCoordinator#applyConfigurationChanges(MUCRoom)
 FMUCServiceCoordinator#getFederationStatus(MUCRoom)
 FMUCServiceCoordinator#getUnavailableReason(MUCRoom)
 FMUCServiceCoordinator#join(MUCRoom,MUCOccupant)
+FMUCServiceCoordinator#kickRemoteOccupant(MUCRoom,MUCOccupant,String,String)
 FMUCServiceCoordinator#of(MultiUserChatService)
 FMUCServiceCoordinator#propagate(MUCRoom,Packet,MUCOccupant)
 FMUCServiceCoordinator#roomDestroyed(MUCRoom)
@@ -62,18 +73,25 @@ FMUCServiceCoordinator#stopFederation(MUCRoom,JID)
 FMUCServiceSettings
 FMUCServiceSettings#MAX_PEERS
 FMUCServiceSettings#MAX_PEER_DOMAIN_LENGTH
+FMUCServiceSettings#MAX_ROOM_NAME_LENGTH
 FMUCServiceSettings#MAX_SECONDS
 FMUCServiceSettings#MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH
 FMUCServiceSettings#MIN_SECONDS
 FMUCServiceSettings#getPeerOverrides()
+FMUCServiceSettings#getPeerRemoteKicks()
+FMUCServiceSettings#getRoomRemoteKicks(String)
 FMUCServiceSettings#getServiceDefaults()
+FMUCServiceSettings#getServiceRemoteKicks()
 FMUCServiceSettings#getStrippedPresenceExtensions()
 FMUCServiceSettings#isValidStrippedPresenceExtensions(String)
 FMUCServiceSettings#normalisePeerDomain(String)
 FMUCServiceSettings#of(String)
 FMUCServiceSettings#removePeerOverride(String)
 FMUCServiceSettings#setPeerOverride(String,Map)
+FMUCServiceSettings#setPeerOverride(String,Map,Boolean)
+FMUCServiceSettings#setRoomRemoteKicks(String,Boolean)
 FMUCServiceSettings#setServiceDefaults(Map)
+FMUCServiceSettings#setServiceRemoteKicks(boolean)
 FMUCServiceSettings#setStrippedPresenceExtensions(String)
 FMUCServiceSettings.Timing
 FMUCServiceSettings.Timing#CONFIRM_DELAY
@@ -132,6 +150,7 @@ MUCRoomFMUCAdapter#isFederationEnabled()
 MUCRoomFMUCAdapter#isModerated()
 MUCRoomFMUCAdapter#isNicknameReserved(String)
 MUCRoomFMUCAdapter#isSemiAnonymous()
+MUCRoomFMUCAdapter#kickLocalOccupant(MUCOccupant,String,String)
 MUCRoomFMUCAdapter#keepsHistoryAcrossRestart()
 MUCRoomFMUCAdapter#mergeHistory(List)
 MUCRoomFMUCAdapter#mergeHistory(List,List)
@@ -140,6 +159,7 @@ MUCRoomFMUCAdapter#removeLocalOccupantForConflict(MUCOccupant)
 MUCRoomFMUCAdapter#removeRemoteOccupant(MUCOccupant,Integer)
 MUCRoomFMUCAdapter#renameRemoteOccupant(MUCOccupant,String,Presence)
 MUCRoomFMUCAdapter#restampSubject(Instant)
+MUCRoomFMUCAdapter#tellOfRemoteKick(MUCOccupant,JID,String)
 MUCRoomFMUCAdapter#updateRemoteOccupant(MUCOccupant,Role,Affiliation,Presence)
 RoomFederationForm
 RoomFederationForm#getErrors()

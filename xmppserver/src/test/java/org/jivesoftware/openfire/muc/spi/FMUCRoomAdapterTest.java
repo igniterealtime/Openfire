@@ -762,16 +762,16 @@ public class FMUCRoomAdapterTest
     }
 
     @Test
-    @Tag("fmuc-R40")
+    @Tag("fmuc-R88")
     @Tag("fmuc-R39")
-    public void testModeratorCannotKickARemoteOccupant() throws Exception {
+    public void testKickOfARemoteOccupantIsRefusedWithoutAFederationToSendItThrough() throws Exception {
         // Arrange
         final MUCOccupant ada = localModerator();
         final MUCOccupant cy = admitRemote("Cy");
 
         // Act and Assert
         assertThrows(NotAllowedException.class, () -> room.kickOccupant(cy.getUserAddress(), Affiliation.owner, Role.moderator, ada.getUserAddress(), "Ada", "Out"),
-            "a request to kick an occupant known through another node is refused with not-allowed");
+            "a request to kick an occupant known through another node is refused with not-allowed when the room has no federation to send it through");
         assertAll(
             () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"),
             () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"));
@@ -818,7 +818,8 @@ public class FMUCRoomAdapterTest
     @Test
     @Tag("fmuc-R40")
     @Tag("fmuc-R39")
-    public void testModeratorCannotKickOrChangeTheRoleOfARemoteOccupantByNickname() throws Exception {
+    @Tag("fmuc-R88")
+    public void testRoleChangeOrKickOfARemoteOccupantByNicknameIsRefusedWithoutAFederation() throws Exception {
         // Arrange
         final MUCOccupant ada = localModerator();
         final MUCOccupant cy = admitRemote("Cy");
@@ -833,7 +834,7 @@ public class FMUCRoomAdapterTest
         // Assert
         assertAll(
             () -> assertTrue(refusedAsNotAllowed(toVisitor, visitorThrown), "a moderator's request to change the role of an occupant known through another node, by nickname, is refused with not-allowed, but was: " + visitorThrown),
-            () -> assertTrue(refusedAsNotAllowed(kick, kickThrown), "a moderator's request to kick an occupant known through another node, by nickname, is refused with not-allowed, but was: " + kickThrown),
+            () -> assertTrue(refusedAsNotAllowed(kick, kickThrown), "a moderator's request to kick an occupant known through another node, by nickname, is refused with not-allowed when the room has no federation to send it through, but was: " + kickThrown),
             () -> assertEquals(Role.participant, cy.getRole(), "the remote occupant keeps the role its node announced"),
             () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
     }

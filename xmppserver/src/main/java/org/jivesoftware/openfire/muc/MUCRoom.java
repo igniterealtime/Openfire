@@ -1512,6 +1512,67 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Removes from the room a local occupant that a moderator of another node of a federated room (XEP-0289) kicked
+     * there, as XEP-0289 section 5.5 asks (R87). The user is sent its leave as a kick (status codes 307 and 110, the
+     * actor's nickname and the reason), and the other occupants of the room are shown the kick.
+     *
+     * Only FMUC calls this, and only for a local occupant, after it established that the kicker is a moderator of that
+     * node. FMUC sends the kick to the other nodes itself, so it is not propagated from here. A room that this leaves
+     * empty is handled as when its last user leaves.
+     *
+     * @param occupant the local occupant (cannot be {@code null}).
+     * @param actorNickname the nickname of the moderator who kicked the occupant (can be {@code null}).
+     * @param reason the reason that the moderator gave (can be {@code null}).
+     * @throws IllegalArgumentException when the occupant is known through another node.
+     */
+    void kickLocalOccupantForFederation(@Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason)
+    {
+        if (occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only a local occupant can be removed for a kick on another FMUC node: " + occupant);
+        }
+        final Presence leave = createLeavePresence(occupant, 307);
+        final Element item = leave.getChildElement("x", "http://jabber.org/protocol/muc#user").element("item");
+        item.elements("reason").forEach(item::remove);
+        item.elements("actor").forEach(item::remove);
+        if (reason != null && !reason.isBlank()) {
+            item.addElement("reason").setText(reason);
+        }
+        if (actorNickname != null && !actorNickname.isEmpty()) {
+            item.addElement("actor").addAttribute("nick", actorNickname);
+        }
+        final boolean multiSession = getOccupants().stream().filter(other -> occupant.getNickname().equalsIgnoreCase(other.getNickname())).count() > 1;
+
+        occupant.send(createSelfPresenceCopy(leave, false));
+        removeOccupant(occupant);
+
+        // 'broadcast' reaches local occupants only, so nothing is sent to another node from here.
+        if (JOIN_PRESENCE_ENABLE.getValue() && canBroadcastPresence(occupant.getRole()) && !multiSession) {
+            broadcast(leave, false);
+        }
+        afterFederatedRemoval();
+    }
+
+    /**
+     * Tells a local occupant, in a message from the room, that a moderator of another node of a federated room
+     * (XEP-0289) removed it there, and that this room does not carry out such a kick, so it stays here (R87).
+     *
+     * @param occupant the local occupant (cannot be {@code null}).
+     * @param peer the bare address of the room that the occupant was removed from (cannot be {@code null}).
+     * @param actorNickname the nickname of the moderator who removed it (can be {@code null}).
+     */
+    void tellOfFederatedKick(@Nonnull final MUCOccupant occupant, @Nonnull final JID peer, @Nullable final String actorNickname)
+    {
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setFrom(getJID());
+        message.setTo(occupant.getUserAddress());
+        message.setBody(actorNickname == null || actorNickname.isEmpty()
+            ? LocaleUtils.getLocalizedString("muc.room.federation.remote_kick_not_carried_out_no_actor", List.of(peer.toBareJID()))
+            : LocaleUtils.getLocalizedString("muc.room.federation.remote_kick_not_carried_out", List.of(actorNickname, peer.toBareJID())));
+        occupant.send(message);
+    }
+
+    /**
      * Renames an occupant that is known through another node of a federated room (XEP-0289), as that node announced,
      * and shows the change to the occupants of the room as the two presences of XEP-0045 7.6.
      *
@@ -2830,10 +2891,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
 
-        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
-        // not changed here, and it is not kicked from here (R40).
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: a moderator's
+        // kick is sent to that node, which decides whether its user leaves it (R88). Its role is not changed here (R40).
         if (isKnownOnlyThroughFmuc(userAddress)) {
-            throw new NotAllowedException();
+            return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status);
         }
 
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
@@ -2875,6 +2936,44 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
         // TODO should this return presence/should callers distribute this stanza (alternatively: should this stanza be broadcast in this method)?
         return updatedPresences;
+    }
+
+    /**
+     * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node,
+     * and removes the occupant here, as kicked (R88). The kick is refused when it is not a moderator's kick (status code
+     * 307) by an occupant of this server, when the occupant's affiliation is higher than the actor's, or when the node
+     * cannot be reached because the room is not federated with it.
+     *
+     * @return an empty list: FMUC shows the kick to the occupants of the room and sends it to the other nodes.
+     * @throws NotAllowedException when the kick is refused.
+     */
+    @Nonnull
+    private List<Presence> relayKickThroughFmuc(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status) throws NotAllowedException
+    {
+        final FMUCServiceCoordinator fmuc = fmuc();
+        final MUCOccupant actor = actorJID == null ? null : getOccupantByFullJID(actorJID);
+        if (fmuc == null || status != 307 || actor == null || actor.isRemoteFmuc()) {
+            throw new NotAllowedException();
+        }
+        final List<MUCOccupant> targets = getOccupants().stream()
+            .filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID()))
+            .collect(Collectors.toList());
+        for (final MUCOccupant target : targets) {
+            // As for a local occupant: a moderator does not kick an occupant with a higher affiliation than its own.
+            if (target.getAffiliation().getValue() < actorAffiliation.getValue()) {
+                throw new NotAllowedException();
+            }
+        }
+        final String nickname = actorNickname != null && !actorNickname.isEmpty() ? actorNickname : actor.getNickname();
+        boolean relayed = false;
+        for (final MUCOccupant target : targets) {
+            relayed |= fmuc.kickRemoteOccupant(this, target, nickname, reason);
+        }
+        if (!relayed) {
+            throw new NotAllowedException();
+        }
+        Log.debug("Relayed the kick of '{}' from '{}' by '{}' to the federated room through which it is known.", userAddress, getJID(), actor);
+        return List.of();
     }
 
     /**

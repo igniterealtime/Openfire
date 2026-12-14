@@ -198,6 +198,53 @@ final class FMUCTestHarness
     final Map<String, FMUCSettings> peerSettings = new ConcurrentHashMap<>();
 
     /**
+     * The properties of the room's group chat service, in memory.
+     */
+    final Map<String, String> serviceProperties = new ConcurrentHashMap<>();
+
+    /**
+     * The FMUC settings of the room's group chat service, over {@link #serviceProperties}. The handler reads from them
+     * whether it carries out a kick that another room announced (R87); its timings come from {@link #settings} and
+     * {@link #peerSettings}.
+     */
+    final FMUCServiceSettings serviceSettings = new FMUCServiceSettings(new FMUCServiceSettings.Store() {
+        @Override
+        public String get(String name) {
+            return serviceProperties.get(name);
+        }
+
+        @Override
+        public void set(String name, String value) {
+            serviceProperties.put(name, value);
+        }
+
+        @Override
+        public void delete(String name) {
+            serviceProperties.remove(name);
+        }
+
+        @Override
+        public java.util.Collection<String> names() {
+            return List.copyOf(serviceProperties.keySet());
+        }
+    }, FMUCSettings::defaults);
+
+    /**
+     * Where the handler under test finds its settings.
+     */
+    private final FMUCSettings.Source source = new FMUCSettings.Source() {
+        @Override
+        public FMUCSettings forPeer(String peerDomain) {
+            return settingsFor(peerDomain);
+        }
+
+        @Override
+        public boolean carriesOutRemoteKicks(String roomName, String peerDomain) {
+            return serviceSettings.carriesOutRemoteKicks(roomName, peerDomain);
+        }
+    };
+
+    /**
      * The sender through which the handler under test sends. It writes on the thread that hands a stanza over, so
      * everything that may be written is in the outbox when an event returns.
      */
@@ -234,8 +281,8 @@ final class FMUCTestHarness
     }
 
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
-        transmitter = new FMUCTransmitter(outbox, clock, this::settingsFor, Runnable::run, windowSize, queueBound);
-        handler = new FMUCHandler(room, outbox, clock, this::settingsFor, transmitter, marks);
+        transmitter = new FMUCTransmitter(outbox, clock, source, Runnable::run, windowSize, queueBound);
+        handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks);
     }
 
     /**

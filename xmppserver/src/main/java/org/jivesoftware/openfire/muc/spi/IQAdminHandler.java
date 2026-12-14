@@ -311,8 +311,9 @@ public class IQAdminHandler {
 
                     for (JID jid : jids) {
                         // The role of an occupant known through another node of a federated room (XEP-0289) is
-                        // governed by that node: a request to change it, or to kick the occupant, is refused (R40).
-                        if (!hasAffiliation && room.isKnownOnlyThroughFmuc(jid)) {
+                        // governed by that node: a request to change it is refused (R40). A kick is sent to that node,
+                        // which decides whether its user leaves it, or refused when it cannot be sent (R88).
+                        if (!hasAffiliation && !"none".equals(target) && room.isKnownOnlyThroughFmuc(jid)) {
                             throw new NotAllowedException();
                         }
                         switch (target) {

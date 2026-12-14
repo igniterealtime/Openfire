@@ -148,6 +148,16 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
     }
 
     @Override
+    public void kickLocalOccupant(MUCOccupant occupant, String actorNickname, String reason) {
+        room.kickLocalOccupantForFederation(occupant, actorNickname, reason);
+    }
+
+    @Override
+    public void tellOfRemoteKick(MUCOccupant occupant, JID peer, String actorNickname) {
+        room.tellOfFederatedKick(occupant, peer, actorNickname);
+    }
+
+    @Override
     public void deliverFederatedMessage(Message message, MUCOccupant author) {
         // Broadcast locally and store in the history and conversation log, as MUCRoom.send does for any message (FMUC
         // passes it on itself), then fire the event that MUCRoom.sendPublicMessage fires for a local message (R68).

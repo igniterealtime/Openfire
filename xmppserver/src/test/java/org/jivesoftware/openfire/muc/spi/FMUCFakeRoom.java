@@ -101,6 +101,16 @@ final class FMUCFakeRoom implements FMUCRoom
      */
     record AppliedSubject(Message subject, Instant stamp) {}
 
+    /**
+     * A local occupant that the handler asked the room to remove as kicked by a moderator of another room.
+     */
+    record Kick(String nickname, String actorNickname, String reason) {}
+
+    /**
+     * A local occupant that the handler asked the room to tell that another room removed it, without removing it here.
+     */
+    record ToldOfKick(String nickname, JID peer, String actorNickname) {}
+
     private final JID jid;
 
     /**
@@ -156,6 +166,8 @@ final class FMUCFakeRoom implements FMUCRoom
     final List<String> renamed = new ArrayList<>();
     final List<Removal> removed = new ArrayList<>();
     final List<MUCOccupant> removedForConflict = new ArrayList<>();
+    final List<Kick> kicked = new ArrayList<>();
+    final List<ToldOfKick> toldOfRemoteKick = new ArrayList<>();
     final List<Given> given = new ArrayList<>();
     final List<PrivateDelivery> privateDeliveries = new ArrayList<>();
     final List<AppliedSubject> appliedSubjects = new ArrayList<>();
@@ -227,6 +239,8 @@ final class FMUCFakeRoom implements FMUCRoom
         renamed.clear();
         removed.clear();
         removedForConflict.clear();
+        kicked.clear();
+        toldOfRemoteKick.clear();
         given.clear();
         privateDeliveries.clear();
         appliedSubjects.clear();
@@ -478,6 +492,21 @@ final class FMUCFakeRoom implements FMUCRoom
         byOccupant.remove(occupant);
         removedForConflict.add(occupant);
         events.add("conflict " + entry.nickname);
+    }
+
+    @Override
+    public void kickLocalOccupant(MUCOccupant occupant, String actorNickname, String reason) {
+        final Entry entry = entry(occupant);
+        entries.remove(entry);
+        byOccupant.remove(occupant);
+        kicked.add(new Kick(entry.nickname, actorNickname, reason));
+        events.add("kick " + entry.nickname);
+    }
+
+    @Override
+    public void tellOfRemoteKick(MUCOccupant occupant, JID peer, String actorNickname) {
+        toldOfRemoteKick.add(new ToldOfKick(entry(occupant).nickname, peer, actorNickname));
+        events.add("tell " + entry(occupant).nickname);
     }
 
     @Override

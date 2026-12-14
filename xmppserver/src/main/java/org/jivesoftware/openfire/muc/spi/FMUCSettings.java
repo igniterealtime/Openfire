@@ -98,6 +98,18 @@ record FMUCSettings(Duration joinTimeout, Duration retryInitial, Duration retryM
         FMUCSettings forPeer(@Nonnull String peerDomain);
 
         /**
+         * Returns whether a room carries out a kick that a federated room of a peer announced for one of the room's
+         * own occupants (R87): the room's own setting, else the override for the peer, else the service's default.
+         *
+         * @param roomName the name of the room that received the kick.
+         * @param peerDomain the domain of the group chat service of the room that announced it.
+         * @return true when the kick is carried out; this source answers true, the default.
+         */
+        default boolean carriesOutRemoteKicks(@Nonnull String roomName, @Nonnull String peerDomain) {
+            return true;
+        }
+
+        /**
          * Returns a source that gives every peer the same settings.
          *
          * @param settings the settings for every peer.

@@ -239,14 +239,26 @@ public final class FMUCServiceCoordinator
 
     /**
      * Returns where the rooms of the service find the settings that govern their federations with each peer server:
-     * the service's override for that peer, else the service's default, else the server-wide value (R86). They are
-     * read each time, so that a change takes effect at once.
+     * the service's override for that peer, else the service's default, else the server-wide value (R86); and whether
+     * a room carries out a kick that a federated room announced (R87). They are read each time, so that a change takes
+     * effect at once.
      *
      * @return the source of the settings.
      */
     @Nonnull
     FMUCSettings.Source getSettings() {
-        return serviceSettings::forPeer;
+        return new FMUCSettings.Source() {
+            @Nonnull
+            @Override
+            public FMUCSettings forPeer(@Nonnull final String peerDomain) {
+                return serviceSettings.forPeer(peerDomain);
+            }
+
+            @Override
+            public boolean carriesOutRemoteKicks(@Nonnull final String roomName, @Nonnull final String peerDomain) {
+                return serviceSettings.carriesOutRemoteKicks(roomName, peerDomain);
+            }
+        };
     }
 
     /**
@@ -585,10 +597,33 @@ public final class FMUCServiceCoordinator
      * @param room the room.
      */
     public void roomDestroyed(@Nonnull final MUCRoom room) {
+        // The room's own setting for kicks announced by federated rooms goes with it (R87).
+        final String roomName = room.getName();
+        if (roomName != null && !roomName.isEmpty() && roomName.length() <= FMUCServiceSettings.MAX_ROOM_NAME_LENGTH) {
+            serviceSettings.setRoomRemoteKicks(roomName, null);
+        }
         if (store.get(room.getJID().asBareJID()) == null) {
             return;
         }
         handlerFor(room).stop();
+    }
+
+    /**
+     * Sends a local moderator's kick of an occupant known through another node to that node, and removes the occupant
+     * here, as kicked (R88). The node decides, by its own settings, whether its user leaves it.
+     *
+     * @param room the room.
+     * @param occupant the occupant, known through another node.
+     * @param actorNickname the nickname of the moderator who kicked it.
+     * @param reason the reason that the moderator gave, or null.
+     * @return false when the kick cannot be sent: FMUC is switched off, the occupant is local, or the room is not
+     * federated with the node through which the occupant is known.
+     */
+    public boolean kickRemoteOccupant(@Nonnull final MUCRoom room, @Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason) {
+        if (isOffFor(room)) {
+            return false;
+        }
+        return handlerFor(room).kickRemoteOccupant(occupant, actorNickname, reason);
     }
 
     /**

@@ -437,6 +437,8 @@ public class DefaultAuthProviderScramMechanismsTest
             db.when(DbConnectionManager::getConnection).thenReturn(connection);
             globals.when(() -> JiveGlobals.getBooleanProperty("user.scramHashedPasswordOnly")).thenReturn(false);
             authFactory.when(() -> AuthFactory.canDecryptPassword(anyString())).thenReturn(canDecrypt);
+            // getScramMechanisms acquires this lock before opening a connection (OF-3374); give it a real, uncontended one.
+            authFactory.when(AuthFactory::getPasswordCipherUseLock).thenReturn(new java.util.concurrent.locks.ReentrantLock());
             return new DefaultAuthProvider().getScramMechanisms(username);
         }
     }

@@ -787,8 +787,9 @@ public class RequestingStreamManager extends StreamManager
     {
         synchronized ( this ) {
             abandoned = true;
+            // Under the same lock as the abandonment, so that a resumption that completes in between cannot leave the session to be detached rather than closed.
+            formalClose();
         }
-        formalClose();
     }
 
     /**

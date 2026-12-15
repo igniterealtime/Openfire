@@ -90,7 +90,6 @@ public class MUCServiceFederationServlet extends HttpServlet
     static final String ERROR_RETRY_PEER = "muc.service.federation.error.retry-peer";
     static final String ERROR_DOMAIN = "muc.service.federation.error.domain";
     static final String ERROR_NO_SETTING = "muc.service.federation.error.no-setting";
-    static final String ERROR_TOO_MANY_PEERS = "muc.service.federation.error.too-many-peers";
     static final String ERROR_STRIP = "muc.service.federation.error.strip";
     static final String ERROR_REMOTE_KICKS = "muc.service.federation.error.remote-kicks";
 
@@ -177,9 +176,8 @@ public class MUCServiceFederationServlet extends HttpServlet
             response.sendRedirect(back + "&saved=service");
         } else if (ACTION_SAVE_PEER.equals(action)) {
             final PeerForm form = PeerForm.fromRequest(request::getParameter);
-            if (form.isValid() && !settings.getPeerOverrides().containsKey(form.getDomain())
-                && settings.getPeerOverrides().size() >= FMUCServiceSettings.MAX_PEERS) {
-                form.errors.put(FIELD_PEER_DOMAIN, ERROR_TOO_MANY_PEERS);
+            if (form.timings.getErrors().isEmpty() && isRetryOutOfOrder(form.timings.toDurations(), settings.getServiceDefaults())) {
+                form.timings.errors.put(Timing.RETRY_MAX.name(), ERROR_RETRY);
             }
             if (!form.isValid()) {
                 render(request, response, service, settings, TimingForm.of(settings.getServiceDefaults()), settings.getStrippedPresenceExtensions(), form, Map.of());
@@ -240,7 +238,6 @@ public class MUCServiceFederationServlet extends HttpServlet
         request.setAttribute("peers", PeerRow.all(settings.getPeerOverrides(), settings.getPeerRemoteKicks()));
         request.setAttribute("minSeconds", FMUCServiceSettings.MIN_SECONDS);
         request.setAttribute("maxSeconds", FMUCServiceSettings.MAX_SECONDS);
-        request.setAttribute("maxPeers", FMUCServiceSettings.MAX_PEERS);
         request.setAttribute("maxDomainLength", FMUCServiceSettings.MAX_PEER_DOMAIN_LENGTH);
         request.getRequestDispatcher(VIEW).forward(request, response);
     }

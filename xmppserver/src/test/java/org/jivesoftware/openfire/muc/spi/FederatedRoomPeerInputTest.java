@@ -96,7 +96,7 @@ public class FederatedRoomPeerInputTest
     }
 
     @Test
-    public void testRefusalTextIsKeptShortAndOnOneLine() {
+    public void testRefusalTextIsKeptInFullAndOnOneLine() {
         // Arrange
         h.room.outboundPeer = NORTH;
         h.localJoins("Ada");
@@ -109,7 +109,7 @@ public class FederatedRoomPeerInputTest
         final String cause = h.handler.getOutboundFederation().getLastCause().toString();
         assertAll(
             () -> assertFalse(cause.contains("\n") || cause.contains("\r"), "the reason that a peer gave must not bring line breaks into the log or the admin console: " + cause),
-            () -> assertTrue(cause.length() < 300, "the reason that a peer gave must be cut short, but was " + cause.length() + " characters long"),
+            () -> assertTrue(cause.contains("x".repeat(1000)), "the reason that a peer gave is kept in full: " + cause.length() + " characters"),
             () -> assertTrue(cause.contains("Refused."), "the start of the reason is kept: " + cause));
     }
 
@@ -136,7 +136,7 @@ public class FederatedRoomPeerInputTest
         h.localJoins("Ada");
 
         // Act
-        for (int i = 0; i <= FMUCHandler.MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT; i++) {
+        for (int i = 0; i <= FMUCLimits.HISTORY_IN_ANSWER.property().getDefaultValue(); i++) {
             h.receive(h.peerHistory(NORTH, "Ben", "ben@north.example/desk", "old-" + i, "history " + i, UUID.randomUUID().toString(), START.minusSeconds(7200 - i)));
         }
         h.receive(h.joinSubject(NORTH, "", START.minusSeconds(9000)));
@@ -145,7 +145,7 @@ public class FederatedRoomPeerInputTest
         final java.util.List<String> given = h.room.given.stream().map(g -> g.message().getBody()).collect(java.util.stream.Collectors.toList());
         assertAll(
             () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.handler.getOutboundFederation().getPhase(), "history beyond the cap does not fail the join (R79)"),
-            () -> assertEquals(FMUCHandler.MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT, given.size(), "an answer makes a room that keeps all its history hold no more than the cap"),
+            () -> assertEquals(FMUCLimits.HISTORY_IN_ANSWER.property().getDefaultValue(), given.size(), "an answer makes a room that keeps all its history hold no more than the cap"),
             () -> assertFalse(given.contains("history 0"), "the oldest message beyond the cap is the one discarded"));
     }
 }

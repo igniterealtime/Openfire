@@ -414,7 +414,7 @@ public class FederatedRoomSettingsTest
             () -> assertFalse(FMUCServiceSettings.isValidStrippedPresenceExtensions("{vcard-temp:x:update}"), "an entry with a namespace and no element name is refused"),
             () -> assertFalse(FMUCServiceSettings.isValidStrippedPresenceExtensions("has space"), "a namespace cannot hold spaces"),
             () -> assertFalse(FMUCServiceSettings.isValidStrippedPresenceExtensions("http://jabber.org/protocol/muc#user"), "the room's own elements are never removed, so listing them is refused"),
-            () -> assertFalse(FMUCServiceSettings.isValidStrippedPresenceExtensions("urn:x,".repeat(1000)), "a list longer than the limit is refused"));
+            () -> assertTrue(FMUCServiceSettings.isValidStrippedPresenceExtensions("urn:x,".repeat(1000)), "a list has no limit on its length"));
     }
 
     @Nested

@@ -23,6 +23,7 @@ import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.openfire.muc.spi.FMUCFederation.Phase;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.DisplayName;
@@ -124,6 +125,11 @@ public class FMUCHandlerTest
     public void createHarness() {
         FMUCTestHarness.setFmucEnabledForServer(true);
         h = new FMUCTestHarness();
+    }
+
+    @AfterEach
+    public void restoreOccupantLimit() {
+        org.jivesoftware.util.JiveGlobals.deleteProperty(FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().getKey());
     }
 
     /**
@@ -926,6 +932,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R79")
         public void testPendingAnswerWithMorePresencesThanTheLimitOnRemoteOccupantsFailsTheJoin() {
             // Arrange
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.localJoins("Ada");
 
             // Act
@@ -944,6 +951,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testPendingAnswerMayHoldAsManyPresencesAsTheLimitOnRemoteOccupants() {
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.localJoins("Ada");
 
             for (int i = 0; i < 1000; i++) {
@@ -1531,6 +1539,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testRoomAdmitsAtMostAThousandOccupantsThroughOneNode() {
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.acceptJoinFrom(WEST, "Cy");
 
             for (int i = 0; i < 1005; i++) {
@@ -1544,6 +1553,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R79")
         public void testLimitOnOccupantsThroughOneNodeDoesNotCountOtherNodes() {
             // Arrange
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
             for (int i = 0; i < 999; i++) {
@@ -2964,6 +2974,27 @@ public class FMUCHandlerTest
 
             // Assert
             assertEquals(List.of("never held"), bodiesGivenToRoom(), "a message that the room accepted no later than the oldest it has forgotten may be one it delivered, so it is not delivered again; a later one that it never held is: " + h.room.events);
+        }
+
+        @Test
+        @Tag("fmuc-R28")
+        public void testMessageThatLeftTheMemoryIsNotDeliveredAgainWhenTheSendersClockIsAhead() {
+            // Arrange: WEST's clock runs thirty seconds ahead of this server's, within what R49 allows. Its first
+            // message is accepted here at 'first', and WEST dates it 'first' plus thirty seconds in its own history.
+            final String cy = h.acceptJoinFrom(WEST, "Cy");
+            final Instant first = h.now();
+            final String firstOrigin = UUID.randomUUID().toString();
+            for (int i = 0; i <= 1000; i++) {
+                h.receive(h.peerMessage(WEST, "Cy", cy, "m-" + i, "message " + i, i == 0 ? firstOrigin : UUID.randomUUID().toString()));
+                h.clock.advance(Duration.ofSeconds(1));
+            }
+            h.forget();
+
+            // Act: the first message, which has left the memory of the last 1000, comes back as history.
+            h.receive(h.peerHistory(WEST, "Cy", cy, "m-0", "message 0", firstOrigin, first.plusSeconds(30)));
+
+            // Assert
+            assertEquals(List.of(), bodiesGivenToRoom(), "a message that the room has forgotten, dated by a sender whose clock is ahead within what the room allows, may be one it delivered, so it is not delivered again: " + h.room.events);
         }
 
         @Test
@@ -6128,7 +6159,16 @@ public class FMUCHandlerTest
          * @return the harness, of which what was sent before the catch-up is forgotten.
          */
         private FMUCTestHarness pacedWithACatchUpUnderWay() {
-            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            final int bound = FMUCLimits.QUEUE_BOUND.property().getDefaultValue();
+            return pacedWithACatchUpUnderWay(() -> bound);
+        }
+
+        /**
+         * As {@link #pacedWithACatchUpUnderWay()}, with a sender that holds as many stanzas as the given bound says
+         * each time a stanza is queued.
+         */
+        private FMUCTestHarness pacedWithACatchUpUnderWay(java.util.function.IntSupplier queueBound) {
+            final FMUCTestHarness paced = new FMUCTestHarness(8, queueBound);
             paced.room.historyLimit = 50;
             final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
             paced.clock.advance(Duration.ofSeconds(10));
@@ -6217,12 +6257,86 @@ public class FMUCHandlerTest
                 () -> assertEquals(1, paced.endNoticesTo(NORTH).size(), "the end notice is written at once: " + describe(paced.sentTo(NORTH))));
         }
 
+        /**
+         * A joined room whose answer to WEST fills what the sender holds for WEST's server, without a stanza of it
+         * being refused.
+         */
+        private FMUCTestHarness joinedWithAnAnswerThatFillsTheSender() {
+            final FMUCTestHarness full = new FMUCTestHarness(2, 2);
+            for (int i = 0; i < 3; i++) {
+                full.addLocalOccupant("Local" + i, "");
+            }
+            full.room.permittedNodes.add(WEST);
+            full.receive(full.joinRequest(WEST, "Wes", "wes@west.example/phone"));
+            assertTrue(full.transmitter.backlog(WEST.getDomain()).isFull() && full.transmitter.backlog(WEST.getDomain()).refused() == 0,
+                "scenario: the sender must hold as many stanzas for WEST's server as it may, and have refused none: " + full.transmitter.backlog(WEST.getDomain()));
+            full.forget();
+            return full;
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testEndNoticeIsSentWhenTheAnswerThatTheFederationEndsFillsTheSender() {
+            // Arrange
+            final FMUCTestHarness full = joinedWithAnAnswerThatFillsTheSender();
+
+            // Act: the room is taken off the list of permitted rooms.
+            full.room.permittedNodes.remove(WEST);
+            full.handler.applyConfigurationChanges();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, full.endNoticesTo(WEST).size(), "the stale answer makes way for the end notice, which is sent: " + describe(full.sentTo(WEST))),
+                () -> assertEquals(0, full.transmitter.backlog(WEST.getDomain()).refused(), "the sender refuses nothing"));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testEndNoticeIsSentWhenARoomIsDestroyedWhileItsAnswerFillsTheSender() {
+            // Arrange
+            final FMUCTestHarness full = joinedWithAnAnswerThatFillsTheSender();
+
+            // Act
+            full.handler.stop();
+
+            // Assert
+            assertAll(
+                () -> assertEquals(1, full.endNoticesTo(WEST).size(), "the stale answer makes way for the end notice, which is sent: " + describe(full.sentTo(WEST))),
+                () -> assertEquals(0, full.transmitter.backlog(WEST.getDomain()).refused(), "the sender refuses nothing"));
+        }
+
+        @Test
+        @Tag("fmuc-R51")
+        @Tag("fmuc-R82")
+        public void testLeavesAndEndNoticeAreSentWhenTheCatchUpThatTheFederationEndsFillsTheSender() {
+            // Arrange: a joining room whose catch-up is paced; the sender holds no more than what is left of it.
+            final int[] bound = { FMUCLimits.QUEUE_BOUND.property().getDefaultValue() };
+            final FMUCTestHarness full = pacedWithACatchUpUnderWay(() -> bound[0]);
+            bound[0] = full.transmitter.backlog(NORTH.getDomain()).queued();
+            assertTrue(full.transmitter.backlog(NORTH.getDomain()).isFull(), "scenario: the sender must hold as many stanzas for NORTH's server as it may: " + full.transmitter.backlog(NORTH.getDomain()));
+            final long refusedBefore = full.transmitter.backlog(NORTH.getDomain()).refused();
+            full.forget();
+
+            // Act: the outbound peer is cleared.
+            full.room.outboundPeer = null;
+            full.handler.applyConfigurationChanges();
+
+            // Assert
+            final List<Presence> toNorth = full.presencesTo(NORTH);
+            assertAll(
+                () -> assertEquals(1, full.endNoticesTo(NORTH).size(), "the stale catch-up makes way for the end notice, which is sent: " + describe(full.sentTo(NORTH))),
+                () -> assertTrue(toNorth.size() >= 2 && toNorth.get(0).getType() == Presence.Type.unavailable, "the leave of the contributed occupant is sent ahead of the end notice: " + describe(toNorth)),
+                () -> assertEquals(refusedBefore, full.transmitter.backlog(NORTH.getDomain()).refused(), "the sender refuses nothing more"));
+        }
+
         @Test
         @Tag("fmuc-R51")
         @Tag("fmuc-R82")
         public void testJoinAnswerThatIsNotYetSentIsDiscardedWhenTheJoinedSideEndsTheFederation() {
             // Arrange: a joined room whose answer of twenty occupants is paced.
-            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
             for (int i = 1; i <= 20; i++) {
                 paced.localJoins("Local" + i);
             }
@@ -6246,7 +6360,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R82")
         public void testRepairsLeftForThePeerAreDiscardedBeforeANewJoinRequest() {
             // Arrange: repair stanzas of the room to the room that it is about to join are left queued behind a window.
-            final FMUCTestHarness paced = new FMUCTestHarness(2, FMUCPeerTransmit.QUEUE_BOUND);
+            final FMUCTestHarness paced = new FMUCTestHarness(2, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
             for (int i = 1; i <= 5; i++) {
                 paced.transmitter.submit(message("<message type='groupchat' from='" + ROOM + "/Zoe' to='" + NORTH + "' id='stale-" + i + "'><body>stale " + i + "</body></message>"), FMUCPeerTransmit.Traffic.CATCH_UP);
             }

@@ -15,16 +15,21 @@
  */
 package org.jivesoftware.openfire.muc.spi;
 
+import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
+import org.xmpp.packet.PacketError;
 import org.xmpp.packet.Presence;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.NORTH;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
@@ -107,6 +112,50 @@ public class FederatedRoomNonFmucPeerTest
             () -> assertEquals(1, warnings.size(), "one warning is logged: " + warnings),
             () -> assertEquals(FMUCFederation.Phase.NOT_FEDERATED, outboundPhase(), "the room is not federated"),
             () -> assertEquals(FMUCCause.PEER_WITHOUT_FMUC, h.handler.getOutboundFederation().getLastCause(), "the Federation page shows why"));
+    }
+
+    @Test
+    public void ordinaryMucAnswerToARejoinRemovesTheOccupantsKeptFromTheFederation() {
+        // Arrange: federated with NORTH, which listed Ben; the link fails, and the room asks to join again while Ben is
+        // kept listed until the link deadline.
+        final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", "ben@north.example/desk", ""));
+        h.localSays(ada, "m1", "Hello");
+        h.returnUndelivered(h.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        h.forget();
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().linkTimeout());
+        assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the room must ask to join again within the link timeout: " + describe(h.sent()));
+        assertTrue(h.room.removed.isEmpty(), "scenario: Ben is kept listed while the room asks to join again");
+
+        // Act: the server of NORTH no longer implements FMUC.
+        h.handler.processStanzaWithoutFmuc(parse(ordinarySelfPresence()));
+
+        // Assert
+        assertEquals(List.of("Ben"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()),
+            "the occupants kept listed from the federation must be removed, as no link deadline will remove them");
+    }
+
+    @Test
+    public void ordinaryLeaveThatTheSenderRefusedIsSentLater() {
+        // Arrange: the sender refuses every stanza when the room finds that the peer took its request for an ordinary join.
+        final AtomicInteger bound = new AtomicInteger(100);
+        h = new FMUCTestHarness(bound::get);
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+        h.forget();
+        bound.set(0);
+        h.handler.processStanzaWithoutFmuc(parse(ordinarySelfPresence()));
+        assertTrue(h.presencesTo(NORTH).isEmpty(), "scenario: the sender must have refused the leave: " + describe(h.sent()));
+
+        // Act
+        bound.set(100);
+        h.elapse(Duration.ofSeconds(5));
+
+        // Assert
+        final List<Presence> sent = h.presencesTo(NORTH);
+        assertAll(
+            () -> assertEquals(1, sent.size(), "the room must leave the room that took its request for an ordinary join: " + describe(h.sent())),
+            () -> assertEquals(Presence.Type.unavailable, sent.get(0).getType(), "it leaves with an unavailable presence"),
+            () -> assertEquals(0, h.joinRequestsTo(NORTH).size(), "it does not ask to join again"));
     }
 
     @Test

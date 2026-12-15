@@ -57,11 +57,11 @@ public class MUCFederationDropLogTest
     {
         final FMUCDropLog log = new FMUCDropLog();
 
-        for (int i = 0; i < FMUCDropLog.MAX_DOMAINS + 50; i++) {
+        for (int i = 0; i < FMUCLimits.SERVERS_REMEMBERED.property().getDefaultValue() + 50; i++) {
             log.shouldWarn("domain" + i + ".example", T0);
         }
 
-        assertEquals(FMUCDropLog.MAX_DOMAINS, log.size(), "no more than " + FMUCDropLog.MAX_DOMAINS + " domains are remembered");
+        assertEquals(FMUCLimits.SERVERS_REMEMBERED.property().getDefaultValue(), log.size(), "no more than " + FMUCLimits.SERVERS_REMEMBERED.property().getDefaultValue() + " domains are remembered");
         assertTrue(log.shouldWarn("domain0.example", T0.plusSeconds(1)), "the domain used least recently is forgotten first, and is warned about again");
     }
 

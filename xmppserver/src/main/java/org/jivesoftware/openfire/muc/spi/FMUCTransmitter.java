@@ -37,6 +37,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -88,8 +89,8 @@ final class FMUCTransmitter
     private final FMUCOutbox outbox;
     private final Clock clock;
     private final FMUCSettings.Source settings;
-    private final int windowSize;
-    private final int queueBound;
+    private final IntSupplier windowSize;
+    private final IntSupplier queueBound;
 
     /**
      * The prefix of the name of the thread, which names the service; null when the caller gave an executor.
@@ -137,12 +138,6 @@ final class FMUCTransmitter
     private final Map<String, Instant> windowPings = new ConcurrentHashMap<>();
 
     /**
-     * How many peer servers are remembered at most. Any server that may open a connection can
-     * send a ping, so the number is bounded; a service federates with far fewer servers than this.
-     */
-    private static final int MAX_PEERS_REMEMBERED = 1000;
-
-    /**
      * Says whether a room of the service has a federation with a room on a domain, so that progress is remembered
      * for the links to those domains only. Everything is a peer until {@link #recordLinkProgressOnlyFor(Predicate)}
      * says otherwise.
@@ -182,8 +177,8 @@ final class FMUCTransmitter
         this.outbox = outbox;
         this.clock = clock;
         this.settings = settings;
-        this.windowSize = FMUCPeerTransmit.WINDOW_SIZE;
-        this.queueBound = FMUCPeerTransmit.QUEUE_BOUND;
+        this.windowSize = FMUCLimits.WINDOW_SIZE::get;
+        this.queueBound = FMUCLimits.QUEUE_BOUND::get;
         this.threadNamePrefix = THREAD_NAME_PREFIX + serviceName + "-";
         this.givenExecutor = null;
     }
@@ -217,6 +212,23 @@ final class FMUCTransmitter
      * @param queueBound how many stanzas may wait for a peer server at most.
      */
     FMUCTransmitter( @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, @Nonnull final Executor executor, final int windowSize, final int queueBound )
+    {
+        this( outbox, clock, settings, executor, () -> windowSize, () -> queueBound );
+    }
+
+    /**
+     * Creates a sender whose writing is run by the given executor, as
+     * {@link #FMUCTransmitter(FMUCOutbox, Clock, FMUCSettings.Source, Executor, int, int)} does, with a window and a
+     * bound that are read each time they apply, so that a change takes effect at once.
+     *
+     * @param outbox writes a stanza.
+     * @param clock the source of the current time.
+     * @param settings the source of the settings for each peer server, of which the probe timeout is used.
+     * @param executor runs the task that writes what may be written.
+     * @param windowSize how many repair stanzas are written to a peer server before a probe must be answered.
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTransmitter( @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, @Nonnull final Executor executor, @Nonnull final IntSupplier windowSize, @Nonnull final IntSupplier queueBound )
     {
         this.outbox = outbox;
         this.clock = clock;
@@ -371,8 +383,12 @@ final class FMUCTransmitter
     }
 
     /**
-     * Records that repair traffic moved on the link to a peer server now. The peer servers that are remembered are
-     * bounded: when there are too many, those not seen for a day (longer than any timeout) are forgotten, and a server
+     * Records that repair traffic moved on the link to a peer server now. Any server that may open a connection can
+     * send a ping, so nothing is recorded for a domain on which no room of the service has a federation
+     * ({@link #recordLinkProgressOnlyFor(Predicate)}): no room measures a deadline from it, and many such domains
+     * would otherwise take the place of the peer servers. The peer servers that are remembered are bounded as well, by
+     * {@link FMUCLimits#SERVERS_REMEMBERED}: when
+     * there are too many, those not seen for a day (longer than any timeout) are forgotten, and a server
      * that is new is remembered only if that made room.
      *
      * @param linkProgress where the progress is recorded: the confirmations or the pings.
@@ -385,9 +401,10 @@ final class FMUCTransmitter
             return;
         }
         final Instant now = clock.instant();
-        if ( linkProgress.size() >= MAX_PEERS_REMEMBERED && !linkProgress.containsKey( peerDomain ) ) {
+        final int limit = FMUCLimits.SERVERS_REMEMBERED.get();
+        if ( linkProgress.size() >= limit && !linkProgress.containsKey( peerDomain ) ) {
             linkProgress.values().removeIf( seen -> seen.isBefore( now.minus( FMUCSettings.MAX_DURATION ) ) );
-            if ( linkProgress.size() >= MAX_PEERS_REMEMBERED ) {
+            if ( linkProgress.size() >= limit ) {
                 return;
             }
         }
@@ -449,7 +466,7 @@ final class FMUCTransmitter
     FMUCPeerTransmit.Backlog backlog( @Nonnull final String peerDomain )
     {
         final FMUCPeerTransmit transmit = transmits.get( peerDomain );
-        return transmit != null ? transmit.backlog() : new FMUCPeerTransmit.Backlog( 0, 0, queueBound, false, 0 );
+        return transmit != null ? transmit.backlog() : new FMUCPeerTransmit.Backlog( 0, 0, queueBound.getAsInt(), false, 0 );
     }
 
     /**

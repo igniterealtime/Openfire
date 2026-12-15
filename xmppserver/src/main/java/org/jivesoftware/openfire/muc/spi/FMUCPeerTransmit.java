@@ -31,6 +31,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -79,27 +80,6 @@ final class FMUCPeerTransmit
      * FMUC cover what this part logs.
      */
     private static final Logger Log = LoggerFactory.getLogger( FMUCHandler.class );
-
-    /**
-     * How many repair stanzas are written to a peer server before a probe must be answered. A relayed presence or
-     * message is about 700 bytes on the wire, so a window is about 6 KB: under a second of a 64 kbit/s link, which is
-     * the longest that a live stanza waits behind repair traffic already written, and about twenty seconds of a
-     * 2.4 kbit/s link. The window has to cross the slowest link well within the probe timeout (thirty seconds by
-     * default): the confirmation of a window is the progress from which the deadlines of the link are measured while
-     * a repair is under way (see FMUCLinkSupervisor), so a window that takes longer than the timeout looks like a link
-     * that has failed. A smaller window costs a round trip of the link more often: with 8, the answer to a join of a
-     * room with fifty occupants and fifty messages of history costs thirteen round trips.
-     */
-    static final int WINDOW_SIZE = 8;
-
-    /**
-     * How many stanzas wait for one peer server at most. Live traffic is written as soon as it is handed over, so what
-     * waits is repair traffic and the live traffic behind it: at most one join answer for each peer room (the room's
-     * occupants, the history that the peer asked for, and the subject), and a catch-up. Ten thousand stanzas hold the
-     * answers of a hundred rooms with fifty occupants and fifty messages of history each, and are about 7 MB of memory
-     * for one peer server when full. A peer that confirms no window cannot make the queue grow beyond this.
-     */
-    static final int QUEUE_BOUND = 10_000;
 
     /**
      * The prefix of the id of every probe that follows a window, by which its answer is recognised.
@@ -188,8 +168,8 @@ final class FMUCPeerTransmit
     private final FMUCOutbox outbox;
     private final Clock clock;
     private final FMUCSettings.Source settings;
-    private final int windowSize;
-    private final int queueBound;
+    private final IntSupplier windowSize;
+    private final IntSupplier queueBound;
 
     /**
      * Live stanzas that may be written at once, in order. Guarded by this.
@@ -266,11 +246,12 @@ final class FMUCPeerTransmit
      */
     FMUCPeerTransmit( @Nonnull final String peerDomain, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final Supplier<FMUCSettings> settings, final int windowSize, final int queueBound )
     {
-        this( peerDomain, outbox, clock, FMUCSettings.Source.same( settings ), windowSize, queueBound );
+        this( peerDomain, outbox, clock, FMUCSettings.Source.same( settings ), () -> windowSize, () -> queueBound );
     }
 
     /**
-     * Creates the scheduler for one peer server, whose probe timeout is the one resolved for that server (R86).
+     * Creates the scheduler for one peer server, whose probe timeout is the one resolved for that server (R86), with a
+     * fixed window and bound.
      *
      * @param peerDomain the domain of the peer's group chat service, to which every stanza handed to this scheduler is
      * addressed.
@@ -281,6 +262,23 @@ final class FMUCPeerTransmit
      * @param queueBound how many stanzas may wait at most.
      */
     FMUCPeerTransmit( @Nonnull final String peerDomain, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, final int windowSize, final int queueBound )
+    {
+        this( peerDomain, outbox, clock, settings, () -> windowSize, () -> queueBound );
+    }
+
+    /**
+     * Creates the scheduler for one peer server, whose probe timeout is the one resolved for that server (R86).
+     *
+     * @param peerDomain the domain of the peer's group chat service, to which every stanza handed to this scheduler is
+     * addressed.
+     * @param outbox writes a stanza.
+     * @param clock the source of the current time.
+     * @param settings the source of the settings for each peer, of which the probe timeout is used.
+     * @param windowSize how many repair stanzas are written before a probe must be answered, read each time a window
+     * is counted, so that a change takes effect at once.
+     * @param queueBound how many stanzas may wait at most, read each time a stanza is queued.
+     */
+    FMUCPeerTransmit( @Nonnull final String peerDomain, @Nonnull final FMUCOutbox outbox, @Nonnull final Clock clock, @Nonnull final FMUCSettings.Source settings, @Nonnull final IntSupplier windowSize, @Nonnull final IntSupplier queueBound )
     {
         this.peerDomain = peerDomain;
         this.outbox = outbox;
@@ -300,7 +298,7 @@ final class FMUCPeerTransmit
      */
     synchronized boolean submit( @Nonnull final Packet stanza, @Nonnull final Traffic traffic )
     {
-        if ( queued >= queueBound ) {
+        if ( queued >= queueBound.getAsInt() ) {
             refused++;
             if ( !fullLogged ) {
                 fullLogged = true;
@@ -399,7 +397,7 @@ final class FMUCPeerTransmit
             // A repair of the room pair that starts later takes its place behind the repairs that started before it.
             repairs.remove( new Pair( room.asBareJID(), peerRoom.asBareJID() ) );
         }
-        if ( queued < queueBound ) {
+        if ( queued < queueBound.getAsInt() ) {
             fullLogged = false;
         }
         if ( dropped > 0 ) {
@@ -474,7 +472,7 @@ final class FMUCPeerTransmit
     @Nonnull
     synchronized Backlog backlog()
     {
-        return new Backlog( queued, queuedRepairs, queueBound, outstandingProbe != null, refused );
+        return new Backlog( queued, queuedRepairs, queueBound.getAsInt(), outstandingProbe != null, refused );
     }
 
     /**
@@ -631,7 +629,7 @@ final class FMUCPeerTransmit
             // forgotten meanwhile (isIdle).
             writtenInWindow = 0;
         }
-        if ( writtenInWindow >= windowSize && localService != null ) {
+        if ( writtenInWindow >= windowSize.getAsInt() && localService != null ) {
             outstandingProbe = WINDOW_PROBE_ID_PREFIX + UUID.randomUUID();
             final Duration probeTimeout = settings.forPeer( peerDomain ).probeTimeout();
             probeDeadline = now.plus( probeTimeout );
@@ -664,7 +662,7 @@ final class FMUCPeerTransmit
         if ( repair ) {
             queuedRepairs--;
         }
-        if ( queued < queueBound ) {
+        if ( queued < queueBound.getAsInt() ) {
             fullLogged = false;
         }
     }

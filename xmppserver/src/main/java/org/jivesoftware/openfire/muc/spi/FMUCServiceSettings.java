@@ -114,16 +114,6 @@ public final class FMUCServiceSettings
      */
     public static final int MAX_PEER_DOMAIN_LENGTH = MAX_PROPERTY_NAME_LENGTH - PEER_PREFIX.length();
 
-    /**
-     * The most peers for which one service keeps overrides. Each is a service property, which every node loads with the
-     * service.
-     */
-    public static final int MAX_PEERS = 200;
-
-    /**
-     * The longest list of presence extensions that a service leaves out of what it relays (R85).
-     */
-    public static final int MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH = 2000;
 
     /**
      * The shortest duration a setting can be given, in seconds: deadlines are acted on once a second.
@@ -524,8 +514,7 @@ public final class FMUCServiceSettings
      *
      * @param peerDomain the domain of the peer, as {@link #normalisePeerDomain(String)} returns it.
      * @param overrides the overrides, each a whole number of seconds from the setting's minimum ({@link Timing#getMinSeconds()}) to {@link #MAX_SECONDS}.
-     * @throws IllegalArgumentException when the domain cannot be stored, a duration is out of bounds, or the service
-     * already has overrides for {@link #MAX_PEERS} other peers.
+     * @throws IllegalArgumentException when the domain cannot be stored, or a duration is out of bounds.
      */
     public void setPeerOverride(@Nonnull final String peerDomain, @Nonnull final Map<Timing, Duration> overrides) {
         final String stored = store.get(PEER_PREFIX + peerDomain);
@@ -541,8 +530,7 @@ public final class FMUCServiceSettings
      * @param overrides the overrides, each a whole number of seconds from the setting's minimum ({@link Timing#getMinSeconds()}) to {@link #MAX_SECONDS}.
      * @param remoteKicks whether kicks announced by the peer's rooms are carried out, or null to leave that to the
      * service's default.
-     * @throws IllegalArgumentException when the domain cannot be stored, a duration is out of bounds, or the service
-     * already has overrides for {@link #MAX_PEERS} other peers.
+     * @throws IllegalArgumentException when the domain cannot be stored, or a duration is out of bounds.
      */
     public void setPeerOverride(@Nonnull final String peerDomain, @Nonnull final Map<Timing, Duration> overrides, @Nullable final Boolean remoteKicks) {
         final String domain = normalisePeerDomain(peerDomain);
@@ -555,9 +543,6 @@ public final class FMUCServiceSettings
         }
         overrides.forEach(FMUCServiceSettings::checkDuration);
         final String name = PEER_PREFIX + domain;
-        if (store.get(name) == null && store.names().stream().filter(n -> n.startsWith(PEER_PREFIX)).count() >= MAX_PEERS) {
-            throw new IllegalArgumentException("The service already has overrides for " + MAX_PEERS + " peers.");
-        }
         final StringBuilder value = new StringBuilder();
         for (final Timing timing : Timing.values()) {
             final Duration duration = overrides.get(timing);
@@ -651,20 +636,20 @@ public final class FMUCServiceSettings
     }
 
     /**
-     * Returns the list of presence extensions that the service's rooms leave out of the presence they relay to a peer
-     * (R85).
+     * Returns the list of presence extensions that federated rooms leave out of the presence they relay to a peer
+     * (R85). The list is server-wide: it applies to the rooms of every group chat service of this server.
      *
      * @return the list, or an empty string when nothing is left out.
      */
     @Nonnull
     public String getStrippedPresenceExtensions() {
-        final String value = store.get(FMUCStanzas.STRIPPED_PRESENCE_EXTENSIONS_PROPERTY);
-        return value == null ? "" : value;
+        return FMUCStanzas.strippedPresenceExtensions();
     }
 
     /**
-     * Sets the list of presence extensions that the service's rooms leave out of the presence they relay to a peer
-     * (R85). An empty list removes the property, so that nothing is left out.
+     * Sets the list of presence extensions that federated rooms leave out of the presence they relay to a peer (R85).
+     * The list is server-wide: it applies to the rooms of every group chat service of this server. An empty list removes
+     * the property, so that nothing is left out.
      *
      * @param list the list, which {@link #isValidStrippedPresenceExtensions(String)} accepts.
      * @throws IllegalArgumentException when the list is not valid.
@@ -673,15 +658,7 @@ public final class FMUCServiceSettings
         if (!isValidStrippedPresenceExtensions(list)) {
             throw new IllegalArgumentException("Not a valid list of presence extensions.");
         }
-        final String normalised = String.join(",", entries(list));
-        final String name = FMUCStanzas.STRIPPED_PRESENCE_EXTENSIONS_PROPERTY;
-        if (normalised.isEmpty()) {
-            if (store.get(name) != null) {
-                store.delete(name);
-            }
-        } else if (!normalised.equals(store.get(name))) {
-            store.set(name, normalised);
-        }
+        FMUCStanzas.setStrippedPresenceExtensions(entries(list));
     }
 
     // ================================================================================================================
@@ -717,7 +694,7 @@ public final class FMUCServiceSettings
     /**
      * Returns whether a list of presence extensions can be stored (R85): entries separated by commas, each the namespace
      * of an extension or {@code {namespace}name}, none of them the namespace of the room's own elements or of the
-     * federation (which are never removed), and no longer than {@link #MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH}. An
+     * federation (which are never removed). There is no limit on its length. An
      * empty list is valid.
      *
      * @param list the list, as an administrator entered it.
@@ -725,9 +702,6 @@ public final class FMUCServiceSettings
      */
     public static boolean isValidStrippedPresenceExtensions(@Nullable final String list) {
         if (list == null) {
-            return false;
-        }
-        if (list.length() > MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH) {
             return false;
         }
         for (final String entry : entries(list)) {

@@ -28,6 +28,7 @@ import org.xmpp.packet.Presence;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -421,8 +422,9 @@ class FMUCSynchroniser
                 break;
             case PRESENCE_AVAILABLE:
                 pending.presences.put( parsed.author(), (Presence) stanza );
-                if ( pending.presences.size() > FMUCHandler.MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
-                    discardAnswer( outbound, FMUCCause.tooManyOccupants( FMUCHandler.MAX_OCCUPANTS_THROUGH_ONE_NODE ) );
+                final int occupantLimit = FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.get();
+                if ( pending.presences.size() > occupantLimit ) {
+                    discardAnswer( outbound, FMUCCause.tooManyOccupants( occupantLimit ) );
                 }
                 break;
             case PRESENCE_UNAVAILABLE:
@@ -495,7 +497,7 @@ class FMUCSynchroniser
     /**
      * Returns the number of history messages that the room asks for in a join request (R7), which is also the most that
      * the answer to it may make the room hold (R79): the number that the room's history keeps, at most
-     * {@link FMUCHandler#MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT} when it keeps all, and zero when it keeps none.
+     * {@link FMUCLimits#HISTORY_IN_ANSWER} when it keeps all, and zero when it keeps none.
      *
      * @return the number of history messages.
      */
@@ -505,7 +507,7 @@ class FMUCSynchroniser
         if ( keeps <= 0 ) {
             return 0;
         }
-        return Math.min( keeps, FMUCHandler.MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT );
+        return Math.min( keeps, FMUCLimits.HISTORY_IN_ANSWER.get() );
     }
 
     /**
@@ -539,8 +541,9 @@ class FMUCSynchroniser
     private void hold( @Nonnull final FMUCFederation outbound, @Nonnull final FMUCState.PendingAnswer pending, @Nonnull final Packet stanza )
     {
         pending.held.add( stanza );
-        if ( pending.held.size() > FMUCHandler.MAX_HELD_DURING_JOIN ) {
-            discardAnswer( outbound, FMUCCause.tooManyLiveStanzas( FMUCHandler.MAX_HELD_DURING_JOIN ) );
+        final int limit = FMUCLimits.HELD_DURING_JOIN.get();
+        if ( pending.held.size() > limit ) {
+            discardAnswer( outbound, FMUCCause.tooManyLiveStanzas( limit ) );
         }
     }
 
@@ -566,8 +569,8 @@ class FMUCSynchroniser
      */
     private void refused( @Nonnull final FMUCFederation outbound, @Nullable final String peerText )
     {
-        // The text is the peer's: keep it short and free of line breaks before it is logged or kept.
-        final String text = FMUCStanzas.printable( peerText, FMUCHandler.MAX_PEER_TEXT_LENGTH );
+        // The text is the peer's: keep it free of line breaks before it is logged or kept.
+        final String text = FMUCStanzas.printable( peerText );
         Log.info( "(room: '{}'): The room '{}' refused the join request: {}", room.getJID(), outbound.getPeer(), text );
         joinRefused( outbound, FMUCCause.refused( text ) );
     }
@@ -724,7 +727,7 @@ class FMUCSynchroniser
             // R49's aim: a peer cannot fix the subject by dating it in the future, which would make every later live
             // change look older here and travel down to the rooms that join this one. The text is adopted all the same
             // (R34), with the time it arrived.
-            Log.debug( "(room: '{}'): The subject of the answer of '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), peer, setAt, FMUCHandler.MAX_CLOCK_AHEAD );
+            Log.debug( "(room: '{}'): The subject of the answer of '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), peer, setAt, FMUCLimits.MAX_CLOCK_AHEAD.get() );
             setAt = now;
         }
         // A subject that the room already shows is not shown again: after a join that re-establishes a federation the

@@ -274,7 +274,7 @@ class FMUCPrivateMessages
 
     /**
      * Remembers a private message that the room relays to a node, so that an error that the node returns for it can be
-     * given to its sender (R31). The oldest are forgotten first once {@link FMUCRoomLocalState#MAX_RELAYED_PRIVATE_MESSAGES}
+     * given to its sender (R31). The oldest are forgotten first once {@link FMUCLimits#REMEMBERED_MESSAGES}
      * are remembered.
      *
      * @param node the bare address of the node that it is sent to.
@@ -285,7 +285,8 @@ class FMUCPrivateMessages
     private void relayed( @Nonnull final JID node, @Nonnull final String nickname, @Nonnull final MUCOccupant sender, @Nullable final String id )
     {
         forgetExpiredRelays();
-        while ( local.relayedPrivateMessages.size() >= FMUCRoomLocalState.MAX_RELAYED_PRIVATE_MESSAGES ) {
+        final int limit = FMUCLimits.REMEMBERED_MESSAGES.get();
+        while ( local.relayedPrivateMessages.size() >= limit ) {
             local.relayedPrivateMessages.removeFirst();
         }
         local.relayedPrivateMessages.addLast( new FMUCRoomLocalState.RelayedPrivateMessage( node, nickname, sender.getUserAddress(), sender.getFmucNode(), sender.getNickname(), id, clock.instant() ) );

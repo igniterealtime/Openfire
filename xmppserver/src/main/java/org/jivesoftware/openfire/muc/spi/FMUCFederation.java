@@ -748,9 +748,9 @@ final class FMUCFederation implements Serializable
      * @param stampOrNull the timestamp that the peer put on the stanza, or null.
      */
     void applied(Instant now, Instant stampOrNull) {
-        // A timestamp more than the minute of R49 ahead of this server's clock is not kept: it would stay the latest for
+        // A timestamp further ahead of this server's clock than R49 allows (FMUCLimits.MAX_CLOCK_AHEAD) is not kept: it would stay the latest for
         // good, and every later join would ask for history since a time that has not come (R62).
-        if (stampOrNull != null && !stampOrNull.isAfter(now.plus(FMUCHandler.MAX_CLOCK_AHEAD))
+        if (stampOrNull != null && !FMUCPeerPolicy.isTooFarAhead(stampOrNull, now)
             && (latestStamp == null || stampOrNull.isAfter(latestStamp))) {
             latestStamp = stampOrNull;
         }

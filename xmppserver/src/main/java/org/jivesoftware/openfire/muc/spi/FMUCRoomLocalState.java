@@ -16,8 +16,8 @@
 package org.jivesoftware.openfire.muc.spi;
 
 import org.xmpp.packet.JID;
-
 import org.xmpp.packet.Presence;
+
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -148,11 +148,6 @@ final class FMUCRoomLocalState
      * @param sentAt when it was sent.
      */
     record RelayedPrivateMessage(JID node, String nickname, JID sender, JID senderNode, String senderNickname, String id, Instant sentAt) {}
-
-    /**
-     * The most private messages that are remembered as relayed; the oldest is forgotten first.
-     */
-    static final int MAX_RELAYED_PRIVATE_MESSAGES = 1000;
 
     /**
      * The private messages that the room relayed to a node, oldest first, so that an error that a node returns for one

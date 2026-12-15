@@ -20,6 +20,7 @@ import org.dom4j.QName;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.HistoryRequest;
 import org.jivesoftware.openfire.muc.Role;
+import org.jivesoftware.util.JiveGlobals;
 import org.jivesoftware.util.SAXReaderUtil;
 import org.jivesoftware.util.XMPPDateTimeFormat;
 import org.slf4j.Logger;
@@ -413,18 +414,27 @@ final class FMUCStanzas
 
     /**
      * Returns text that another node supplied in a form that is safe to log and to keep: control characters (line
-     * breaks among them, which would let the text forge log lines) are replaced by spaces, and text longer than the
-     * given length is cut short.
+     * breaks among them, which would let the text forge log lines) are replaced by spaces. The text is kept in full.
      *
      * @param text the text, or null.
-     * @param maxLength the largest number of characters to keep.
      * @return the safe text, or null when there was none.
+     */
+    static String printable(final String text) {
+        return printable(text, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Returns text with its control characters and line separators replaced by spaces, cut to the given length.
+     *
+     * @param text the text, or null.
+     * @param maxLength the most characters kept.
+     * @return the text, or null.
      */
     static String printable(final String text, final int maxLength) {
         if (text == null) {
             return null;
         }
-        final StringBuilder result = new StringBuilder(Math.min(text.length(), maxLength + 1));
+        final StringBuilder result = new StringBuilder(Math.min(text.length(), maxLength) + 3);
         for (int i = 0; i < text.length() && result.length() < maxLength; i++) {
             final char c = text.charAt(i);
             result.append(Character.isISOControl(c) || c == LINE_SEPARATOR || c == PARAGRAPH_SEPARATOR ? ' ' : c);
@@ -853,10 +863,37 @@ final class FMUCStanzas
     }
 
     /**
-     * The name of the service property that lists the presence extensions that are removed from the presence a room of
-     * the service relays to a peer (R85).
+     * The name of the server-wide property that lists the presence extensions that are removed from the presence a
+     * federated room relays to a peer (R85). Each entry is stored as a value of its own, with the multi-value property
+     * support of JiveGlobals, so that the list has no limit on its length.
      */
-    static final String STRIPPED_PRESENCE_EXTENSIONS_PROPERTY = "fmuc.relay.presence.strip";
+    static final String STRIPPED_PRESENCE_EXTENSIONS_PROPERTY = "xmpp.muc.room.fmuc.relay.presence.strip";
+
+    /**
+     * Returns the server-wide list of the presence extensions that are removed from the presence a federated room relays
+     * to a peer (R85). It is read each time, so that a change takes effect at once.
+     *
+     * @return the entries, in the form that {@link #withoutListedExtensions(Packet, String)} reads, separated by commas;
+     * an empty string when nothing is removed.
+     */
+    @Nonnull
+    static String strippedPresenceExtensions() {
+        return String.join(",", JiveGlobals.getListProperty(STRIPPED_PRESENCE_EXTENSIONS_PROPERTY, List.of()));
+    }
+
+    /**
+     * Sets the server-wide list of the presence extensions that are removed from the presence a federated room relays
+     * to a peer (R85). An empty list removes the property.
+     *
+     * @param entries the entries.
+     */
+    static void setStrippedPresenceExtensions(@Nonnull final List<String> entries) {
+        if (entries.isEmpty()) {
+            JiveGlobals.deleteProperty(STRIPPED_PRESENCE_EXTENSIONS_PROPERTY);
+        } else {
+            JiveGlobals.setProperty(STRIPPED_PRESENCE_EXTENSIONS_PROPERTY, entries);
+        }
+    }
 
     /**
      * The namespaces of the elements that a presence relayed to a peer needs, whatever the setting of R85 lists.
@@ -864,7 +901,7 @@ final class FMUCStanzas
     static final List<String> NEVER_STRIPPED = List.of(FMUC.getNamespaceURI(), "http://jabber.org/protocol/muc", "http://jabber.org/protocol/muc#user");
 
     /**
-     * Returns a presence without the extensions that a service's setting lists (R85), so that a narrow link does not
+     * Returns a presence without the extensions that the server-wide setting lists (R85), so that a narrow link does not
      * carry what the other side's clients do not need, such as entity capabilities and the avatar hash. A stanza that is
      * not a presence is returned as it is, as is a presence when the setting lists nothing.
      *

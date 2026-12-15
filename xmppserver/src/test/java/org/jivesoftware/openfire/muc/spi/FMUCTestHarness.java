@@ -326,7 +326,7 @@ final class FMUCTestHarness
      * once.
      */
     FMUCTestHarness() {
-        this(Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND);
+        this(Integer.MAX_VALUE, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
     }
 
     /**
@@ -347,10 +347,35 @@ final class FMUCTestHarness
      * @param marks where the high-water mark of the room is kept across a restart.
      */
     FMUCTestHarness(FMUCHighWaterMarkStore marks) {
-        this(Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND, marks);
+        this(Integer.MAX_VALUE, FMUCLimits.QUEUE_BOUND.property().getDefaultValue(), marks);
+    }
+
+    /**
+     * Creates a harness whose sender does not pace repairs and holds as many stanzas as the given bound says each time
+     * a stanza is queued, so that a test can make the sender refuse stanzas for a while.
+     *
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTestHarness(java.util.function.IntSupplier queueBound) {
+        this(() -> Integer.MAX_VALUE, queueBound, FMUCHighWaterMarkStore.NONE);
+    }
+
+    /**
+     * Creates a harness whose sender paces repairs and holds as many stanzas as the given bound says each time a
+     * stanza is queued.
+     *
+     * @param windowSize how many repair stanzas are written to a peer server before a probe must be answered.
+     * @param queueBound how many stanzas may wait for a peer server at most.
+     */
+    FMUCTestHarness(int windowSize, java.util.function.IntSupplier queueBound) {
+        this(() -> windowSize, queueBound, FMUCHighWaterMarkStore.NONE);
     }
 
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {
+        this(() -> windowSize, () -> queueBound, marks);
+    }
+
+    private FMUCTestHarness(java.util.function.IntSupplier windowSize, java.util.function.IntSupplier queueBound, FMUCHighWaterMarkStore marks) {
         transmitter = new FMUCTransmitter(outbox, clock, source, Runnable::run, windowSize, queueBound);
         handler = new FMUCHandler(room, outbox, clock, source, transmitter, marks, domain -> outgoingSessionSource.apply(domain),
             (peerDomain, probeSentAt, now) -> stalledSessions.closeStalledOutgoingSession(peerDomain, probeSentAt, now));

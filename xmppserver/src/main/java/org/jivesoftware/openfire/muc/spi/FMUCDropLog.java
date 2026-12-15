@@ -18,37 +18,27 @@ package org.jivesoftware.openfire.muc.spi;
 import javax.annotation.Nonnull;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Decides when a stanza that FMUC refuses or drops is logged at WARN (R72): at most once a minute for each sending
- * domain, so that a peer that sends many bad stanzas cannot fill the log. Every such stanza is logged at DEBUG in full,
+ * Decides when a stanza that FMUC refuses or drops is logged at WARN (R72): at most once in the interval of
+ * {@link FMUCLimits#WARN_INTERVAL} (a minute by default) for each sending domain, so that a peer that sends many bad
+ * stanzas cannot fill the log. Every such stanza is logged at DEBUG in full,
  * whatever this decides.
  *
- * The record of domains is shared by all rooms of the server and holds at most {@value #MAX_DOMAINS} entries; the one
- * used least recently is forgotten first, which at worst lets a forgotten domain be warned about again.
+ * The record of domains is shared by all rooms of the server and holds at most {@link FMUCLimits#SERVERS_REMEMBERED}
+ * entries; the one used least recently is forgotten first, which at worst lets a forgotten domain be warned about again.
  *
  * @author Matthew Vivian
  */
 final class FMUCDropLog
 {
     /**
-     * The shortest time between two warnings for one sending domain.
+     * When each domain was last warned about, the one used least recently first.
      */
-    static final Duration INTERVAL = Duration.ofMinutes(1);
-
-    /**
-     * The most domains that are remembered.
-     */
-    static final int MAX_DOMAINS = 1000;
-
-    private final Map<String, Instant> lastWarned = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(final Map.Entry<String, Instant> eldest) {
-            return size() > MAX_DOMAINS;
-        }
-    };
+    private final Map<String, Instant> lastWarned = new LinkedHashMap<>(16, 0.75f, true);
 
     /**
      * The record that the rooms of this server share.
@@ -67,15 +57,23 @@ final class FMUCDropLog
      *
      * @param domain the domain that sent the stanza (an empty string when it is not known).
      * @param now the current time.
-     * @return true when no warning was logged for that domain within the last {@link #INTERVAL}.
+     * @return true when no warning was logged for that domain within the last {@link FMUCLimits#WARN_INTERVAL}.
      */
     synchronized boolean shouldWarn(@Nonnull final String domain, @Nonnull final Instant now)
     {
         final Instant last = lastWarned.get(domain);
-        if (last != null && now.isBefore(last.plus(INTERVAL)) && !now.isBefore(last)) {
+        final Duration interval = FMUCLimits.WARN_INTERVAL.get();
+        if (last != null && interval != null && now.isBefore(last.plus(interval)) && !now.isBefore(last)) {
             return false;
         }
         lastWarned.put(domain, now);
+        // Read each time, so that a lowered limit also shrinks what is already remembered.
+        final int limit = FMUCLimits.SERVERS_REMEMBERED.get();
+        final Iterator<String> eldest = lastWarned.keySet().iterator();
+        while (lastWarned.size() > limit && eldest.hasNext()) {
+            eldest.next();
+            eldest.remove();
+        }
         return true;
     }
 

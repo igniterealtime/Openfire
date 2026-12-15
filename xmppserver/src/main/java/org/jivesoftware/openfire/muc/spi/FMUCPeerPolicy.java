@@ -21,6 +21,7 @@ import org.xmpp.packet.JID;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Set;
 
@@ -158,6 +159,7 @@ class FMUCPeerPolicy
      */
     static boolean isTooFarAhead( @Nonnull final Instant stated, @Nonnull final Instant now )
     {
-        return stated.isAfter( now.plus( FMUCHandler.MAX_CLOCK_AHEAD ) );
+        final Duration limit = FMUCLimits.MAX_CLOCK_AHEAD.get();
+        return limit != null && stated.isAfter( now.plus( limit ) );
     }
 }

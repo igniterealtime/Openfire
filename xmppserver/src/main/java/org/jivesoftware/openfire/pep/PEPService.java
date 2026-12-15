@@ -747,7 +747,10 @@ public class PEPService implements PubSubService, Cacheable {
                 }
                 for (final Map.Entry<JID, List<NodeSubscription>> entry : subscriptionsByJid.entrySet()) {
                     final JID notifiedJid = entry.getKey();
-                    final boolean applyNotifyFiltering = entry.getValue().stream().allMatch(subscription -> appliesNotifyFiltering(subscription.getJID()));
+                    // Determine, from the subscriptions themselves, whether '+notify' CAPS filtering is to be
+                    // applied, rather than re-deriving the answer by looking up (other) subscriptions of the root
+                    // node for the same JID.
+                    final boolean applyNotifyFiltering = entry.getValue().stream().allMatch(NodeSubscription::isPresenceBased);
                     this.sendNotification(entry.getValue().get(0).getNode(), notification, notifiedJid, applyNotifyFiltering);
                 }
             }

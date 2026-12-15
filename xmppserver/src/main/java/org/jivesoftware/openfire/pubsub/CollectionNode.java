@@ -353,8 +353,9 @@ public class CollectionNode extends Node {
         for (NodeSubscription subscription : subscriptions) {
             // Determine, from the subscription itself, whether subscriber-interest based filtering (such as
             // XEP-0163 '+notify' CAPS filtering, that PEP services apply to presence-based subscriptions) is to
-            // be applied, rather than that decision being re-derived later, from an already-resolved JID.
-            final boolean applyNotifyFiltering = (getService() instanceof PEPService) && ((PEPService) getService()).appliesNotifyFiltering(subscription.getJID());
+            // be applied, rather than that decision being re-derived later, by looking up (other) subscriptions
+            // for an already-resolved JID.
+            final boolean applyNotifyFiltering = (getService() instanceof PEPService) && subscription.isPresenceBased();
             getService().sendNotification(subscription.getNode(), notification, subscription.getJID(), applyNotifyFiltering);
         }
         Log.trace("Broadcast event notification to {} subscriber(s) of node '{}'.", subscriptions.size(), child.getNodeID());

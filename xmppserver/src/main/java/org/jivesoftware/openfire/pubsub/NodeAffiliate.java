@@ -310,6 +310,11 @@ public class NodeAffiliate implements Cacheable
      * single, collapsed notification is going to be sent). As filtering only applies to implicit, presence-based
      * subscriptions, this is the case only when all of the subscriptions in the group are presence-based.
      *
+     * This uses the {@link NodeSubscription#isPresenceBased()} flag of each of the eligible subscriptions directly,
+     * rather than re-deriving the answer by looking up (other) subscriptions of the root node for the same JID, as
+     * the latter can produce a different (and potentially incorrect) result when the eligible subscriptions are not
+     * the subscriptions to the root node.
+     *
      * @param subscriptions the subscription(s) for the same JID that are backing a to-be-sent notification.
      * @return true when filtering is to be applied.
      */
@@ -317,8 +322,7 @@ public class NodeAffiliate implements Cacheable
         if (!(node.getService() instanceof PEPService)) {
             return false;
         }
-        final PEPService service = (PEPService) node.getService();
-        return subscriptions.stream().allMatch(subscription -> service.appliesNotifyFiltering(subscription.getJID()));
+        return subscriptions.stream().allMatch(NodeSubscription::isPresenceBased);
     }
 
     private Map<List<NodeSubscription>, List<PublishedItem>> getItemsBySubscriptions(LeafNode leafNode, List<PublishedItem> publishedItems) {

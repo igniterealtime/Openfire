@@ -619,13 +619,20 @@ public final class AttemptMilestones
             /**
              * Over STARTTLS, the connection closed after the stream opened and before TLS was set up.
              */
-            CLOSED_BEFORE_SET_UP
+            CLOSED_BEFORE_SET_UP,
+
+            /**
+             * Over TLS 1.3, this server completed its side of the handshake, but the connection closed before the remote
+             * sent anything over TLS. The remote checks this server's certificate only after this server has completed
+             * its side, so this is how the remote rejecting that certificate appears when its alert is not read.
+             */
+            CLOSED_AFTER_HANDSHAKE
         }
 
         public Tls
         {
             Objects.requireNonNull(outcome, "outcome");
-            if (outcome == Outcome.NEGOTIATED) {
+            if (outcome == Outcome.NEGOTIATED || outcome == Outcome.CLOSED_AFTER_HANDSHAKE) {
                 Objects.requireNonNull(protocol, "protocol");
                 Objects.requireNonNull(cipherSuite, "cipherSuite");
             }
@@ -708,6 +715,16 @@ public final class AttemptMilestones
         public static Tls closedBeforeSetUp()
         {
             return new Tls(Outcome.CLOSED_BEFORE_SET_UP, null, null, null);
+        }
+
+        /**
+         * @param protocol the protocol of the handshake that this server completed.
+         * @param cipherSuite the cipher suite of that handshake.
+         * @return the milestone.
+         */
+        public static Tls closedAfterHandshake(final String protocol, final String cipherSuite)
+        {
+            return new Tls(Outcome.CLOSED_AFTER_HANDSHAKE, protocol, cipherSuite, null);
         }
 
         public static Tls certificateRejected()

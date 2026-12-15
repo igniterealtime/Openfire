@@ -718,6 +718,290 @@ public class AttemptRecorderTest
     }
 
     @Test
+    public void testCloseAfterATls13HandshakeBeforeTheRemoteSentAnythingFailsTls()
+    {
+        // Setup test fixture: over TLS 1.3, this server completed its side of the handshake, and the remote has sent
+        // nothing since. A remote that rejects this server's certificate closes the connection then; its alert can be lost.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Execute system under test.
+        recorder.connectionClosed();
+
+        // Verify results.
+        assertEquals(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a close before the remote confirmed a TLS 1.3 handshake must not leave TLS recorded as negotiated");
+        assertTrue(recorder.snapshot().getAuthentication().isEmpty(), "the close must be held against TLS, not authentication");
+    }
+
+    @Test
+    public void testCloseAfterTheRemoteSentAStreamHeaderOverTls13FailsAuthentication()
+    {
+        // Setup test fixture: the remote answered over TLS with a new stream header, so it accepted the handshake.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.streamHeaderReceived();
+
+        // Execute system under test.
+        recorder.connectionClosed();
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a handshake that the remote answered over TLS must stay negotiated");
+        assertEquals(Authentication.closed(), recorder.snapshot().getAuthentication().orElse(null), "a close after the remote answered over TLS must fail authentication");
+    }
+
+    @Test
+    public void testCloseAfterATls12HandshakeFailsAuthentication()
+    {
+        // Setup test fixture: before TLS 1.3, the remote checks this server's certificate before the handshake completes,
+        // so a completed handshake means that the remote accepted it.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Execute system under test.
+        recorder.connectionClosed();
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a TLS 1.2 handshake is complete on both sides when it completes on this one");
+        assertEquals(Authentication.closed(), recorder.snapshot().getAuthentication().orElse(null), "a close after a TLS 1.2 handshake must fail authentication");
+    }
+
+    @Test
+    public void testTls13HandshakeCompletedAfterTheCloseWasRecordedFailsTls()
+    {
+        // Setup test fixture: the close of the connection was recorded before the code that handles the completed
+        // handshake recorded it.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Verify results.
+        assertEquals(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a TLS 1.3 handshake completed on a connection that had already closed was not confirmed by the remote");
+    }
+
+    @Test
+    public void testTls13HandshakeCompletedAfterTheCloseOverDirectTlsFailsTls()
+    {
+        // Setup test fixture: over direct TLS, a close before the handshake is recorded leaves nothing, as the handshake
+        // records its own outcome; the completed handshake is then recorded.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.directTls(true);
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5270"));
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Verify results.
+        assertEquals(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a TLS 1.3 handshake completed on a connection that had already closed was not confirmed by the remote");
+    }
+
+    @Test
+    public void testTls13HandshakeWithAFailedRemoteCertificateCompletedAfterTheCloseIsRecordedAsNegotiated()
+    {
+        // Setup test fixture: the remote certificate failed, which explains a close, whichever is recorded first.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.untrusted());
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "the record must be the one left when the close is recorded after the handshake");
+        assertEquals(AttemptMilestones.Certificate.untrusted(), recorder.snapshot().getCertificate().orElse(null), "the failed remote certificate must be recorded");
+    }
+
+    @Test
+    public void testTls12HandshakeCompletedAfterTheCloseLeavesTheClose()
+    {
+        // Setup test fixture: before TLS 1.3, the remote has accepted the handshake when it completes, so the close that
+        // was recorded first stands.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.negotiated(Tls.negotiated("TLSv1.2", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Verify results.
+        assertEquals(Tls.closedBeforeSetUp(), recorder.snapshot().getTls().orElse(null), "a TLS 1.2 handshake recorded after the close must leave the close");
+    }
+
+    @Test
+    public void testCloseOverDirectTlsAfterATls13HandshakeFailsTls()
+    {
+        // Setup test fixture: over direct TLS, the stream follows the handshake, and the remote has sent nothing yet.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.directTls(true);
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5270"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Execute system under test.
+        recorder.connectionClosed();
+
+        // Verify results.
+        assertEquals(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a close before the remote confirmed a TLS 1.3 handshake must be held against TLS");
+        assertTrue(recorder.snapshot().getStream().isEmpty(), "the stream was never started, so the close must not be held against it");
+    }
+
+    @Test
+    public void testRemoteAlertReplacesACloseAfterATls13Handshake()
+    {
+        // Setup test fixture: the close was recorded first; the remote's alert, read late, says why.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.tls(Tls.handshakeFailed("Received fatal alert: certificate_unknown"));
+
+        // Verify results.
+        assertEquals(Tls.handshakeFailed("Received fatal alert: certificate_unknown"), recorder.snapshot().getTls().orElse(null), "the remote's alert must replace the close it explains");
+    }
+
+    @Test
+    public void testStreamHeaderReadAfterTheCloseRestoresTheNegotiatedHandshake()
+    {
+        // Setup test fixture: the close was recorded before the stream header that the remote sent ahead of it was handled.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.streamHeaderReceived();
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a remote that answered over TLS accepted the handshake");
+        assertEquals(Authentication.closed(), recorder.snapshot().getAuthentication().orElse(null), "the close then happened during authentication");
+    }
+
+    @Test
+    public void testStreamErrorAfterACloseAfterATls13HandshakeFailsAuthentication()
+    {
+        // Setup test fixture: the close was recorded before the remote's stream error, which the remote sent over TLS.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.remoteStreamError("policy-violation");
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a remote that sent a stream error over TLS accepted the handshake");
+        assertEquals(Authentication.streamError("policy-violation"), recorder.snapshot().getAuthentication().orElse(null), "the remote's error must be held against authentication");
+    }
+
+    @Test
+    public void testStreamHeaderReadAfterTheCloseOverDirectTlsFailsAuthentication()
+    {
+        // Setup test fixture: over direct TLS, the close was recorded before the first stream header, which follows the
+        // handshake, was handled; the stream is recorded as opened before the header is reported.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.directTls(true);
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5270"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+
+        // Execute system under test.
+        recorder.streamHeaderReceived();
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a remote that opened a stream over TLS accepted the handshake");
+        assertEquals(AttemptMilestones.Stream.opened("remote.example.org"), recorder.snapshot().getStream().orElse(null), "the stream the remote opened must stay recorded as opened");
+        assertEquals(Authentication.closed(), recorder.snapshot().getAuthentication().orElse(null), "the close then happened during authentication");
+    }
+
+    @Test
+    public void testCloseOfAnEarlierConnectionDoesNotFailAHandshakeOnANewOne()
+    {
+        // Setup test fixture: the first connection closed; the attempt continues on a new connection.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5270"));
+        recorder.connectionClosed();
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+
+        // Execute system under test.
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "a close of an earlier connection says nothing about the handshake on a new one");
+    }
+
+    @Test
+    public void testUnansweredHandshakeOfAnEarlierConnectionDoesNotTakeTheCloseOfANewOne()
+    {
+        // Setup test fixture: a TLS 1.3 handshake on the first connection was never answered; the attempt continues on a
+        // new connection without TLS (as the Server Dialback fallback does), whose stream opens.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+
+        // Execute system under test.
+        recorder.connectionClosed();
+
+        // Verify results.
+        assertEquals(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "the close of a new connection must not be held against a handshake on an earlier one");
+        assertEquals(Authentication.closed(), recorder.snapshot().getAuthentication().orElse(null), "the close of the new connection must be recorded against the step under way");
+    }
+
+    @Test
+    public void testStreamHeaderAfterThisServerGaveUpChangesNothing()
+    {
+        // Setup test fixture: the close was recorded against TLS, and this server then stopped waiting.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+        recorder.gaveUpWaiting(Duration.ofSeconds(5));
+
+        // Execute system under test.
+        recorder.streamHeaderReceived();
+
+        // Verify results.
+        assertEquals(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "once this server gave up waiting, the record is final");
+    }
+
+    @Test
+    public void testGivingUpAfterACloseAfterATls13HandshakeFailsAuthentication()
+    {
+        // Setup test fixture: the close was recorded against TLS.
+        final AttemptRecorder recorder = new AttemptRecorder("example.com", "remote.example.org");
+        recorder.tcp(AttemptMilestones.Tcp.connected("remote.example.org:5269"));
+        recorder.stream(AttemptMilestones.Stream.opened("remote.example.org"));
+        recorder.negotiated(Tls.negotiated("TLSv1.3", "TLS_AES_256_GCM_SHA384"), AttemptMilestones.Certificate.valid());
+        recorder.connectionClosed();
+
+        // Execute system under test.
+        recorder.gaveUpWaiting(Duration.ofSeconds(5));
+
+        // Verify results.
+        assertEquals(Tls.closedAfterHandshake("TLSv1.3", "TLS_AES_256_GCM_SHA384"), recorder.snapshot().getTls().orElse(null), "the wait must not replace the close that explains it");
+        assertEquals(Authentication.timedOut(Duration.ofSeconds(5)), recorder.snapshot().getAuthentication().orElse(null), "as after any failed handshake, only the Server Dialback fallback can still be under way, so the wait is held against authentication");
+    }
+
+    @Test
     public void testAuthenticationAfterThisServerGaveUpChangesNothing()
     {
         // Setup test fixture: this server gave up while authentication was under way, and it completes afterwards.

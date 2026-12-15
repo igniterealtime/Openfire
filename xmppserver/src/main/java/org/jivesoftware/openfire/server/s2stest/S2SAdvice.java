@@ -199,6 +199,8 @@ public final class S2SAdvice
         add(S2SCheck.TLS, "fail.timed_out", Parts.LOCAL_AND_REMOTE, AdminPage.SYSTEM_PROPERTIES);
         add(S2SCheck.TLS, "fail.stalled", Parts.LOCAL_AND_REMOTE, AdminPage.SYSTEM_PROPERTIES);
         add(S2SCheck.TLS, "fail.closed", Parts.LOCAL_AND_REMOTE, AdminPage.LOGS);
+        // The handshake completed on this side, so protocol versions and cipher suites are not the cause.
+        add(S2SCheck.TLS, "fail.closed_after_handshake", Parts.LOCAL_AND_REMOTE, AdminPage.S2S_IDENTITY_STORE, AdminPage.LOGS);
         add(S2SCheck.TLS, "fail.not_offered", Parts.LOCAL_AND_REMOTE, AdminPage.S2S_SETTINGS);
         add(S2SCheck.TLS, "fail.disabled", Parts.LOCAL, AdminPage.S2S_SETTINGS, AdminPage.S2S_IDENTITY_STORE);
         add(S2SCheck.TLS, "fail.not_tls", Parts.REMOTE);

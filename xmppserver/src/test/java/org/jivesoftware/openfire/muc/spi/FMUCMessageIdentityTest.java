@@ -124,4 +124,68 @@ public class FMUCMessageIdentityTest
             () -> assertEquals(1, newHistory, "the second key of a new history message must be computed once, to look it up and to remember it"),
             () -> assertEquals(0, repeatedHistory, "the second key of a history message whose identity the room remembers must not be computed"));
     }
+
+    private long delivered(final String body) {
+        return h.room.given.stream().filter(given -> body.equals(given.message().getBody())).count();
+    }
+
+    @Test
+    public void messagesWithTheSameSecondKeyAndDifferentIdentitiesAreBothDelivered() {
+        // Arrange: Ben's client reuses its stanza 'id', so two different messages share nickname, 'id' and body.
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN.toString(), ""));
+
+        // Act
+        h.receive(h.peerMessage(NORTH, "Ben", BEN.toString(), "m-1", "Yes", UUID.randomUUID().toString()));
+        h.receive(h.peerMessage(NORTH, "Ben", BEN.toString(), "m-1", "Yes", UUID.randomUUID().toString()));
+
+        // Assert
+        assertEquals(2, delivered("Yes"), "a message with an identity of its own that the room does not remember is new, whatever its second key");
+    }
+
+    @Test
+    public void messageWithARememberedIdentityIsDroppedAsARepeat() {
+        // Arrange
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN.toString(), ""));
+        final String live = h.peerMessage(NORTH, "Ben", BEN.toString(), "m-1", "Yes", UUID.randomUUID().toString());
+
+        // Act
+        h.receive(live);
+        h.receive(live);
+
+        // Assert
+        assertEquals(1, delivered("Yes"), "a message whose identity the room remembers is a repeat");
+    }
+
+    @Test
+    public void messageWithoutIdentityIsDroppedAsARepeatByItsSecondKey() {
+        // Arrange: a peer that follows only the published XEP sends no identity.
+        h.federateWithNorth(h.peerPresence(NORTH, "Ben", BEN.toString(), ""));
+        final String live = h.peerMessage(NORTH, "Ben", BEN.toString(), "m-1", "Yes", null);
+
+        // Act
+        h.receive(live);
+        h.receive(live);
+
+        // Assert
+        assertEquals(1, delivered("Yes"), "a message without identity is recognised by its nickname, 'id' attribute and body");
+    }
+
+    @Test
+    public void messageWithAnIdentityIsRecognisedByItsSecondKeyOnlyAgainstAMessageRememberedWithoutOne() {
+        // Arrange: one message remembered without identity (as from history stored before a restart), one with.
+        final FMUCMessageIdentity memory = h.handler.messageIdentity();
+        memory.remember(null, message("Ben", "m-1", "Hello"), NORTH, BEN, h.now());
+        memory.remember(UUID.randomUUID().toString(), message("Ben", "m-2", "Hello"), NORTH, BEN, h.now());
+
+        // Act
+        final FMUCState.Remembered withoutIdentity = memory.remembered(UUID.randomUUID().toString(), message("Ben", "m-1", "Hello"));
+        final FMUCState.Remembered withOtherIdentity = memory.remembered(UUID.randomUUID().toString(), message("Ben", "m-2", "Hello"));
+        final FMUCState.Remembered noIdentity = memory.remembered(null, message("Ben", "m-2", "Hello"));
+
+        // Assert
+        assertAll(
+            () -> assertNotNull(withoutIdentity, "a message remembered without identity is recognised by its second key"),
+            () -> assertNull(withOtherIdentity, "a message remembered with another identity is a different message"),
+            () -> assertNotNull(noIdentity, "a message without identity is recognised by its second key"));
+    }
 }

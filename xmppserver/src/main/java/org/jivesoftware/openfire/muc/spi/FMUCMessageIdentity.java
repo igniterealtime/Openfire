@@ -202,8 +202,10 @@ class FMUCMessageIdentity
     }
 
     /**
-     * Returns the remembered message that either key matches, computing the second key only when the identity matches
-     * nothing. The memory must be built.
+     * Returns the remembered message that the keys match, computing the second key only when the identity matches
+     * nothing. A message with an identity of its own matches by its second key only a message remembered without an
+     * identity: one remembered with another identity is a different message that has the same nickname, 'id' attribute
+     * and body, as when a client reuses stanza ids. The memory must be built.
      */
     @Nullable
     private FMUCState.Remembered find( @Nonnull final Keys keys )
@@ -214,7 +216,11 @@ class FMUCMessageIdentity
                 return byIdentity;
             }
         }
-        return state.findMessage( null, keys.fallbackKey() );
+        final FMUCState.Remembered bySecondKey = state.findMessage( null, keys.fallbackKey() );
+        if ( bySecondKey != null && keys.originId() != null && bySecondKey.originId() != null ) {
+            return null;
+        }
+        return bySecondKey;
     }
 
     /**

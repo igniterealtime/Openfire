@@ -35,11 +35,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.mock;
-
 /**
  * A room for unit tests of {@link FMUCHandler}: it holds settings, occupants, a subject and history that a test sets,
  * does what the handler asks of it, and records every request in the order received.
@@ -47,7 +42,7 @@ import static org.mockito.Mockito.mock;
  * It does what the contract of {@link FMUCRoom} says and nothing else: it applies no rule of its own, except that it
  * honours a request for limited history as a room does ('since' and 'seconds' against the time at which it accepted
  * each message, and 'maxstanzas'), whether the handler passes the request on or limits the history itself. An occupant is a
- * Mockito mock of {@link MUCOccupant} that answers from a record held here, so that the room can record the node
+ * subclass of {@link MUCOccupant} that answers from a record held here, so that the room can record the node
  * through which a remote occupant is known without access to the package-private setter of that class.
  *
  * A local occupant has no FMUC node and no reported FMUC address. A remote occupant has the node that announced it,
@@ -230,31 +225,137 @@ final class FMUCFakeRoom implements FMUCRoom
         entries.forEach(entry -> entry.sentDirectly.clear());
     }
 
+    /**
+     * Adds an occupant, which answers from its entry ({@link FakeOccupant}).
+     */
     private Entry add(JID node, JID user, String nickname, Role role, Affiliation affiliation, Presence presence) {
-        final MUCOccupant occupant = mock(MUCOccupant.class);
+        final FakeOccupant occupant = new FakeOccupant();
         final Entry entry = new Entry(occupant, node, user, nickname, role, affiliation, inRoom(presence, nickname));
-        lenient().when(occupant.getNickname()).thenAnswer(invocation -> entry.nickname);
-        lenient().when(occupant.getUserAddress()).thenAnswer(invocation -> entry.user);
-        lenient().when(occupant.getOccupantJID()).thenAnswer(invocation -> new JID(jid.getNode(), jid.getDomain(), entry.nickname));
-        lenient().when(occupant.getRole()).thenAnswer(invocation -> entry.role);
-        lenient().when(occupant.getAffiliation()).thenAnswer(invocation -> entry.affiliation);
-        lenient().when(occupant.getPresence()).thenAnswer(invocation -> entry.presence.createCopy());
-        lenient().when(occupant.getFmucNode()).thenAnswer(invocation -> entry.node);
-        lenient().when(occupant.isRemoteFmuc()).thenAnswer(invocation -> entry.node != null);
-        lenient().when(occupant.getReportedFmucAddress()).thenAnswer(invocation -> entry.node != null ? entry.user : null);
-        lenient().when(occupant.getOccupantId()).thenAnswer(invocation -> "occupant-id-of-" + entry.user);
-        lenient().when(occupant.toString()).thenAnswer(invocation -> "occupant " + entry.nickname + " (" + entry.user + ")");
-        lenient().doAnswer(invocation -> {
-            entry.sentDirectly.add(((Packet) invocation.getArgument(0)).createCopy());
-            return null;
-        }).when(occupant).send(any(Packet.class));
-        doAnswer(invocation -> {
-            entry.presence = inRoom(invocation.getArgument(0), entry.nickname);
-            return null;
-        }).when(occupant).setPresence(any(Presence.class));
+        occupant.entry = entry;
         entries.add(entry);
         byOccupant.put(occupant, entry);
         return entry;
+    }
+
+    /**
+     * An occupant of the fake room: a {@link MUCOccupant} whose every public method answers from its entry, or, where
+     * the entry holds nothing for it, as an unstubbed mock would (null, false, or nothing done). Two occupants are equal
+     * only when they are the same object.
+     *
+     * It is a plain subclass rather than a Mockito mock because a test of the limits of R79 makes a thousand occupants,
+     * and for each one it admits the handler looks at every occupant already in the room: about a million calls, each of
+     * which costs a mock a walk of the stack, so that such a test took seconds.
+     */
+    private final class FakeOccupant extends MUCOccupant
+    {
+        private Entry entry;
+
+        @Override
+        public synchronized Presence getPresence() {
+            return entry.presence.createCopy();
+        }
+
+        @Override
+        public synchronized void setPresence(Presence newPresence) {
+            entry.presence = inRoom(newPresence, entry.nickname);
+        }
+
+        @Override
+        public Role getRole() {
+            return entry.role;
+        }
+
+        @Override
+        public Affiliation getAffiliation() {
+            return entry.affiliation;
+        }
+
+        @Override
+        public String getNickname() {
+            return entry.nickname;
+        }
+
+        @Override
+        public String getOccupantId() {
+            return "occupant-id-of-" + entry.user;
+        }
+
+        @Override
+        public void changeNickname(String nickname) {
+            // As an unstubbed mock: the room renames an occupant through renameRemoteOccupant.
+        }
+
+        @Override
+        public JID getOccupantJID() {
+            return new JID(jid.getNode(), jid.getDomain(), entry.nickname);
+        }
+
+        @Override
+        public JID getUserAddress() {
+            return entry.user;
+        }
+
+        @Override
+        public JID getReportedFmucAddress() {
+            return entry.node != null ? entry.user : null;
+        }
+
+        @Override
+        public void setReportedFmucAddress(JID reportedFmucAddress) {
+            // As an unstubbed mock.
+        }
+
+        @Override
+        public boolean isRemoteFmuc() {
+            return entry.node != null;
+        }
+
+        @Override
+        public JID getFmucNode() {
+            return entry.node;
+        }
+
+        @Override
+        public boolean isFmucAddressWithheld() {
+            // As the room records it on admission, update and rename: withheld when the presence gives no real address.
+            if (entry.node == null || entry.presence == null) {
+                return false;
+            }
+            final org.dom4j.Element x = entry.presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+            final org.dom4j.Element item = x == null ? null : x.element("item");
+            return item == null || item.attributeValue("jid") == null || item.attributeValue("jid").isBlank();
+        }
+
+        @Override
+        public boolean isVoiceOnly() {
+            return false;
+        }
+
+        @Override
+        public void send(Packet packet) {
+            entry.sentDirectly.add(packet.createCopy());
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public void augmentOutboundStanzaWithFMUCData(Packet packet) {
+            // As an unstubbed mock.
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this);
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return this == obj;
+        }
+
+        @Override
+        public String toString() {
+            return "occupant " + entry.nickname + " (" + entry.user + ")";
+        }
     }
 
     private Presence inRoom(Presence presence, String nickname) {

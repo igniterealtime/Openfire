@@ -62,9 +62,9 @@
 
         <p>A user who joins either room is admitted at once, whatever the state of the federation. If the link is down, the room carries on as an ordinary room and the other side catches up when the link returns.</p>
 
-        <p>Each message is delivered once. A room remembers the identity of the last 1,000 messages it accepted, so a message that arrives live, again in history and again after a repair is shown a single time.</p>
+        <p>Each message is delivered once. A room remembers the identity of the last messages it accepted (1,000 by default, or as many as its history keeps when more; see <a href="#limits">Limits</a>), so a message that arrives live, again in history and again after a repair is shown a single time.</p>
 
-        <p>A room admits at most 1,000 occupants through one peer, and a join answer that lists more fails and is tried again later. The history in a join answer is limited to what the room keeps (the room's history setting, 25 messages by default).</p>
+        <p>By default a room admits any number of occupants through one peer; a limit can be set (see <a href="#limits">Limits</a>), and a join answer that lists more than it fails and is tried again later. The history in a join answer is limited to what the room keeps (the room's history setting, 25 messages by default; for a room that keeps all its history, 1,000 by default).</p>
 
     </section>
 
@@ -126,13 +126,13 @@
 
         <p>The Federation Settings page of a group chat service (Group Chat &gt; Service Summary, select the service, then Federation Settings) gives each timing in the table above except <code>enabled</code> a default for the service and, optionally, an override for each peer server. A blank value takes the next level up. For a peer, the value in effect is the override for that peer, else the service's default, else the system property.</p>
 
-        <p>A peer is named by its domain. A setting for a server's domain (<code>example.org</code>) also applies to its group chat services (<code>conference.example.org</code>), unless that service has settings of its own. A service can have settings for up to 200 peers. Use overrides where one link differs from the rest, for example one slow link among fast ones.</p>
+        <p>A peer is named by its domain. A setting for a server's domain (<code>example.org</code>) also applies to its group chat services (<code>conference.example.org</code>), unless that service has settings of its own. Use overrides where one link differs from the rest, for example one slow link among fast ones.</p>
 
         <p>Peers that have settings of their own are listed in a table with one row for each: its domain, whether kicks from its rooms are carried out, and a short line naming the timings it overrides (for example "probe timeout 60 s, retry max 5 min", or "defaults" when only the kick setting is set). Edit opens that peer's settings in the form below the table, which also adds a peer; Remove deletes the peer's settings after a confirmation.</p>
 
         <h3 id="settings-presence">Presence extensions left out</h3>
 
-        <p>On the same page, a list of presence extensions (empty by default) that the service's rooms remove from every presence they send to a peer. Enter a namespace to remove every element in it, or <code>{namespace}name</code> to remove one element, separated by commas. On a narrow link this saves the bytes of, for example, entity capabilities (<code>http://jabber.org/protocol/caps</code>) and the avatar hash (<code>{vcard-temp:x:update}x</code>) that the other side's clients can do without. The room's own elements and FMUC's are never removed, and messages are not affected.</p>
+        <p>On the same page, a list of presence extensions (empty by default) that federated rooms remove from every presence they send to a peer. The list is server-wide: it applies to every group chat service of this server, and the page labels it so. It is the system property <code>xmpp.muc.room.fmuc.relay.presence.strip</code>, stored with one value for each entry, so the list has no limit on its length. Enter a namespace to remove every element in it, or <code>{namespace}name</code> to remove one element, separated by commas. On a narrow link this saves the bytes of, for example, entity capabilities (<code>http://jabber.org/protocol/caps</code>) and the avatar hash (<code>{vcard-temp:x:update}x</code>) that the other side's clients can do without. The room's own elements and FMUC's are never removed, and messages are not affected.</p>
 
         <h3 id="settings-kicks">Kicks from federated rooms</h3>
 
@@ -145,6 +145,23 @@
     </section>
 
     <section id="failure">
+
+        <h3 id="limits">Limits</h3>
+
+        <p>These system properties limit what another server can make this server hold, keep or log. Each applies at once. For a number, 0 means no limit; for a duration, a negative value means no limit. The defaults are a judgement, not derived from measured capacity: set them to suit the deployment, its rooms, its peers and its links. No limit removes the protection that the limit gives.</p>
+
+        <table class="general">
+            <tr><th>Property</th><th>Default</th><th>What it protects against</th></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.max-occupants-per-node</code></td><td>0 (no limit)</td><td>A permitted room announcing more occupants than this server can hold. It limits the occupants admitted through one room, and the occupants that the answer to a join request may announce (one more fails the join). The room's own maximum number of occupants does not apply to remote occupants.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.join.max-held</code></td><td>100</td><td>An answer that never ends: the live messages and presences a room holds back while it waits for the answer to its join request. One more fails the join, which is tried again later.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.join.max-history</code></td><td>1000</td><td>An answer with more history than this server can hold. It is how many history messages a room that keeps all its history asks for, and keeps from an answer. A room whose history keeps a number of messages asks for that number.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.remembered-messages</code></td><td>1000</td><td>The memory of a busy room growing without end. It is how many messages a room remembers so that one that arrives again is not shown twice; a room whose history keeps more remembers as many as its history keeps. It is also how many private messages a room remembers as relayed, so that an error returned for one reaches its sender.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.window-size</code></td><td>8</td><td>A repair filling a slow link and delaying live messages. 0 sends repairs unpaced. See <a href="#tuning-slow">Slow links</a>.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.queue-bound</code></td><td>10000</td><td>A server that confirms nothing making the queue of stanzas for it grow without end. See <a href="#tuning-queue">The queue for each peer server</a>.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.max-servers-remembered</code></td><td>1000</td><td>Many servers making this server remember them: when each was last warned about in the log, and when repair traffic last moved on the link to each. Each record keeps this many.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.log.warn-interval</code></td><td>1 minute</td><td>A server filling the log: the shortest time between two warnings about refused stanzas from one domain. Each is logged in full at DEBUG regardless. A negative value logs every one at WARN.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.max-clock-ahead</code></td><td>1 minute</td><td>A room fixing the subject by dating a change in the future. A subject change dated further ahead of this server's clock is refused. See <a href="#history">History, clocks and the cut-off</a>.</td></tr>
+        </table>
 
         <h2 id="link-fails">When a link fails, and how it recovers</h2>
 
@@ -165,7 +182,7 @@
 
         <p>If the peer room no longer exists, it answers the probe in a way that the joining room reads as the end of the federation.</p>
 
-        <p>The warnings the server logs at WARN level for FMUC are limited, for dropped stanzas to one a minute for each sending domain, and for causes such as a peer without FMUC to one each. The Federation page shows the reason for the last change of each federation.</p>
+        <p>The warnings the server logs at WARN level for FMUC are limited, for dropped stanzas to one a minute for each sending domain by default (<code>xmpp.muc.room.fmuc.log.warn-interval</code>), and for causes such as a peer without FMUC to one each. The Federation page shows the reason for the last change of each federation.</p>
 
     </section>
 
@@ -211,11 +228,11 @@
 
         <h3 id="tuning-slow">Slow links: the repair window and the probe timeout</h3>
 
-        <p>A repair (a join answer or catch-up) is sent eight stanzas at a time. After each window the sending server pings the peer's service and sends no more repair stanzas to that server until the ping is answered, or the probe timeout passes. This stops a long repair filling the connection and delaying live messages and probes. Over a 2.4 kbit/s link, eight stanzas take about 18 to 19.5 seconds to cross, against the probe timeout of 30 seconds. That leaves about 11 seconds of margin. Other traffic on the link at about a third of its capacity, together with one lost segment near the end of a window, can use that margin up. The federation is then declared failed and repaired, which costs more traffic on the same link.</p>
+        <p>A repair (a join answer or catch-up) is sent eight stanzas at a time by default. After each window the sending server pings the peer's service and sends no more repair stanzas to that server until the ping is answered, or the probe timeout passes. This stops a long repair filling the connection and delaying live messages and probes. Over a 2.4 kbit/s link, eight stanzas take about 18 to 19.5 seconds to cross, against the probe timeout of 30 seconds. That leaves about 11 seconds of margin. Other traffic on the link at about a third of its capacity, together with one lost segment near the end of a window, can use that margin up. The federation is then declared failed and repaired, which costs more traffic on the same link.</p>
 
         <p>On a link slower than that, or one that is shared, raise <code>xmpp.muc.room.fmuc.link.probe-timeout</code> for that peer server on the Federation Settings page. A longer probe timeout costs a slower discovery of a link that is silently dead: the room waits that long, with nothing arriving, before it declares failure. Exchanges that keep moving are never timed out, so a slow but working link is not given up. The join timeout counts from the last stanza of the answer in the same way, so a long answer over a narrow link does not need a longer join timeout so long as it keeps arriving.</p>
 
-        <p>The window size (eight stanzas) is fixed. Presence extensions that a narrow link need not carry <a href="#settings-presence">can be left out</a>.</p>
+        <p>The window size (eight stanzas by default) is <code>xmpp.muc.room.fmuc.link.window-size</code>; see <a href="#limits">Limits</a>. Presence extensions that a narrow link need not carry <a href="#settings-presence">can be left out</a>.</p>
 
         <h3 id="tuning-resumption-answer">Very slow links: the wait for a resumption answer</h3>
 
@@ -233,7 +250,7 @@
 
         <h3 id="tuning-queue">The queue for each peer server</h3>
 
-        <p>Everything a group chat service sends to one peer server goes through a queue that holds at most 10,000 stanzas. The bound is a count, not a size, and it is not a setting. When the queue is full a stanza is refused and the federation fails. The rooms then repair by joining, as above, and the cause on the Federation page is that too many stanzas waited to be sent to the other server. If this happens, the link is too slow for the traffic.</p>
+        <p>Everything a group chat service sends to one peer server goes through a queue that holds at most 10,000 stanzas by default (<code>xmpp.muc.room.fmuc.link.queue-bound</code>; see <a href="#limits">Limits</a>). The bound is a count, not a size. When the queue is full a stanza is refused and the federation fails. The rooms then repair by joining, as above, and the cause on the Federation page is that too many stanzas waited to be sent to the other server. If this happens, the link is too slow for the traffic.</p>
 
         <h3 id="tuning-link-timeout">The link timeout</h3>
 
@@ -247,9 +264,9 @@
 
         <p>Keep the clocks of the servers synchronised (for example with NTP). A join request asks for history since the last time stamp received from the peer, which is the peer's own time handed back, so no two clocks are compared there. The cut-off described below does compare them: it measures the time stamp a peer puts on a message against the time at which this room accepted messages, so a clock that is wrong moves the cut-off by the same amount.</p>
 
-        <p>The cut-off works like this. A room remembers the identity of the last 1,000 messages it accepted. Older messages have been forgotten, so to avoid showing one twice when a peer's history brings it back, the room also keeps one time: the latest original time of a message it may have delivered and no longer recognises. A history message from a peer that is not later than that time is not taken.</p>
+        <p>The cut-off works like this. A room remembers the identity of the last messages it accepted (1,000 by default). Older messages have been forgotten, so to avoid showing one twice when a peer's history brings it back, the room also keeps one time: the latest original time of a message it may have delivered and no longer recognises. A history message from a peer that is not later than that time is not taken.</p>
 
-        <p>The cost: a message that the room never held, and that is older than that time, is not taken either. It is not delivered as a delayed message to the occupants present and does not appear in the room's conversation log. This arises only for messages older than everything the room's history still holds, or when the room has accepted more than 1,000 messages since, so such a message would not have stayed in the room's history in any case. Live messages are not affected.</p>
+        <p>The cost: a message that the room never held, and that is older than that time, is not taken either. It is not delivered as a delayed message to the occupants present and does not appear in the room's conversation log. This arises only for messages older than everything the room's history still holds, or when the room has accepted more messages since than it remembers, so such a message would not have stayed in the room's history in any case. Live messages are not affected.</p>
 
         <p>Also not recovered after a failure: messages older than the room's history holds (25 messages by default; increase the room's history setting where long breaks are expected), messages without a body, what a server that crashed had accepted and not yet sent, and a subject set on the joining side while the federation was down (the joined room's subject replaces it at the join).</p>
 
@@ -261,6 +278,8 @@
 
         <p>Members-only, password and ban lists apply to the users who join a room on this server. Remote occupants do not pass through them: the room trusts the peer room that you have permitted, and admits the occupants that room announces. List only rooms that you trust.</p>
 
+        <p>A permitted room is also trusted with how many occupants it announces: by default there is no limit on the occupants admitted through one room. The administrators of the two servers set their rooms up between themselves. A limit can be set; see <a href="#limits">Limits</a>.</p>
+
         <p>A permitted peer:</p>
 
         <ul>
@@ -271,7 +290,7 @@
             <li>can refuse a local occupant's announcement for a nickname it says collides, within a short window after the announcement.</li>
         </ul>
 
-        <p>Each room's own maximum number of occupants counts only local users. At most 1,000 occupants are admitted through one peer.</p>
+        <p>Each room's own maximum number of occupants counts only local users. By default any number of occupants are admitted through one peer (see <a href="#limits">Limits</a>).</p>
 
     </section>
 

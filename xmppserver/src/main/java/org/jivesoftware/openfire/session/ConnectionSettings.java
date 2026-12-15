@@ -125,6 +125,19 @@ public final class ConnectionSettings {
         public static final String TLS_POLICY = "xmpp.server.tls.policy";
 
         /**
+         * The time allowed for a TLS handshake on a server-to-server connection, outbound and inbound, after which the
+         * connection is closed. The default is that of the TLS implementation. On an outbound connection, the wait for
+         * the session allows at least this time for the handshake.
+         */
+        public static final SystemProperty<Duration> TLS_HANDSHAKE_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
+            .setKey("xmpp.server.tls.handshake-timeout")
+            .setDefaultValue(Duration.ofSeconds(10))
+            .setMinValue(Duration.ofSeconds(1))
+            .setChronoUnit(ChronoUnit.MILLIS)
+            .setDynamic(true)
+            .build();
+
+        /**
          * @deprecated Use {@link org.jivesoftware.openfire.spi.ConnectionListener#acceptSelfSignedCertificates()} and {@link org.jivesoftware.openfire.spi.ConnectionListener#setAcceptSelfSignedCertificates(boolean)} instead.
          */
         @Deprecated(forRemoval = true, since = "5.1.0")

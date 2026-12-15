@@ -22,6 +22,7 @@ import org.jivesoftware.openfire.*;
 import org.jivesoftware.openfire.auth.AuthFactory;
 import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
 import org.jivesoftware.openfire.net.*;
+import org.jivesoftware.openfire.nio.NegotiationProgress;
 import org.jivesoftware.openfire.session.*;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
 import org.jivesoftware.openfire.spi.ConnectionType;
@@ -950,6 +951,10 @@ public class ServerDialback {
         // Created the expected key based on the received ID value and the shared secret
         String expectedKey = AuthFactory.createDigest(streamID.getID(), getSecretkey());
         boolean verified = expectedKey.equals(key);
+        if (verified) {
+            // OF-3515: an outgoing negotiation of this server that sent this key waits for its answer meanwhile.
+            NegotiationProgress.dialbackKeyVerified(verifyTO, verifyFROM, streamID.getID());
+        }
 
         // Send the result of the key verification
         StringBuilder sb = new StringBuilder();

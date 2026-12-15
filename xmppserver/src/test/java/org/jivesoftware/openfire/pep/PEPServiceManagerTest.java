@@ -155,4 +155,41 @@ public class PEPServiceManagerTest
         });
     }
 
+    /**
+     * Verifies that {@link PEPServiceManager#findSubscribedNodes(JID, String)} includes a leaf node for which the
+     * entity only holds an active, presence-based (and therefore non-persisted) root subscription, rather than
+     * relying exclusively on the database-backed lookup (which would never find such a subscription).
+     */
+    @Test
+    public void testFindSubscribedNodesIncludesEphemeralPresenceBasedRootSubscription() throws Exception
+    {
+        // Setup fixture: a PEP service, registered in the manager's in-memory cache, with a leaf node and an
+        // active, presence-based (and therefore non-persisted) root subscription held by 'contact'.
+        final PEPService pepService = new PEPService(XMPPServer.getInstance(), owner);
+        pepService.initialize();
+        registerPepService(handler.getServiceManager(), pepService);
+
+        final CollectionNode rootNode = pepService.getRootCollectionNode();
+        // Use the real subscription-creation code path (as a presence-originated request), so that the resulting
+        // subscription is accompanied by a matching affiliate, exactly as a genuine presence subscription would.
+        rootNode.createSubscription(null, contact.asBareJID(), contact, false, null, true);
+        assertEquals(1, rootNode.getSubscriptionsByJID(contact).size(), "Precondition failed: the implicit root subscription should have been created.");
+        assertTrue(rootNode.getSubscriptionsByJID(contact).iterator().next().isPresenceBased(), "Precondition failed: the root subscription should be presence-based.");
+
+        final String nodeId = "urn:xmpp:test:leaf";
+        final DefaultNodeConfiguration defaultConfig = pepService.getDefaultNodeConfiguration(true);
+        final LeafNode leafNode = new LeafNode(pepService.getUniqueIdentifier(), rootNode, nodeId, owner, defaultConfig);
+        leafNode.addOwner(owner);
+        leafNode.saveToDB();
+
+        // The database-backed lookup would never find the ephemeral, presence-based root subscription.
+        doReturn(Collections.emptySet()).when(persistenceProvider).findDirectlySubscribedNodes(contact);
+
+        // Execute system under test.
+        final Set<Node> found = handler.getServiceManager().findSubscribedNodes(contact, nodeId);
+
+        // Verify results.
+        assertEquals(1, found.size(), "Expected the leaf node to be found through the ephemeral, presence-based root subscription, even though it is not persisted to the database.");
+        assertEquals(leafNode.getUniqueIdentifier(), found.iterator().next().getUniqueIdentifier(), "Expected the found node to be the leaf node that 'contact' is (implicitly) subscribed to.");
+    }
 }

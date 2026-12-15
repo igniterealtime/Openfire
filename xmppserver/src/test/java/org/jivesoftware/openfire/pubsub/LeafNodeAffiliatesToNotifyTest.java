@@ -52,14 +52,16 @@ public class LeafNodeAffiliatesToNotifyTest
     private static final String ALLOWED_GROUP = "Location";
 
     private XMPPServer originalXMPPServer;
+    private boolean xmppServerWasReplaced = false;
     private boolean groupManagerWasReplaced = false;
 
     @AfterEach
     public void tearDown() throws Exception {
-        if (originalXMPPServer != null) {
+        if (xmppServerWasReplaced) {
             //noinspection deprecation
             XMPPServer.setInstance(originalXMPPServer);
             originalXMPPServer = null;
+            xmppServerWasReplaced = false;
         }
         if (groupManagerWasReplaced) {
             // Reset to null (rather than restoring a captured 'original' instance), consistent with how other
@@ -132,6 +134,7 @@ public class LeafNodeAffiliatesToNotifyTest
         doReturn(rosterManager).when(xmppServer).getRosterManager();
 
         originalXMPPServer = XMPPServer.getInstance();
+        xmppServerWasReplaced = true;
         //noinspection deprecation
         XMPPServer.setInstance(xmppServer);
     }

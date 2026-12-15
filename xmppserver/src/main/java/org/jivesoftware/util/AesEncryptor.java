@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.crypto.Cipher;
+import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -38,7 +39,9 @@ import java.util.Base64;
 public class AesEncryptor implements Encryptor {
 
     private static final Logger log = LoggerFactory.getLogger(AesEncryptor.class);
-    private static final String ALGORITHM_CBC = "AES/CBC/PKCS7Padding";
+    // For AES, PKCS5Padding is the JDK's name for the padding that Bouncy Castle calls PKCS7Padding. Both produce the same
+    // bytes, so values written under either name remain readable. Every Java implementation is required to support it.
+    private static final String ALGORITHM_CBC = "AES/CBC/PKCS5Padding";
     private static final String ALGORITHM_GCM = "AES/GCM/NoPadding";
     private static final int GCM_TAG_LENGTH_BITS = 128;
 
@@ -203,6 +206,11 @@ public class AesEncryptor implements Encryptor {
         byte[] result = null;
         try
         {
+            if (mode == Cipher.DECRYPT_MODE && attribute.length == 0) {
+                // An empty ciphertext is not valid CBC output. Bouncy Castle rejects it; the JDK's provider returns an
+                // empty result. Reject it here, so that an empty stored value stays unreadable whichever provider is used.
+                throw new IllegalBlockSizeException("Ciphertext is empty");
+            }
             Key aesKey = new SecretKeySpec(key, "AES");
             Cipher aesCipher = Cipher.getInstance(ALGORITHM_CBC);
             aesCipher.init(mode, aesKey, new IvParameterSpec(iv));
@@ -271,7 +279,10 @@ public class AesEncryptor implements Encryptor {
         return result;
     }
 
-    /** Installs the required security provider(s) */
+    /**
+     * Registers the Bouncy Castle provider. This class does not need it, but other parts of Openfire may rely on it
+     * being registered.
+     */
     private synchronized void initialize()
     {
         if (!isInitialized)

@@ -108,7 +108,7 @@ Each decision area below lists the options that were weighed.
 - ✅ Shortest wait for live messages
 - ❌ A room's live message would overtake the catch-up it follows, so one sender's order is lost, and a probe could confirm a catch-up that has not crossed
 
-**Option 4c: Per peer server, live traffic ahead of other rooms' repairs, in windows (chosen).** `FMUCPeerTransmit` keeps, for each peer server, a live queue and a lane for each pair of rooms with a repair under way (a join answer or a catch-up). Live traffic goes ahead of other rooms' repairs; a room's own live stanzas to a peer room wait behind that pair's repair, so one sender's order is kept. Repairs go one at a time, in the order they started. After a window of eight repair stanzas the service pings the peer's service and sends no further repair stanza until the ping is answered or the probe timeout passes; an unanswered window ping is repeated once after a third of the probe timeout. A queue holds at most ten thousand stanzas, and a stanza beyond that fails its federation, which a join repairs. When a federation is interrupted or ends, its unsent repairs are discarded.
+**Option 4c: Per peer server, live traffic ahead of other rooms' repairs, in windows (chosen).** `FMUCPeerTransmit` keeps, for each peer server, a live queue and a lane for each pair of rooms with a repair under way (a join answer or a catch-up). Live traffic goes ahead of other rooms' repairs; a room's own live stanzas to a peer room wait behind that pair's repair, so one sender's order is kept. Repairs go one at a time, in the order they started. After a window of repair stanzas (eight by default, `xmpp.muc.room.fmuc.link.window-size`) the service pings the peer's service and sends no further repair stanza until the ping is answered or the probe timeout passes; an unanswered window ping is repeated once after a third of the probe timeout. A queue holds at most ten thousand stanzas by default (`xmpp.muc.room.fmuc.link.queue-bound`), and a stanza beyond that fails its federation, which a join repairs. When a federation is interrupted or ends, its unsent repairs are discarded. One send thread serves every peer server of the service, a bounded number of stanzas to each in turn.
 
 - ✅ A live message waits behind at most about one window of other rooms' repairs
 - ✅ One sender's messages arrive in the order sent, across a break and its repair
@@ -156,7 +156,7 @@ A message can arrive live, in a join answer's history, and in a send-back, so ea
 - ✅ No message is ever delivered twice
 - ❌ Unbounded memory, or a schema change to store identities
 
-**Option 6d: `origin_id`, a bounded memory and a cut-off (chosen).** The room that first accepts a message gives it an identity, carried as the `origin_id` attribute of the `fmuc` element and never changed. A room recognises a message by its `origin_id` or by nickname, `id` and body together. It remembers both keys for the last 1000 messages it accepted, rebuilt from its history when needed; past that it keeps one time, the latest original time of a message it may have delivered and no longer recognises, and drops any history message no later than that.
+**Option 6d: `origin_id`, a bounded memory and a cut-off (chosen).** The room that first accepts a message gives it an identity, carried as the `origin_id` attribute of the `fmuc` element and never changed. A room recognises a message by its `origin_id` or by nickname, `id` and body together. It remembers both keys for the last messages it accepted (1000 by default, `xmpp.muc.room.fmuc.remembered-messages`, or as many as the room's history keeps when more), rebuilt from its history when needed; past that it keeps one time, the latest original time of a message it may have delivered and no longer recognises, and drops any history message no later than that.
 
 - ✅ A message is shown once however it arrives, within the memory and the cut-off
 - ✅ Bounded memory, no schema change
@@ -178,8 +178,8 @@ A message can arrive live, in a join answer's history, and in a send-back, so ea
 **Option 7c: A permitted peer speaks for its own occupants only (chosen).** A room accepts a join only from a room on its permitted list. A peer speaks only for occupants it announced, and cannot announce a user whose address is on a domain this server hosts. History that names a present occupant, a member's reserved nickname or a user of this server is refused. An announced role decides whether a remote occupant's message in a moderated room, or subject change, is accepted, and gives no power in the local room. A kick announced by a peer is carried out when its actor is a moderator there, never of a local owner or admin, and can be switched off per service, peer server and room. A local moderator's kick of a remote occupant is relayed to the occupant's node, which decides; the occupant leaves only when that node reports the session's leave. An occupant is one session on one route into the room, and a nickname is held on one route only, so a node cannot take the nickname, or speak as the moderator, of a user who joined directly.
 
 - ✅ A peer cannot put words in the mouth of anyone present here, or act with local powers
-- ❌ The peer still learns the real addresses of the room's occupants, even in a semi-anonymous room, can remove a local occupant other than an owner or admin by a kick, and can attribute history to the nickname of a local user who has left and holds no reservation
-- ❌ An unset permitted list now permits no room, which is incompatible for existing federated rooms under ADR-011
+- ❌ The peer still learns the real addresses of the room's occupants, even in a semi-anonymous room, can remove a local occupant other than an owner or admin by a kick, can attribute history to the nickname of a local user who has left and holds no reservation, and, unless a limit is set, can announce any number of occupants: the administrators of the two servers set up their rooms between themselves
+- ❌ An unset permitted list permits no room, which is incompatible for existing federated rooms under ADR-011
 
 ## Decision
 
@@ -190,7 +190,7 @@ We will build FMUC as follows; the profile states each as rules, and the design 
 3. **Detection**: option 3c. Probes, with the join and probe timeouts counted from progress, and a stalled outgoing connection closed after an unanswered probe.
 4. **Scheduling**: option 4c. One scheduler per peer server, live traffic ahead of other rooms' repairs, repairs one at a time in windows confirmed by a ping, one sender's order kept, and a bounded queue.
 5. **Stream Management**: option 5c. FMUC behaves the same by default; the resumption hold (default 0) bounds how long deadlines wait for a resumption; a failed probe abandons the stream before the close.
-6. **Message identity**: option 6d. `origin_id`, a memory of 1000 messages, and a cut-off time.
+6. **Message identity**: option 6d. `origin_id`, a memory of messages (1000 by default), and a cut-off time.
 7. **Trust**: option 7c. A permitted peer speaks for its own occupants only.
 
 Primary-replica mode is removed from the code (the enum constant `FMUCMode.MasterSlave` stays), and FMUC stays off while clustering is enabled in the configuration or started; a node that joins a cluster ends its federations before its rooms are merged into the cluster's copies.

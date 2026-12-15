@@ -1115,6 +1115,11 @@ public class PubSubEngine
         // XEP-0060 section 5.7.2: when the requester has no affiliations, return a result IQ with an empty
         // <affiliations/> element, rather than an error.
         Element affiliationsElement = replyChildElement.element("affiliations");
+        // The reply's <affiliations/> element was copied from the request, which could have included one or more
+        // child elements of its own (for example: a client erroneously including an <affiliation/> element). Clear
+        // these out, so that the response only ever contains the affiliations that are actually stored for the
+        // requester, rather than retaining any unexpected content taken over from the request.
+        affiliationsElement.clearContent();
         // Add information about affiliations without subscriptions
         for (NodeAffiliate affiliate : affiliations) {
             Element affiliateElement = affiliationsElement.addElement("affiliation");

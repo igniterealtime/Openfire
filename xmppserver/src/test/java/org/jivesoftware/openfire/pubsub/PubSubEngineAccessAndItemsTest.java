@@ -179,4 +179,31 @@ public class PubSubEngineAccessAndItemsTest
 
         Mockito.verify(node).sendPublishedItems(request, List.of(item1));
     }
+
+    /**
+     * XEP-0060 §5.7.2: when the requester has no stored affiliations, the response's &lt;affiliations/&gt; element
+     * must be empty. This must hold even when the request itself included an (erroneous) &lt;affiliation/&gt; child
+     * element, as the response is built from a copy of the request's child element, which must not leak unrelated
+     * content into the (successful) response.
+     */
+    @Test
+    public void testGetAffiliationsWithNoStoredAffiliationsReturnsEmptyAffiliationsElement() throws Exception
+    {
+        Mockito.when(mockService.getNodes()).thenReturn(List.of());
+
+        final IQ iq = new IQ(IQ.Type.get);
+        iq.setFrom(user);
+        final Element pubsub = iq.setChildElement("pubsub", NS);
+        final Element affiliations = pubsub.addElement("affiliations");
+        // Simulate a client erroneously including an <affiliation/> child in the request.
+        affiliations.addElement("affiliation").addAttribute("node", "some-node").addAttribute("affiliation", "owner");
+
+        engine.process(mockService, iq).get();
+
+        final IQ response = capture();
+        assertEquals(IQ.Type.result, response.getType(), "A get-affiliations request must be answered with a result IQ when the requester has no stored affiliations.");
+        final Element responseAffiliations = response.getChildElement().element("affiliations");
+        assertNotNull(responseAffiliations, "The response must contain an <affiliations/> element.");
+        assertTrue(responseAffiliations.elements().isEmpty(), "The response's <affiliations/> element must not contain any <affiliation/> child when the requester has no stored affiliations, even if the request erroneously included one.");
+    }
 }

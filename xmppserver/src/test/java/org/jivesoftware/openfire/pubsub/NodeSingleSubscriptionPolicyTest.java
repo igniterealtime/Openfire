@@ -147,6 +147,52 @@ public class NodeSingleSubscriptionPolicyTest
     }
 
     /**
+     * Verifies that an explicit PubSub 'subscribe' request (presenceBasedOrigin=false) is never tagged as
+     * presence-based, even when the subscriber's bare JID happens to already be known, at the service level, as a
+     * presence-based subscriber (eg: because of an unrelated, separate presence-based subscription). The
+     * resulting subscription must be classified purely based on the origin of this specific request, not on that
+     * unrelated, sticky, per-subscriber flag.
+     */
+    @Test
+    public void testExplicitSubscriptionRequestIsNeverPresenceBasedEvenWhenSubscriberIsKnownAsPresenceBasedElsewhere()
+    {
+        // Setup test fixture.
+        final RecordingPubSubService service = new RecordingPubSubService(false);
+        service.markPresenceBasedSubscriber(OWNER);
+        final TestLeafNode node = new TestLeafNode(service, "test-node");
+
+        // Execute system under test: an explicit subscription request (not presence-based in origin) for the
+        // same bare JID that is already known as a presence-based subscriber elsewhere.
+        node.createSubscription(null, OWNER, DESKTOP, false, null, false);
+
+        // Verify results.
+        final NodeSubscription subscription = node.getSubscription(DESKTOP);
+        assertNotNull(subscription, "Precondition failed: a subscription should have been created.");
+        assertFalse(subscription.isPresenceBased(), "An explicit subscription request must not be tagged as presence-based, regardless of any unrelated presence-based subscription that the same JID might have.");
+    }
+
+    /**
+     * Verifies that a subscription request that originates from a presence (sub)subscription event
+     * (presenceBasedOrigin=true) is tagged as presence-based, independent of whatever the service-level
+     * "known presence-based subscriber" flag happens to report for the subscriber.
+     */
+    @Test
+    public void testPresenceBasedOriginRequestIsTaggedAsPresenceBased()
+    {
+        // Setup test fixture.
+        final RecordingPubSubService service = new RecordingPubSubService(false);
+        final TestLeafNode node = new TestLeafNode(service, "test-node");
+
+        // Execute system under test: a subscription request whose origin is a presence (sub)subscription event.
+        node.createSubscription(null, OWNER, DESKTOP, false, null, true);
+
+        // Verify results.
+        final NodeSubscription subscription = node.getSubscription(DESKTOP);
+        assertNotNull(subscription, "Precondition failed: a subscription should have been created.");
+        assertTrue(subscription.isPresenceBased(), "A subscription request that originates from a presence event must be tagged as presence-based.");
+    }
+
+    /**
      * Verifies that owner-scoped retrieval returns all of an owner's subscriptions, including those that target
      * different full JIDs.
      */
@@ -413,6 +459,7 @@ public class NodeSingleSubscriptionPolicyTest
         private final List<Packet> sentPackets = new ArrayList<>();
         private final List<JID> broadcastRecipients = new ArrayList<>();
         private final Map<JID, Map<JID, String>> subscriberPresences = new LinkedHashMap<>();
+        private final java.util.Set<JID> presenceBasedSubscribers = new java.util.HashSet<>();
 
         private RecordingPubSubService(final boolean multipleSubscriptionsEnabled)
         {
@@ -533,6 +580,17 @@ public class NodeSingleSubscriptionPolicyTest
         public boolean isMultipleSubscriptionsEnabled()
         {
             return multipleSubscriptionsEnabled;
+        }
+
+        @Override
+        public boolean isPresenceBasedSubscriber(final JID subscriber)
+        {
+            return presenceBasedSubscribers.contains(subscriber.asBareJID());
+        }
+
+        private void markPresenceBasedSubscriber(final JID subscriber)
+        {
+            presenceBasedSubscribers.add(subscriber.asBareJID());
         }
 
         @Override

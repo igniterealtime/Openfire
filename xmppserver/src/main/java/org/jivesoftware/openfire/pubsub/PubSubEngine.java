@@ -78,6 +78,25 @@ public class PubSubEngine
      * <code>null</code> when it completes.
      */
     public Future<?> process(final PubSubService service, final IQ iq) {
+        return process(service, iq, false);
+    }
+
+    /**
+     * Handles IQ packets sent to the pubsub service. Requests of disco#info and disco#items
+     * are not being handled by the engine. Instead the service itself should handle disco packets.
+     *
+     * @param service the PubSub service this action is to be performed for.
+     * @param iq      the IQ packet sent to the pubsub service.
+     * @param presenceBasedOrigin true when this IQ was generated internally, in response to a presence
+     *        (sub)subscription event (eg: XEP-0163 PEP), rather than sent by the subscriber itself. This is only
+     *        relevant to (and used by) subscription requests.
+     * @return <code>null</code> if the IQ packet was not handled by the engine, otherwise a {@link Future} that
+     * indicates when processing is complete. Processing will be carried out asynchronously if there is the possibility
+     * of sending a disco#info to a remote server, which could block for up to 60 seconds. If processing is carried out
+     * synchronously, the returned future completes immediately. Note that the returned future will only return
+     * <code>null</code> when it completes.
+     */
+    public Future<?> process(final PubSubService service, final IQ iq, final boolean presenceBasedOrigin) {
         // Ignore IQs of type ERROR or RESULT
         if (IQ.Type.error == iq.getType() || IQ.Type.result == iq.getType()) {
             return new ImmediateFuture<>();
@@ -99,7 +118,7 @@ public class PubSubEngine
             action = childElement.element("subscribe");
             if (action != null) {
                 // Entity subscribes to a node
-                return subscribeNode(service, iq, childElement, action);
+                return subscribeNode(service, iq, childElement, action, presenceBasedOrigin);
             }
             action = childElement.element("options");
             if (action != null) {
@@ -684,7 +703,7 @@ public class PubSubEngine
         leafNode.deleteItems(items);
     }
 
-    private Future<?> subscribeNode(final PubSubService service, final IQ iq, final Element childElement, Element subscribeElement) {
+    private Future<?> subscribeNode(final PubSubService service, final IQ iq, final Element childElement, Element subscribeElement, final boolean presenceBasedOrigin) {
         String nodeID = subscribeElement.attributeValue("node");
         final Node node;
         if (nodeID == null) {
@@ -738,10 +757,10 @@ public class PubSubEngine
         }
 
         // Complete this asynchronously, as UserManager::isRegisteredUser(JID) blocks, waiting for a result which may come in on this thread
-        return TaskEngine.getInstance().submit(() -> subscribeNodeAsync(iq, subscriberJID, node, owner, service, from, childElement, accessModel));
+        return TaskEngine.getInstance().submit(() -> subscribeNodeAsync(iq, subscriberJID, node, owner, service, from, childElement, accessModel, presenceBasedOrigin));
     }
 
-    private void subscribeNodeAsync(final IQ iq, final JID subscriberJID, final Node node, final JID owner, final PubSubService service, final JID from, final Element childElement, final AccessModel accessModel) {
+    private void subscribeNodeAsync(final IQ iq, final JID subscriberJID, final Node node, final JID owner, final PubSubService service, final JID from, final Element childElement, final AccessModel accessModel, final boolean presenceBasedOrigin) {
 
         // Check if the subscriber is an anonymous user.
         if (SessionManager.getInstance().isAnonymousClientSession(subscriberJID)) {
@@ -776,7 +795,7 @@ public class PubSubEngine
         }
 
         // Attempt to create a subscription and an affiliation, assuming none exist or duplicates are permissible.
-        node.createSubscription(iq, owner, subscriberJID, accessModel.isAuthorizationRequired(), optionsForm);
+        node.createSubscription(iq, owner, subscriberJID, accessModel.isAuthorizationRequired(), optionsForm, presenceBasedOrigin);
     }
 
     private void unsubscribeNode(PubSubService service, IQ iq, Element unsubscribeElement) {

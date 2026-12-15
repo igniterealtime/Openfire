@@ -281,6 +281,20 @@ public class PEPServiceManager implements EntityCapabilitiesListener {
         return pubSubEngine.process(service, iq);
     }
 
+    /**
+     * Processes an IQ packet sent to a PEP service, identifying whether the request was generated internally, in
+     * response to a presence (sub)subscription event, rather than by the subscriber itself.
+     *
+     * @param service the PEP service this action is to be performed for.
+     * @param iq the IQ packet sent to the PEP service.
+     * @param presenceBasedOrigin true when this IQ was generated internally, in response to a presence
+     *        (sub)subscription event (eg: XEP-0163 PEP), rather than sent by the subscriber itself.
+     * @return a {@link Future} that indicates when processing is complete.
+     */
+    public Future<?> process(PEPService service, IQ iq, boolean presenceBasedOrigin) {
+        return pubSubEngine.process(service, iq, presenceBasedOrigin);
+    }
+
     public boolean hasCachedService(JID owner) {
         return pepServices.get(owner.asBareJID()) != null;
     }

@@ -2210,6 +2210,35 @@ public abstract class Node implements Cacheable, Externalizable {
      */
     public void createSubscription(IQ originalIQ, JID owner, JID subscriber,
                                    boolean authorizationRequired, DataForm options) {
+        createSubscription(originalIQ, owner, subscriber, authorizationRequired, options, false);
+    }
+
+    /**
+     * Creates a new subscription and possibly a new affiliate if the owner of the subscription
+     * does not have any existing affiliation with the node. The new subscription might require
+     * to be authorized by a node owner to be active. If new subscriptions are required to be
+     * configured before being active then the subscription state would be "unconfigured".<p>
+     *
+     * The originalIQ parameter may be {@code null} when using this API internally. When no
+     * IQ packet was sent then no IQ result will be sent to the sender. The rest of the
+     * functionality is the same.
+     *
+     * @param originalIQ the IQ packet sent by the entity to subscribe to the node or
+     *        null when using this API internally.
+     * @param owner the JID of the affiliate.
+     * @param subscriber the JID where event notifications are going to be sent.
+     * @param authorizationRequired true if the new subscriptions needs to be authorized by
+     *        a node owner.
+     * @param options the data form with the subscription configuration or null if subscriber
+     *        didn't provide a configuration.
+     * @param presenceBasedOrigin true when this subscription request was generated internally, in response to a
+     *        presence (sub)subscription event (eg: XEP-0163 PEP), rather than as a result of an explicit PubSub
+     *        'subscribe' request made by the subscriber itself. This determines whether the resulting subscription
+     *        is tagged as presence-based, independent of whether the subscriber happens to otherwise be known as a
+     *        presence-based subscriber elsewhere (eg: because it holds another, presence-based subscription).
+     */
+    public void createSubscription(IQ originalIQ, JID owner, JID subscriber,
+                                   boolean authorizationRequired, DataForm options, boolean presenceBasedOrigin) {
         getLogger().trace("Create subscription for '{}' ('{}'). Authorization required: {}", owner, subscriber, authorizationRequired);
 
         final NodeSubscription duplicate = findDuplicate(subscriber, options);
@@ -2267,10 +2296,16 @@ public abstract class Node implements Cacheable, Externalizable {
         if (options != null) {
             subscription.configure(options);
         }
-        if (getService().isPresenceBasedSubscriber(subscriber)) {
-            // This subscriber is known to be presence-based (eg: XEP-0163 PEP subscriptions derived from a roster
-            // subscription). Tag the subscription as such up-front, so that it is never persisted to the database
-            // below in the first place, rather than being saved and then immediately removed again.
+        if (presenceBasedOrigin) {
+            // This subscription request was generated internally, in response to a presence (sub)subscription
+            // event (eg: XEP-0163 PEP subscriptions derived from a roster subscription), rather than as a result
+            // of an explicit PubSub 'subscribe' request made by the subscriber itself. Tag the subscription as
+            // such up-front, so that it is never persisted to the database below in the first place, rather than
+            // being saved and then immediately removed again. Note that this is based on the origin of this
+            // specific request, rather than on whether the subscriber is otherwise known as a presence-based
+            // subscriber (eg: via PubSubService#isPresenceBasedSubscriber(JID)), as that would incorrectly tag a
+            // genuine, explicit subscription request as presence-based too, were it made by a subscriber that
+            // already holds an (unrelated) presence-based subscription elsewhere.
             subscription.setPresenceBased(true);
         }
 

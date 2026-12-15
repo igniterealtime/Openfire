@@ -590,7 +590,11 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
             .map(NodeSubscription::getID)
             .collect(Collectors.toSet());
 
-        pepServiceManager.process(pepService, subscriptionPacket);
+        // Flag this request as being internally generated in response to a presence (sub)subscription event, so
+        // that Node#createSubscription recognizes the resulting subscription as presence-based based on the
+        // origin of this specific request, rather than on a (sticky) per-subscriber flag that could otherwise
+        // incorrectly cause an unrelated, genuinely explicit subscription request to also be tagged as such.
+        pepServiceManager.process(pepService, subscriptionPacket, true);
 
         final Collection<NodeSubscription> currentSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
         final Collection<NodeSubscription> newSubscriptions = currentSubscriptions.stream()

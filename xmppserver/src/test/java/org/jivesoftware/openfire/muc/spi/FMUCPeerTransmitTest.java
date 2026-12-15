@@ -710,13 +710,13 @@ public class FMUCPeerTransmitTest
     public void shutdownDoesNotWaitForAWindowThatThePeerHasNotConfirmed() throws Exception {
         // Arrange: a repair of three windows, of which the peer confirms none.
         final List<String> order = new CopyOnWriteArrayList<>();
-        final CountDownLatch firstWindow = new CountDownLatch(FMUCPeerTransmit.WINDOW_SIZE + 1);
+        final CountDownLatch firstWindow = new CountDownLatch(FMUCLimits.WINDOW_SIZE.property().getDefaultValue() + 1);
         final FMUCTransmitter transmitter = new FMUCTransmitter("conference", stanza -> {
             order.add(stanza.getID());
             firstWindow.countDown();
         }, clock, FMUCSettings::defaults);
         try {
-            for (int i = 1; i <= FMUCPeerTransmit.WINDOW_SIZE * 3; i++) {
+            for (int i = 1; i <= FMUCLimits.WINDOW_SIZE.property().getDefaultValue() * 3; i++) {
                 transmitter.submit(message(ROOM_A, PEER_A, "repair-" + i), Traffic.JOIN_ANSWER);
             }
             transmitter.submit(message(ROOM_A, PEER_A, "end-notice"), Traffic.LIVE);
@@ -730,7 +730,7 @@ public class FMUCPeerTransmitTest
             // Assert
             assertAll(
                 () -> assertEquals("end-notice", order.get(order.size() - 1), "the live stanza that waited behind the repair is written by the shutdown: " + order),
-                () -> assertEquals(FMUCPeerTransmit.WINDOW_SIZE + 2, order.size(), "the unsent windows of the repair are not written by the shutdown: " + order),
+                () -> assertEquals(FMUCLimits.WINDOW_SIZE.property().getDefaultValue() + 2, order.size(), "the unsent windows of the repair are not written by the shutdown: " + order),
                 () -> assertTrue(took.compareTo(Duration.ofSeconds(4)) < 0, "the shutdown does not wait for the peer: it took " + took),
                 () -> assertEquals(0, transmitter.backlog(PEER_DOMAIN).queued(), "nothing stays queued"));
         } finally {

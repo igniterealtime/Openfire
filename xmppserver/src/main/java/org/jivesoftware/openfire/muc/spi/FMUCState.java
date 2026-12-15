@@ -194,11 +194,6 @@ final class FMUCState implements Serializable
     }
 
     /**
-     * The number of messages that a room remembers (R28).
-     */
-    static final int REMEMBERED_MESSAGES = 1000;
-
-    /**
      * What the room remembers of a message that it accepted (R28): the two keys by which it is recognised, the node it
      * came from, its author and the time at which the room accepted it.
      *
@@ -319,13 +314,14 @@ final class FMUCState implements Serializable
     }
 
     /**
-     * Remembers a message, forgetting the oldest once more than {@link #REMEMBERED_MESSAGES} are remembered. The
+     * Remembers a message, forgetting the oldest once more than the given number are remembered. The
      * original time of a forgotten message is no later than the time at which the room accepted it, so that time
      * bounds what the room no longer recognises.
      *
      * @param message what is remembered of the message.
+     * @param limit the number of messages that the room remembers (see {@link FMUCLimits#rememberedMessages(int)}).
      */
-    void rememberMessage(@Nonnull final Remembered message) {
+    void rememberMessage(@Nonnull final Remembered message, final int limit) {
         if (message.originId() == null && message.fallbackKey() == null) {
             return;
         }
@@ -336,7 +332,7 @@ final class FMUCState implements Serializable
         if (message.fallbackKey() != null) {
             byFallbackKey.put(message.fallbackKey(), message);
         }
-        while (remembered.size() > REMEMBERED_MESSAGES) {
+        while (remembered.size() > limit) {
             final Remembered oldest = remembered.removeFirst();
             if (oldest.originId() != null) {
                 byOriginId.remove(oldest.originId(), oldest);

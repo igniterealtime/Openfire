@@ -124,12 +124,13 @@ class FMUCMessageIdentity
                 state.forgetUntil( original );
             }
         }
+        final int limit = FMUCLimits.rememberedMessages( keeps );
         for ( final Message stored : history ) {
             if ( stored.getBody() == null ) {
                 continue;
             }
             state.rememberMessage( new FMUCState.Remembered( FMUCStanzas.ownStanzaId( stored, room.getJID() ),
-                FMUCStanzas.fallbackKey( stored ).orElse( null ), FMUCState.Source.UNKNOWN, null, null, FMUCStanzas.acceptedStamp( stored ) ) );
+                FMUCStanzas.fallbackKey( stored ).orElse( null ), FMUCState.Source.UNKNOWN, null, null, FMUCStanzas.acceptedStamp( stored ) ), limit );
         }
     }
 
@@ -243,7 +244,7 @@ class FMUCMessageIdentity
     {
         ensureMemory();
         state.rememberMessage( new FMUCState.Remembered( keys.originId(), keys.fallbackKey(),
-            node == null ? FMUCState.Source.LOCAL : FMUCState.Source.NODE, node, author, acceptedAt ) );
+            node == null ? FMUCState.Source.LOCAL : FMUCState.Source.NODE, node, author, acceptedAt ), FMUCLimits.rememberedMessages( room.getHistoryLimit() ) );
     }
 
     /**
@@ -442,7 +443,7 @@ class FMUCMessageIdentity
             if ( FMUCPeerPolicy.isTooFarAhead( original, now ) ) {
                 // As R49 for a subject: a node cannot make its messages the newest of the room's history for good by
                 // dating them in the future. Such a message is kept with the time it arrived.
-                Log.debug( "(room: '{}'): A history message from '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), node, original, FMUCHandler.MAX_CLOCK_AHEAD );
+                Log.debug( "(room: '{}'): A history message from '{}' is dated {}, more than {} ahead of this server's clock; it is kept with the time it arrived.", room.getJID(), node, original, FMUCLimits.MAX_CLOCK_AHEAD.get() );
                 original = now;
             }
             // The author of history may have left, so no occupant identifier of this room can be given to it.

@@ -75,11 +75,9 @@ FMUCServiceCoordinator#propagate(MUCRoom,Packet,MUCOccupant)
 FMUCServiceCoordinator#roomDestroyed(MUCRoom)
 FMUCServiceCoordinator#stopFederation(MUCRoom,JID)
 FMUCServiceSettings
-FMUCServiceSettings#MAX_PEERS
 FMUCServiceSettings#MAX_PEER_DOMAIN_LENGTH
 FMUCServiceSettings#MAX_ROOM_NAME_LENGTH
 FMUCServiceSettings#MAX_SECONDS
-FMUCServiceSettings#MAX_STRIPPED_PRESENCE_EXTENSIONS_LENGTH
 FMUCServiceSettings#MIN_SECONDS
 FMUCServiceSettings#getPeerOverrides()
 FMUCServiceSettings#getPeerRemoteKicks()

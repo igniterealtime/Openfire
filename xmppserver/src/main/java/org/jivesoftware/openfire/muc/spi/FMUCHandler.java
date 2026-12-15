@@ -117,35 +117,6 @@ class FMUCHandler
     private static final int STATUS_REMOVED_BY_FAILURE = 333;
 
     /**
-     * The largest number of occupants that a room admits through one node, and that the answer to a join request may
-     * announce (R79).
-     */
-    static final int MAX_OCCUPANTS_THROUGH_ONE_NODE = 1000;
-
-    /**
-     * The largest number of live stanzas that a room holds while a join is in progress (R76, R79).
-     */
-    static final int MAX_HELD_DURING_JOIN = 100;
-
-    /**
-     * The largest number of history messages that a room asks for in a join request and that the answer to it may make
-     * the room hold, when the room keeps all its history (R7, R79): the number of messages whose identity a room
-     * remembers (R28).
-     */
-    static final int MAX_HISTORY_IN_ANSWER_WHEN_ALL_KEPT = 1000;
-
-    /**
-     * The largest number of characters of text supplied by another node (the reason of a refusal) that is logged or
-     * kept.
-     */
-    static final int MAX_PEER_TEXT_LENGTH = 200;
-
-    /**
-     * How far ahead of the local clock the time of a live subject change may be (R49).
-     */
-    static final Duration MAX_CLOCK_AHEAD = Duration.ofMinutes( 1 );
-
-    /**
      * A control character, which a peer could put in what is logged of a stanza that the room drops to break the line.
      */
     private static final Pattern CONTROL_CHARACTER = Pattern.compile( "\\p{Cntrl}" );
@@ -302,7 +273,7 @@ class FMUCHandler
             // Nothing sends for a room whose service has no coordinator: what the room queues is never written.
             this.transmitter = new FMUCTransmitter( ROUTER_OUTBOX, clock, settings, task -> {
                 throw new RejectedExecutionException( "The service of room '" + chatroom.getName() + "' has no FMUC sender." );
-            }, FMUCPeerTransmit.WINDOW_SIZE, FMUCPeerTransmit.QUEUE_BOUND );
+            }, FMUCLimits.WINDOW_SIZE::get, FMUCLimits.QUEUE_BOUND::get );
             this.ticker = () -> null;
             this.outgoingSessions = peerDomain -> FMUCLinkCloseSource.SessionState.NONE;
             this.stalledSessions = (peerDomain, probeSentAt, now) -> false;
@@ -339,7 +310,7 @@ class FMUCHandler
      * is written, in order, when the task runs.
      */
     FMUCHandler(@Nonnull FMUCRoom room, @Nonnull FMUCOutbox outbox, @Nonnull Clock clock, @Nonnull Supplier<FMUCSettings> settings, @Nonnull Executor executor) {
-        this( room, outbox, clock, settings, new FMUCTransmitter( outbox, clock, settings, executor, Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND ) );
+        this( room, outbox, clock, settings, new FMUCTransmitter( outbox, clock, FMUCSettings.Source.same( settings ), executor, () -> Integer.MAX_VALUE, FMUCLimits.QUEUE_BOUND::get ) );
     }
 
     /**
@@ -1531,8 +1502,8 @@ class FMUCHandler
 
     /**
      * Logs a stanza from another room that this room refuses or drops (R72). It is logged in full at DEBUG every time,
-     * and at WARN, without the stanza and without a stack trace, at most once a minute for each sending domain
-     * ({@link FMUCDropLog}), so that a peer cannot fill the log.
+     * and at WARN, without the stanza and without a stack trace, at most once in the interval of {@link FMUCLimits#WARN_INTERVAL} for each
+     * sending domain ({@link FMUCDropLog}), so that a peer cannot fill the log.
      *
      * @param sender the address that sent the stanza, or null when it is not known.
      * @param stanza the stanza, or null when there is none to show.
@@ -2051,7 +2022,7 @@ class FMUCHandler
 
     /**
      * Admits an occupant that a node announced. An announcement is dropped when its author is a user of a domain this
-     * server hosts (R44), when the node has reached its limit of occupants (R79), or when the same full address is
+     * server hosts (R44), when the node has reached the limit of occupants of R79, or when the same full address is
      * already in the room (R45). An occupant whose nickname is held in the room by an occupant that the room knows
      * locally or through another node, or through the same node by a user with another bare address, or is reserved
      * for another member of the room, is not admitted and is returned to the node as a collision (R24).
@@ -2069,8 +2040,9 @@ class FMUCHandler
             dropped( presence.getFrom(), presence, "Dropping the announcement by '{}' of '{}', a user of a domain that this server hosts.", node, author );
             return;
         }
-        if ( occupantsThrough( node ).size() >= MAX_OCCUPANTS_THROUGH_ONE_NODE ) {
-            dropped( presence.getFrom(), presence, "Dropping the announcement by '{}' of '{}': the room admits no more than {} occupants through one node.", node, author, MAX_OCCUPANTS_THROUGH_ONE_NODE );
+        final int occupantLimit = FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.get();
+        if ( occupantsThrough( node ).size() >= occupantLimit ) {
+            dropped( presence.getFrom(), presence, "Dropping the announcement by '{}' of '{}': the room admits no more than {} occupants through one node.", node, author, occupantLimit );
             return;
         }
         for ( final MUCOccupant occupant : room.getOccupants() ) {
@@ -2752,11 +2724,11 @@ class FMUCHandler
             return;
         }
         // R33 and R49: a change is ordered by the time it was made, as its node states it; one without a timestamp is
-        // given the time of receipt, and one dated more than a minute ahead of the local clock is refused.
+        // given the time of receipt, and one dated further ahead of the local clock than FMUCLimits.MAX_CLOCK_AHEAD allows is refused.
         final Instant now = clock.instant();
         final Instant madeAt = parsed.stamp() == null ? now : parsed.stamp();
         if ( FMUCPeerPolicy.isTooFarAhead( madeAt, now ) ) {
-            dropped( message.getFrom(), message, "Refusing a subject change from '{}' dated {}, which is more than {} ahead of this server's clock. The clocks of the two servers differ.", node, madeAt, MAX_CLOCK_AHEAD );
+            dropped( message.getFrom(), message, "Refusing a subject change from '{}' dated {}, which is more than {} ahead of this server's clock. The clocks of the two servers differ.", node, madeAt, FMUCLimits.MAX_CLOCK_AHEAD.get() );
             return;
         }
         if ( !isLaterThanTheSubjectHeld( madeAt, message.getSubject() ) ) {

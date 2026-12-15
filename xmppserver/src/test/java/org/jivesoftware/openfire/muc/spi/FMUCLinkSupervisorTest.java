@@ -145,7 +145,7 @@ public class FMUCLinkSupervisorTest
     @Tag("fmuc-R83")
     public void probeTimeoutRunsFromWhenTheBacklogAheadOfItDrained() {
         // Arrange: a joined room with ten occupants, whose sender writes four repair stanzas at a time.
-        h = new FMUCTestHarness(4, FMUCPeerTransmit.QUEUE_BOUND);
+        h = new FMUCTestHarness(4, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
         for (int i = 0; i < 10; i++) {
             h.addLocalOccupant("Local" + i, "");
         }

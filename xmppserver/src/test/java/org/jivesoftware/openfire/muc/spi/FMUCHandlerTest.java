@@ -23,6 +23,7 @@ import org.jivesoftware.openfire.muc.Role;
 import org.jivesoftware.openfire.muc.spi.FMUCFederation.Phase;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.DisplayName;
@@ -124,6 +125,11 @@ public class FMUCHandlerTest
     public void createHarness() {
         FMUCTestHarness.setFmucEnabledForServer(true);
         h = new FMUCTestHarness();
+    }
+
+    @AfterEach
+    public void restoreOccupantLimit() {
+        org.jivesoftware.util.JiveGlobals.deleteProperty(FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().getKey());
     }
 
     /**
@@ -877,6 +883,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R79")
         public void testPendingAnswerWithMorePresencesThanTheLimitOnRemoteOccupantsFailsTheJoin() {
             // Arrange
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.localJoins("Ada");
 
             // Act
@@ -895,6 +902,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testPendingAnswerMayHoldAsManyPresencesAsTheLimitOnRemoteOccupants() {
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.localJoins("Ada");
 
             for (int i = 0; i < 1000; i++) {
@@ -1461,6 +1469,7 @@ public class FMUCHandlerTest
         @Test
         @Tag("fmuc-R79")
         public void testRoomAdmitsAtMostAThousandOccupantsThroughOneNode() {
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.acceptJoinFrom(WEST, "Cy");
 
             for (int i = 0; i < 1005; i++) {
@@ -1474,6 +1483,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R79")
         public void testLimitOnOccupantsThroughOneNodeDoesNotCountOtherNodes() {
             // Arrange
+            FMUCLimits.OCCUPANTS_THROUGH_ONE_NODE.property().setValue(1000);
             h.acceptJoinFrom(WEST, "Cy");
             h.acceptJoinFrom(EAST, "Eve");
             for (int i = 0; i < 999; i++) {
@@ -5950,7 +5960,7 @@ public class FMUCHandlerTest
          * @return the harness, of which what was sent before the catch-up is forgotten.
          */
         private FMUCTestHarness pacedWithACatchUpUnderWay() {
-            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
             paced.room.historyLimit = 50;
             final MUCOccupant ada = paced.federateWithNorth(paced.peerPresence(NORTH, "Ben", BEN, ""));
             paced.clock.advance(Duration.ofSeconds(10));
@@ -6044,7 +6054,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R82")
         public void testJoinAnswerThatIsNotYetSentIsDiscardedWhenTheJoinedSideEndsTheFederation() {
             // Arrange: a joined room whose answer of twenty occupants is paced.
-            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCPeerTransmit.QUEUE_BOUND);
+            final FMUCTestHarness paced = new FMUCTestHarness(8, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
             for (int i = 1; i <= 20; i++) {
                 paced.localJoins("Local" + i);
             }
@@ -6068,7 +6078,7 @@ public class FMUCHandlerTest
         @Tag("fmuc-R82")
         public void testRepairsLeftForThePeerAreDiscardedBeforeANewJoinRequest() {
             // Arrange: repair stanzas of the room to the room that it is about to join are left queued behind a window.
-            final FMUCTestHarness paced = new FMUCTestHarness(2, FMUCPeerTransmit.QUEUE_BOUND);
+            final FMUCTestHarness paced = new FMUCTestHarness(2, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
             for (int i = 1; i <= 5; i++) {
                 paced.transmitter.submit(message("<message type='groupchat' from='" + ROOM + "/Zoe' to='" + NORTH + "' id='stale-" + i + "'><body>stale " + i + "</body></message>"), FMUCPeerTransmit.Traffic.CATCH_UP);
             }

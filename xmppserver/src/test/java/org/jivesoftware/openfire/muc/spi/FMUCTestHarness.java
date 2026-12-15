@@ -326,7 +326,7 @@ final class FMUCTestHarness
      * once.
      */
     FMUCTestHarness() {
-        this(Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND);
+        this(Integer.MAX_VALUE, FMUCLimits.QUEUE_BOUND.property().getDefaultValue());
     }
 
     /**
@@ -347,7 +347,7 @@ final class FMUCTestHarness
      * @param marks where the high-water mark of the room is kept across a restart.
      */
     FMUCTestHarness(FMUCHighWaterMarkStore marks) {
-        this(Integer.MAX_VALUE, FMUCPeerTransmit.QUEUE_BOUND, marks);
+        this(Integer.MAX_VALUE, FMUCLimits.QUEUE_BOUND.property().getDefaultValue(), marks);
     }
 
     private FMUCTestHarness(int windowSize, int queueBound, FMUCHighWaterMarkStore marks) {

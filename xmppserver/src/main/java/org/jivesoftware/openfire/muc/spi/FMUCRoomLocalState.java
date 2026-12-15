@@ -123,11 +123,6 @@ final class FMUCRoomLocalState
     record RelayedPrivateMessage(JID node, String nickname, JID sender, String id, Instant sentAt) {}
 
     /**
-     * The most private messages that are remembered as relayed; the oldest is forgotten first.
-     */
-    static final int MAX_RELAYED_PRIVATE_MESSAGES = 1000;
-
-    /**
      * The private messages that the room relayed to a node, oldest first, so that an error that a node returns for one
      * is given to its sender, and an error for anything else is not (R31). Used while holding the lock of the room.
      */

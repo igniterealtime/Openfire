@@ -29,7 +29,6 @@
 <%--@elvariable id="strip" type="java.lang.String"--%>
 <%--@elvariable id="minSeconds" type="java.lang.Long"--%>
 <%--@elvariable id="maxSeconds" type="java.lang.Long"--%>
-<%--@elvariable id="maxPeers" type="java.lang.Integer"--%>
 <%--@elvariable id="maxDomainLength" type="java.lang.Integer"--%>
 <%--@elvariable id="serviceTitle" type="java.lang.String"--%>
 <%--@elvariable id="peersTitle" type="java.lang.String"--%>
@@ -112,7 +111,7 @@
     <fmt:message key="muc.service.federation.strip.title" var="stripTitle"/>
     <admin:contentBox title="${stripTitle}">
         <p><fmt:message key="muc.service.federation.strip.info"/></p>
-        <input type="text" size="80" maxlength="2000" name="strip" id="strip" value="${fn:escapeXml(strip)}"
+        <input type="text" size="80" name="strip" id="strip" value="${fn:escapeXml(strip)}"
                class="${not empty errors['strip'] ? 'fmuc-field-error' : ''}">
         <c:if test="${not empty errors['strip']}"><br><span class="jive-error-text"><fmt:message key="${errors['strip']}"/></span></c:if>
     </admin:contentBox>
@@ -133,7 +132,7 @@
 <%-- The overrides for each peer: a table of those kept, each with its own Remove form, and a form to add or change one. --%>
 <fmt:message key="muc.service.federation.peers.title" var="peersTitle"/>
 <admin:contentBox title="${peersTitle}">
-    <p><fmt:message key="muc.service.federation.peers.info"><fmt:param value="${maxPeers}"/></fmt:message></p>
+    <p><fmt:message key="muc.service.federation.peers.info"/></p>
     <c:choose>
         <c:when test="${empty peers}">
             <p><i><fmt:message key="muc.service.federation.peers.none"/></i></p>
@@ -193,7 +192,7 @@
                 <td>
                     <input type="text" size="40" maxlength="${maxDomainLength}" name="peerDomain" id="peerDomain" value="${fn:escapeXml(peerForm.domain)}"
                            class="${not empty peerForm.errors['peerDomain'] ? 'fmuc-field-error' : ''}">
-                    <c:if test="${not empty peerForm.errors['peerDomain']}"><br><span class="jive-error-text"><fmt:message key="${peerForm.errors['peerDomain']}"><fmt:param value="${maxDomainLength}"/><fmt:param value="${maxPeers}"/></fmt:message></span></c:if>
+                    <c:if test="${not empty peerForm.errors['peerDomain']}"><br><span class="jive-error-text"><fmt:message key="${peerForm.errors['peerDomain']}"><fmt:param value="${maxDomainLength}"/></fmt:message></span></c:if>
                 </td>
             </tr>
             <c:forEach var="timing" items="${timings}">

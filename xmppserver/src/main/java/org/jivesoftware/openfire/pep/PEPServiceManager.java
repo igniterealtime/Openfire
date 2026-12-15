@@ -160,6 +160,14 @@ public class PEPServiceManager implements EntityCapabilitiesListener {
             if ( pepService != null ) {
                 Log.debug("PEP: Restored service for {} from the database.", jid);
                 pubSubEngine.start(pepService);
+
+                // Presence-based (implicit) subscriptions are never persisted to the database (they're
+                // intentionally ephemeral), so they are lost whenever the service gets removed from the
+                // cache (eg: after a server restart, or because the cache entry got evicted/invalidated
+                // elsewhere in the cluster). Rebuild them from the roster, exactly as is done when a brand
+                // new service is auto-created below, so that restored contacts regain their root
+                // subscriptions.
+                XMPPServer.getInstance().getIQPEPHandler().addSubscriptionForRosterItems( pepService );
             } else if (autoCreate) {
                 Log.debug("PEP: Auto-created service for {}.", jid);
                 pepService = this.create(jid);

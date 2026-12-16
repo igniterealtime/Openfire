@@ -23,6 +23,11 @@ import org.jivesoftware.openfire.session.Session;
  * node. Use the {@link ServerSessionEventDispatcher#addListener(ServerSessionEventListener)} method to register for
  * events.
  *
+ * Listeners receive both incoming and outgoing server sessions, and are told when each of them is destroyed, whichever
+ * way it closes. An implementation that is concerned with only one kind must check the type of the session (for
+ * example, {@code session instanceof OutgoingServerSession}) and ignore the others. An incoming server session only
+ * receives stanzas: a stanza that is processed on it is not sent to the remote server.
+ *
  * A session that is detached by Stream Management is not destroyed until it is closed or its resumption window ends:
  * detaching and resuming it are not reported. A server that resumes an incoming stream first authenticates a new
  * incoming session on its new connection: that session is reported as created, and then as destroyed when it hands its

@@ -59,7 +59,7 @@ import java.util.UUID;
  * join timeout, the probe timeout and the link deadline can then be held ({@link #outgoingSession}), for at most the
  * resumption hold, which is zero (no hold) by default: they do not pass, and when the session is resumed, or the hold
  * has passed, the join and probe timeouts count from then and the link deadline is moved on by the time it was held.
- * When the session ends without being resumed, the hold ends too ({@link #outgoingSessionEnded(Instant)}). With no
+ * When the session ends without being resumed, the hold ends too ({@link #outgoingSessionEnded(Instant, Instant)}). With no
  * hold, a peer whose server stopped or crashed is found out as quickly as without Stream Management, at the cost of
  * a failure, and its occupants shown leaving, when a link is down for longer than the probe and link timeouts but
  * resumed.
@@ -195,6 +195,11 @@ final class FMUCLinkSupervisor implements Serializable
     private boolean sessionDetached;
 
     /**
+     * While {@link #sessionDetached}, when the session was found detached; null otherwise.
+     */
+    private Instant detachedSince;
+
+    /**
      * Whether the probe that awaits its answer was handed over while the outgoing session was detached, or waited while
      * it was: the session holds that probe, which is lost should the session end without being resumed.
      */
@@ -307,7 +312,7 @@ final class FMUCLinkSupervisor implements Serializable
      *
      * Detached but no longer resumable, or not found: a hold ends as when the session is resumed, so that a session
      * that is about to end, or whose end was not reported, never keeps the deadlines from passing. A probe held by the
-     * session is still taken to be in it, until its end is reported ({@link #outgoingSessionEnded(Instant)}).
+     * session is still taken to be in it, until its end is reported ({@link #outgoingSessionEnded(Instant, Instant)}).
      *
      * @param state the state of the session, or null when it is not known, which changes nothing but ends a hold that
      * has passed.
@@ -332,7 +337,7 @@ final class FMUCLinkSupervisor implements Serializable
         switch ( state ) {
             case RESUMABLE: {
                 final boolean found = !sessionDetached;
-                sessionDetached = true;
+                foundDetached( now );
                 probeInDetachedSession |= probeId != null;
                 if ( !held && !holdSpent && hold.compareTo( Duration.ZERO ) > 0 ) {
                     held = true;
@@ -348,38 +353,58 @@ final class FMUCLinkSupervisor implements Serializable
             }
             case DETACHED: {
                 final boolean found = !sessionDetached;
-                sessionDetached = true;
+                foundDetached( now );
                 probeInDetachedSession |= probeId != null;
                 release( now );
                 return found;
             }
             case ATTACHED:
                 sessionDetached = false;
+                detachedSince = null;
                 probeInDetachedSession = false;
                 holdSpent = false;
                 release( now );
                 return false;
             default:
                 sessionDetached = false;
+                detachedSince = null;
                 holdSpent = false;
                 release( now );
                 return false;
         }
     }
 
+    private void foundDetached( @Nonnull final Instant now )
+    {
+        if ( !sessionDetached ) {
+            sessionDetached = true;
+            detachedSince = now;
+        }
+    }
+
     /**
-     * Records that the outgoing session to the peer's server ended, or that its connection closed. A hold ends, as when
-     * the session can no longer be resumed.
+     * Records that the outgoing session to the peer's server ended. A hold ends, as when the session can no longer be
+     * resumed.
+     *
+     * The notice of an end can reach the room after the session that replaced the one that ended was itself found
+     * detached. The hold, and the probe held by a detached session, then belong to the replacement, and are left as
+     * they are: a session that was found detached only after the given session had closed is another session.
      *
      * @param now the current time.
+     * @param closedAtOrNull when the session that ended was seen to have closed, when that is known (a session that
+     * this server closed because a probe went unanswered, R91), or null.
      * @return true when a probe awaits its answer that the session held while it was detached: it is lost with the
      * session, and is to be sent again.
      */
-    boolean outgoingSessionEnded( @Nonnull final Instant now )
+    boolean outgoingSessionEnded( @Nonnull final Instant now, @Nullable final Instant closedAtOrNull )
     {
+        if ( closedAtOrNull != null && sessionDetached && detachedSince != null && detachedSince.isAfter( closedAtOrNull ) ) {
+            return false;
+        }
         final boolean lost = probeInDetachedSession && probeId != null;
         probeInDetachedSession = false;
         sessionDetached = false;
+        detachedSince = null;
         holdSpent = false;
         release( now );
         return lost;

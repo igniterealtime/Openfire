@@ -734,7 +734,7 @@ public class FMUCLinkSupervisorTest
 
         // Act: Openfire ends the session unresumed, and reports it as destroyed.
         h.outgoingSessions.remove(NORTH.getDomain());
-        final boolean changed = h.handler.serverSessionClosed(NORTH.getDomain(), true);
+        final boolean changed = h.handler.serverSessionClosed(NORTH.getDomain(), true, null, true);
         final List<IQ> probes = h.probesTo(NORTH);
         h.answerProbe(held);
         final boolean pendingAfterTheLateAnswer = h.handler.getOutboundFederation().hasPendingProbe();

@@ -1000,8 +1000,9 @@ final class FMUCFederation implements Serializable
      * probe interval. The probe awaits its answer as any other: unanswered within the probe timeout it is a failure
      * (R55), answered it confirms the link (R54).
      *
-     * The outgoing session, which carries what the room sends: a hold that its detachment began ends (R90), and a probe
-     * that awaits its answer and was held by the session while it was detached is lost with it. A Federated
+     * The outgoing session, which carries what the room sends, ended: a hold that its detachment began ends (R90), and a
+     * probe that awaits its answer and was held by the session while it was detached is lost with it. A connection that
+     * closed, of a session that may still be resumed, ends no hold and loses no probe. A Federated
      * federation, or a Waiting one that probes before it joins again, sends a new probe at once in its place, whose
      * probe timeout counts from now.
      *
@@ -1012,18 +1013,20 @@ final class FMUCFederation implements Serializable
      * its answer went over the session that ended, and a new one is sent at once in its place.
      *
      * This server closed that outgoing session because a probe sent over it went unanswered (R91), which ends it: only
-     * what was sent no later than that close went over the closed connection. A federation is interrupted when
+     * what was sent no later than the time at which the session was seen to have closed went over the closed
+     * connection. A federation is interrupted when
      * something that it sent by then is unconfirmed, and a probe that awaits its answer is replaced when it was sent by
      * then, so that several rooms federated with rooms of one server do not each wait out the probe timeout on a
      * connection that one of them found stalled. A further notice of the same close finds nothing sent by then, and
-     * changes nothing.
+     * changes nothing. A hold, and a probe held by a detached session, that began only after that close belong to the
+     * session that replaced the closed one, and are left as they are.
      *
      * In any other phase nothing is done.
      *
      * @param now the current time.
      * @param outgoing whether the session was the outgoing session of this server.
-     * @param closedForStallAt when this server closed the session because a probe went unanswered, or null when it
-     * closed for any other reason.
+     * @param closedForStallAt when the session that this server closed because a probe went unanswered was seen to
+     * have closed, or null when it closed for any other reason.
      * @param ended whether the session ended; false when only its connection closed, which Stream Management may
      * replace by resuming the session.
      * @param s the settings.
@@ -1033,12 +1036,14 @@ final class FMUCFederation implements Serializable
         final boolean outgoingEnded = outgoing && (ended || closedForStallAt != null);
         if (outgoingEnded && phase == Phase.FEDERATED && link == Link.CONFIRMING && unconfirmedSince != null
             && (closedForStallAt == null || !unconfirmedSince.isAfter(closedForStallAt))) {
-            supervisor.outgoingSessionEnded(now);
+            supervisor.outgoingSessionEnded(now, closedForStallAt);
             return interrupt(FMUCCause.OUTGOING_SESSION_ENDED, now, s);
         }
         final boolean sentOverTheSessionThatEnded = outgoingEnded && supervisor.hasPendingProbe()
             && (closedForStallAt == null || supervisor.isProbeSentBy(closedForStallAt));
-        final boolean probeLost = outgoing && (supervisor.outgoingSessionEnded(now) | sentOverTheSessionThatEnded);
+        // Only the end of the session ends a hold: a connection that closed may still be replaced by resuming the
+        // session, which then delivers the probe that it holds.
+        final boolean probeLost = outgoingEnded && (supervisor.outgoingSessionEnded(now, closedForStallAt) | sentOverTheSessionThatEnded);
         if (phase == Phase.FEDERATED && (probeLost || !supervisor.hasPendingProbe())) {
             return List.of(probe(now));
         }

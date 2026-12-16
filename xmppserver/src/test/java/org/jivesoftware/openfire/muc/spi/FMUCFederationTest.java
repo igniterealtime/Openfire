@@ -1254,6 +1254,32 @@ public class FMUCFederationTest
             () -> assertEquals(1, actionsOf(actions, FMUCFederation.SendProbe.class).size(), "the room probes at once (R58): " + actions));
     }
 
+    /**
+     * The connection of a detached outgoing session is reported closed after the tick found the session resumable and
+     * probed: the session can still be resumed and deliver the probe, so the hold stands and the probe is not replaced.
+     * The same holds for a notice of another session to the same server, such as one of another service, that ended.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    public void testConnectionCloseOfAResumableSessionKeepsTheHoldAndThePendingProbe() {
+        // Arrange
+        final FMUCSettings settings = S.withResumptionHold(Duration.ofMinutes(2));
+        final FMUCFederation federation = federated(Role.JOINING, settings);
+        now = now.plusSeconds(1);
+        final List<Action> onTheDetach = federation.tick(now, settings, null, FMUCLinkCloseSource.SessionState.RESUMABLE);
+        assertEquals(1, actionsOf(onTheDetach, FMUCFederation.SendProbe.class).size(), "scenario: a session found detached is probed at once");
+        assertTrue(federation.isHeldForResumption(), "scenario: the deadlines are held while the session can be resumed");
+        now = now.plusSeconds(1);
+
+        // Act
+        final List<Action> actions = federation.serverSessionClosed(now, true, null, false, settings);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(actions.isEmpty(), "a probe that the resumable session holds is not replaced: " + actions),
+            () -> assertTrue(federation.isHeldForResumption(), "the hold stands while the session can still be resumed"));
+    }
+
     @Test
     @Tag("fmuc-R58")
     public void testOutgoingSessionThatEndsReplacesAPendingProbeThatCoversNothing() {
@@ -1284,5 +1310,55 @@ public class FMUCFederationTest
 
         // Assert
         assertTrue(actions.isEmpty(), "a probe sent after the session was closed went over a new connection, and still awaits its answer: " + actions);
+    }
+
+    /**
+     * The notice that this server closed a stalled session can reach a room after the session that replaced it was
+     * found detached. The hold, and the probe that the detached session holds, belong to the replacement.
+     */
+    @Test
+    @Tag("fmuc-R90")
+    @Tag("fmuc-R91")
+    public void testLateNoticeOfASessionClosedForAStallKeepsTheHoldOfTheSessionThatReplacedIt() {
+        // Arrange: the stalled session was closed, and the session that replaced it was detached and found so.
+        final FMUCSettings settings = S.withResumptionHold(Duration.ofMinutes(2));
+        final FMUCFederation federation = federated(Role.JOINING, settings);
+        final Instant closedAt = now;
+        now = now.plusSeconds(1);
+        final List<Action> onTheDetach = federation.tick(now, settings, null, FMUCLinkCloseSource.SessionState.RESUMABLE);
+        assertEquals(1, actionsOf(onTheDetach, FMUCFederation.SendProbe.class).size(), "scenario: a session found detached is probed at once");
+        assertTrue(federation.isHeldForResumption(), "scenario: the deadlines are held while the session can be resumed");
+        now = now.plusSeconds(1);
+
+        // Act: the notice of the earlier close reaches the room only now.
+        final List<Action> actions = federation.serverSessionClosed(now, true, closedAt, true, settings);
+
+        // Assert
+        assertAll(
+            () -> assertTrue(actions.isEmpty(), "the probe that the newer session holds is not replaced: " + actions),
+            () -> assertTrue(federation.isHeldForResumption(), "the hold that the newer session began stands"));
+    }
+
+    @Test
+    @Tag("fmuc-R90")
+    @Tag("fmuc-R91")
+    public void testSessionClosedForAStallEndsAHoldThatBeganBeforeItsClose() {
+        // Arrange: the session was detached and found so, and this server then closed it for a stall.
+        final FMUCSettings settings = S.withResumptionHold(Duration.ofMinutes(2));
+        final FMUCFederation federation = federated(Role.JOINING, settings);
+        now = now.plusSeconds(1);
+        federation.tick(now, settings, null, FMUCLinkCloseSource.SessionState.RESUMABLE);
+        assertTrue(federation.isHeldForResumption(), "scenario: the deadlines are held while the session can be resumed");
+        now = now.plusSeconds(1);
+        final Instant closedAt = now;
+        now = now.plusSeconds(1);
+
+        // Act
+        final List<Action> actions = federation.serverSessionClosed(now, true, closedAt, true, settings);
+
+        // Assert
+        assertAll(
+            () -> assertFalse(federation.isHeldForResumption(), "the hold of the session that was closed ends with it"),
+            () -> assertEquals(1, actionsOf(actions, FMUCFederation.SendProbe.class).size(), "the probe that the closed session held is sent again: " + actions));
     }
 }

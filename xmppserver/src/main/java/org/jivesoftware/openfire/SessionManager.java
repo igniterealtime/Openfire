@@ -877,27 +877,30 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         Log.trace("Unregistering incoming server session for domain {} and stream ID {}", domain, streamID);
         final Set<String> remaining = session.getValidatedDomains().stream().filter(d -> !d.equals(domain)).collect(Collectors.toSet());
         LocalIncomingServerSession removed = null;
-        final Lock lock = incomingServerSessionInfoCache.getLock(streamID);
-        lock.lock();
         try {
-            if (!remaining.isEmpty()) {
-                Log.trace("Other validated domain(s) remain ({}). Replace the cache entry with an updated entry", String.join(", ", remaining));
-                localSessionManager.addIncomingServerSessions(streamID, session);
-                incomingServerSessionInfoCache.put(streamID, new IncomingServerSessionInfo(session));
-            } else {
-                Log.trace("This session does not have any validated domains anymore. Remove it completely.");
-                removed = localSessionManager.removeIncomingServerSessions(streamID);
-                incomingServerSessionInfoCache.remove(streamID);
+            final Lock lock = incomingServerSessionInfoCache.getLock(streamID);
+            lock.lock();
+            try {
+                if (!remaining.isEmpty()) {
+                    Log.trace("Other validated domain(s) remain ({}). Replace the cache entry with an updated entry", String.join(", ", remaining));
+                    localSessionManager.addIncomingServerSessions(streamID, session);
+                    incomingServerSessionInfoCache.put(streamID, new IncomingServerSessionInfo(session));
+                } else {
+                    Log.trace("This session does not have any validated domains anymore. Remove it completely.");
+                    removed = localSessionManager.removeIncomingServerSessions(streamID);
+                    incomingServerSessionInfoCache.remove(streamID);
+                }
+            } finally {
+                lock.unlock();
             }
+
+            // Update list of sockets/sessions coming from the same remote domain
+            CacheUtil.removeValueFromMultiValuedCache(domainSessionsCache, domain, streamID);
         } finally {
-            lock.unlock();
-        }
-
-        // Update list of sockets/sessions coming from the same remote domain
-        CacheUtil.removeValueFromMultiValuedCache(domainSessionsCache, domain, streamID);
-
-        if (removed != null) {
-            incomingServerSessionRemoved(removed);
+            // Once removed locally, no later unregister can find the session to report it, so report it even when a cache operation failed.
+            if (removed != null) {
+                incomingServerSessionRemoved(removed);
+            }
         }
     }
 
@@ -914,30 +917,33 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         Log.trace("Unregistering incoming server session for stream ID {}", streamID);
 
         final Set<String> domainsToRemove = new HashSet<>();
-        final LocalIncomingServerSession local;
-        final Lock lock = incomingServerSessionInfoCache.getLock(streamID);
-        lock.lock();
+        LocalIncomingServerSession local = null;
         try {
-            local = localSessionManager.removeIncomingServerSessions(streamID);
-            Log.trace("Found {} local incoming server session to remove for stream ID {}.", local == null ? "NO" : "a", streamID);
-            if (local != null) {
-                domainsToRemove.addAll(local.getValidatedDomains());
+            final Lock lock = incomingServerSessionInfoCache.getLock(streamID);
+            lock.lock();
+            try {
+                local = localSessionManager.removeIncomingServerSessions(streamID);
+                Log.trace("Found {} local incoming server session to remove for stream ID {}.", local == null ? "NO" : "a", streamID);
+                if (local != null) {
+                    domainsToRemove.addAll(local.getValidatedDomains());
+                }
+                final IncomingServerSessionInfo cached = incomingServerSessionInfoCache.remove(streamID);
+                Log.trace("Found {} cached server session info to remove for stream ID {}", local == null ? "NO" : "a", streamID);
+                if (cached != null) {
+                    domainsToRemove.addAll(cached.getValidatedDomains());
+                }
+                Log.trace("Removing validated domain(s) for stream ID {}: {}", streamID, String.join(", ", domainsToRemove));
+            } finally {
+                lock.unlock();
             }
-            final IncomingServerSessionInfo cached = incomingServerSessionInfoCache.remove(streamID);
-            Log.trace("Found {} cached server session info to remove for stream ID {}", local == null ? "NO" : "a", streamID);
-            if (cached != null) {
-                domainsToRemove.addAll(cached.getValidatedDomains());
-            }
-            Log.trace("Removing validated domain(s) for stream ID {}: {}", streamID, String.join(", ", domainsToRemove));
+
+            // Update list of sockets/sessions coming from the same remote domain
+            domainsToRemove.forEach(domain -> CacheUtil.removeValueFromMultiValuedCache(domainSessionsCache, domain, streamID));
         } finally {
-            lock.unlock();
-        }
-
-        // Update list of sockets/sessions coming from the same remote domain
-        domainsToRemove.forEach(domain -> CacheUtil.removeValueFromMultiValuedCache(domainSessionsCache, domain, streamID));
-
-        if (local != null) {
-            incomingServerSessionRemoved(local);
+            // Once removed locally, no later unregister can find the session to report it, so report it even when a cache operation failed.
+            if (local != null) {
+                incomingServerSessionRemoved(local);
+            }
         }
     }
 

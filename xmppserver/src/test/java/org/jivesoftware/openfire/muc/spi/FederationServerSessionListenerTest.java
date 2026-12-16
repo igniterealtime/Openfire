@@ -190,6 +190,28 @@ public class FederationServerSessionListenerTest
 
     @Test
     @Tag("fmuc-R58")
+    public void testClosedSessionHandledAfterTheListenerStoppedWhileWaitingForTheRoomLockDoesNothing() {
+        // Arrange: the listener stops while the work on a closed session waits for the room's lock.
+        h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        settle(WEST);
+        doAnswer(invocation -> {
+            listener.stop();
+            return null;
+        }).when(lock).lock();
+
+        // Act
+        listener.sessionDestroyed(outgoingTo(WEST.getDomain()));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(0, h.probesTo(WEST).size(), "work that obtains the room's lock after the listener stopped does not reach the handler: " + describe(h.sent())),
+            () -> assertTrue(synced.isEmpty(), "nothing is synchronised after the listener stopped"));
+        verify(lock, times(1).description("the room's lock is released")).unlock();
+    }
+
+    @Test
+    @Tag("fmuc-R58")
     public void testClosedSessionForTheParentDomainOnlyDoesNothing() {
         // Arrange: the session served the peer's server domain, but not the domain of its conference service.
         h.federateWithNorth();

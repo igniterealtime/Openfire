@@ -305,6 +305,10 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         final Lock lock = lockOfRoom.apply(roomName);
         lock.lock();
         try {
+            if (stopped) {
+                // The listener stopped while this work waited for the room's lock.
+                return;
+            }
             final MUCRoom room = roomInMemory.apply(roomName);
             if (room == null) {
                 return;

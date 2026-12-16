@@ -1001,15 +1001,15 @@ class FMUCHandler
     private void sendStrayEndNotice( @Nonnull final JID peer, final boolean fromJoinedNode )
     {
         final Instant now = clock.instant();
-        final Duration interval = settings.forPeer( peer.getDomain() ).retryInitial();
-        local.lastStrayEndNotice.values().removeIf( sent -> !now.isBefore( sent.plus( interval ) ) );
-        if ( local.lastStrayEndNotice.containsKey( peer ) ) {
+        // Each entry holds the end of its own peer's interval, as peers can have intervals of their own.
+        local.strayEndNoticeUntil.values().removeIf( until -> !now.isBefore( until ) );
+        if ( local.strayEndNoticeUntil.containsKey( peer ) ) {
             Log.trace( "(room: '{}'): Not sending '{}' another end notice so soon after the last.", room.getJID(), peer );
             return;
         }
         // A notice that the sender refuses was not sent: the next stray stanza is answered with one again.
         if ( send( FMUCStanzas.endNotice( room.getJID(), peer, fromJoinedNode ) ) ) {
-            local.lastStrayEndNotice.put( peer, now );
+            local.strayEndNoticeUntil.put( peer, now.plus( settings.forPeer( peer.getDomain() ).retryInitial() ) );
         }
     }
 

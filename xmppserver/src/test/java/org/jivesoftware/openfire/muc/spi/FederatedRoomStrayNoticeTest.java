@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -88,6 +89,25 @@ public class FederatedRoomStrayNoticeTest
         assertAll(
             () -> assertEquals(1, afterFirst, "the first stray stanza is answered with an end notice"),
             () -> assertEquals(2, h.endNoticesTo(WEST).size(), "a stray stanza after the initial retry interval is answered again, in case the first notice was lost"));
+    }
+
+    @Test
+    public void testEachRoomsEndNoticeIntervalIsThatOfItsOwnPeer() {
+        // Arrange: WEST waits thirty seconds before it retries; NORTH has the default of five.
+        h.room.permittedNodes.add(FMUCTestHarness.NORTH);
+        h.peerSettings.put(WEST.getDomain(), new FMUCSettings(Duration.ofSeconds(30), Duration.ofSeconds(30), Duration.ofMinutes(1),
+            Duration.ofSeconds(5), Duration.ofMinutes(5), Duration.ofSeconds(30), Duration.ofSeconds(10)));
+        h.receive(h.peerMessage(WEST, "Dee", DEE, "m-1", "Hello?", UUID.randomUUID().toString()));
+
+        // Act: after six seconds NORTH sends a stray stanza, and then WEST sends another.
+        h.clock.advance(Duration.ofSeconds(6));
+        h.receive(h.peerMessage(FMUCTestHarness.NORTH, "Ben", "ben@north.example/desk", "m-2", "Hello?", UUID.randomUUID().toString()));
+        h.receive(h.peerMessage(WEST, "Dee", DEE, "m-3", "Hello again?", UUID.randomUUID().toString()));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, h.endNoticesTo(FMUCTestHarness.NORTH).size(), "NORTH is answered with an end notice"),
+            () -> assertEquals(1, h.endNoticesTo(WEST).size(), "WEST is not answered again before its own retry interval has passed, whatever the interval of another peer: " + FMUCTestHarness.describe(h.sent())));
     }
 
     /**

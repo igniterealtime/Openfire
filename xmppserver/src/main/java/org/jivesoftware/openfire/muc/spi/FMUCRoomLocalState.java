@@ -34,11 +34,11 @@ import java.util.Map;
 final class FMUCRoomLocalState
 {
     /**
-     * When an end notice was last sent to each room in answer to a stanza or a ping from a room with which this room
-     * is not federated (R48, R60). Only permitted rooms and the outbound peer are answered, so this holds few entries.
+     * Until when no further end notice is sent to each room, after one was sent in answer to a stanza or a ping from a
+     * room with which this room is not federated (R48, R60). Only permitted rooms and the outbound peer are answered, so this holds few entries.
      * Used while holding the lock of the room.
      */
-    final Map<JID, Instant> lastStrayEndNotice = new HashMap<>();
+    final Map<JID, Instant> strayEndNoticeUntil = new HashMap<>();
 
     /**
      * Whether it has been logged that the room does not federate because its stored outbound mode is primary-replica.

@@ -71,6 +71,7 @@ public class FederatedRoomReloadedHistoryTest
         final Map<JID, Stored> stored = new HashMap<>();
         int saves;
         int deletes;
+        boolean failing;
 
         @Override
         public Stored load(final JID room) {
@@ -78,9 +79,13 @@ public class FederatedRoomReloadedHistoryTest
         }
 
         @Override
-        public void save(final JID room, final Stored mark) {
+        public boolean save(final JID room, final Stored mark) {
             saves++;
+            if (failing) {
+                return false;
+            }
             stored.put(room.asBareJID(), mark);
+            return true;
         }
 
         @Override
@@ -192,6 +197,26 @@ public class FederatedRoomReloadedHistoryTest
             () -> assertEquals(savesOnceFederated, savesAfterMessages, "messages received while Federated must not write the mark"),
             () -> assertEquals(savesOnceFederated + 1, marks.saves, "the change to Waiting when the link fails must write the mark once"),
             () -> assertEquals(before.handler.getOutboundFederation().getLatestStamp(), marks.stored.get(ROOM).mark(), "the mark written must be the latest received"));
+    }
+
+    @Test
+    @Tag("fmuc-R64")
+    public void markThatCouldNotBeWrittenIsWrittenAtTheNextOpportunity() {
+        // Arrange: the store fails when the link fails, and has recovered by the time the server shuts down.
+        final RecordingMarks marks = new RecordingMarks();
+        final FMUCTestHarness before = federatedThenMessaged(marks, true);
+        marks.failing = true;
+        before.returnUndelivered(before.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        marks.failing = false;
+        final int savesBeforeShutdown = marks.saves;
+
+        // Act
+        before.handler.storeHighWaterMark();
+
+        // Assert
+        assertEquals(savesBeforeShutdown + 1, marks.saves, "the shutdown writes the mark again");
+        assertEquals(before.handler.getOutboundFederation().getLatestStamp(), marks.stored.containsKey(ROOM) ? marks.stored.get(ROOM).mark() : null,
+            "a mark that the store failed to write is not taken as written, so the shutdown writes it");
     }
 
     @Test

@@ -250,7 +250,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      */
     @Nonnull
     private static SessionState stateOf(@Nonnull final LocalOutgoingServerSession session) {
-        if (!session.isDetached() && session.getConnection() != null) {
+        if (!session.isDetached() && session.getConnection() != null && !session.getConnection().isClosed()) {
             return SessionState.ATTACHED;
         }
         final Duration left = session.getTimeLeftWhileDetached();

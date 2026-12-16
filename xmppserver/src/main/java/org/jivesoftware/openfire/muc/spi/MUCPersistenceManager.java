@@ -1649,6 +1649,58 @@ public class MUCPersistenceManager {
         propertyMaps.put(subdomain, properties);
     }
 
+    /**
+     * Deletes one property of a group chat service, leaving the properties whose names start with its name, which
+     * {@link #deleteProperty(String, String)} also deletes.
+     *
+     * @param subdomain the subdomain of the service.
+     * @param name the exact name of the property.
+     */
+    public static void deleteExactProperty(String subdomain, String name) {
+        MUCServiceProperties properties = propertyMaps.get(subdomain);
+        if (properties == null) {
+            properties = new MUCServiceProperties(subdomain);
+        }
+        properties.removeExact(name);
+        propertyMaps.put(subdomain, properties);
+    }
+
+    /**
+     * Removes one property of a group chat service from the memory of this node, leaving the properties whose names
+     * start with its name. Used when another cluster node removed the property.
+     *
+     * @param subdomain the subdomain of the service.
+     * @param name the exact name of the property.
+     */
+    public static void deleteLocalExactProperty(String subdomain, String name) {
+        MUCServiceProperties properties = propertyMaps.get(subdomain);
+        if (properties == null) {
+            properties = new MUCServiceProperties(subdomain);
+        }
+        properties.localRemoveExact(name);
+        propertyMaps.put(subdomain, properties);
+    }
+
+    /**
+     * Stores one property of a group chat service under exactly the name given, and reports whether the database took
+     * it. {@link #setProperty(String, String, String)} removes a trailing dot from the name and reports nothing.
+     *
+     * @param subdomain the subdomain of the service.
+     * @param name the exact name of the property.
+     * @param value the value.
+     * @return true when the database holds the value; false when it could not be written, in which case the property
+     *         is left as it was.
+     */
+    public static boolean setExactProperty(String subdomain, String name, String value) {
+        MUCServiceProperties properties = propertyMaps.get(subdomain);
+        if (properties == null) {
+            properties = new MUCServiceProperties(subdomain);
+        }
+        final boolean written = properties.putExact(name, value);
+        propertyMaps.put(subdomain, properties);
+        return written;
+    }
+
     public static void deleteLocalProperty(String subdomain, String name) {
         MUCServiceProperties properties = propertyMaps.get(subdomain);
         if (properties == null) {

@@ -280,6 +280,10 @@ final class FMUCTransmitter
         if ( !( answer instanceof IQ ) || !( (IQ) answer ).isResponse() || answer.getID() == null || !answer.getID().startsWith( FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX ) ) {
             return false;
         }
+        // The probe is sent to the peer's server, so only that server can answer it.
+        if ( answer.getFrom() == null || answer.getFrom().getNode() != null || answer.getFrom().getResource() != null ) {
+            return false;
+        }
         final PacketError error = answer.getError();
         final PacketError.Condition condition = error == null ? null : error.getCondition();
         if ( condition == PacketError.Condition.remote_server_not_found || condition == PacketError.Condition.remote_server_timeout ) {

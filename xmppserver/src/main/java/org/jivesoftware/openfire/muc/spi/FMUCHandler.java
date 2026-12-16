@@ -3153,8 +3153,10 @@ class FMUCHandler
         if ( mark == null || mark.equals( local.storedHighWaterMark ) || !room.keepsHistoryAcrossRestart() ) {
             return;
         }
-        marks.save( room.getJID(), new FMUCHighWaterMarkStore.Stored( outbound.getPeer(), mark ) );
-        local.storedHighWaterMark = mark;
+        // A mark that the store failed to write stays eligible for the next write, such as the one at shutdown.
+        if ( marks.save( room.getJID(), new FMUCHighWaterMarkStore.Stored( outbound.getPeer(), mark ) ) ) {
+            local.storedHighWaterMark = mark;
+        }
     }
 
     /**

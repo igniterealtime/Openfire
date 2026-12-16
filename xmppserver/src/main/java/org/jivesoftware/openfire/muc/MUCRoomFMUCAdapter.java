@@ -17,6 +17,7 @@ package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
 import org.jivesoftware.openfire.cluster.ClusterManager;
+import org.dom4j.QName;
 import org.jivesoftware.openfire.muc.spi.FMUCMode;
 import org.jivesoftware.openfire.muc.spi.FMUCRoom;
 import org.jivesoftware.util.XMPPDateTimeFormat;
@@ -214,7 +215,13 @@ public final class MUCRoomFMUCAdapter implements FMUCRoom
         if (subject == null) {
             return null;
         }
-        final Element delay = subject.getChildElement("delay", "urn:xmpp:delay");
+        // The room's own delay element, which it adds last; one from elsewhere can come before it.
+        Element delay = null;
+        for (final Element candidate : subject.getElement().elements(QName.get("delay", "urn:xmpp:delay"))) {
+            if (room.getJID().toBareJID().equals(candidate.attributeValue("from"))) {
+                delay = candidate;
+            }
+        }
         if (delay == null || delay.attributeValue("stamp") == null) {
             return null;
         }

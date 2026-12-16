@@ -305,7 +305,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * permitted to federate with the local room.
      *
      * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
-     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire documented a null value as permitting every room, but did not check this list.
      */
     private Set<JID> fmucInboundNodes;
 
@@ -4135,7 +4135,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * permitted to federate with the local room.
      *
      * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
-     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire documented a null value as permitting every room, but did not check this list.
      *
      * @param fmucInboundNodes A list of rooms allowed to join, possibly empty, possibly null
      */
@@ -4148,7 +4148,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * permitted to federate with the local room.
      *
      * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
-     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire read a null value as permitting every room.
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire documented a null value as permitting every room, but did not check this list.
      *
      * @return A list of rooms allowed to join, possibly empty, possibly null
      */

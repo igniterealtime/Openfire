@@ -235,9 +235,12 @@ public class LocalMUCRoomManager
                 room.getRoomHistory().purge();
                 GroupEventDispatcher.removeListener(room);
                 UserEventDispatcher.removeListener(room);
-                updateNonPersistentRoomStat();
             }
             localRooms.remove(roomName);
+            if (room != null) {
+                // The statistic is derived from localRooms, so it can only be updated after the room has left it.
+                updateNonPersistentRoomStat();
+            }
             return room;
         } finally {
             lock.unlock();
@@ -589,7 +592,7 @@ public class LocalMUCRoomManager
         lock.lock();
         try {
             final long newCount = localRooms.values().stream().filter(mucRoom -> !mucRoom.isPersistent()).count();
-            final long delta = localNonPersistentRoomCount - newCount;
+            final long delta = newCount - localNonPersistentRoomCount;
             if (delta != 0) {
                 Long count = ROOM_CACHE_STATS.getOrDefault(STAT_KEY_ROOMCOUNT_NONPERSISTENT, 0L);
                 count += delta;

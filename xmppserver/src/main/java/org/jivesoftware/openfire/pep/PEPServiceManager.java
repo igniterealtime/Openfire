@@ -29,6 +29,7 @@ import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 
 import javax.annotation.Nonnull;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Future;
@@ -160,6 +161,14 @@ public class PEPServiceManager implements EntityCapabilitiesListener {
             if ( pepService != null ) {
                 Log.debug("PEP: Restored service for {} from the database.", jid);
                 pubSubEngine.start(pepService);
+
+                // Presence-based (implicit) subscriptions are never persisted to the database (they're
+                // intentionally ephemeral), so they are lost whenever the service gets removed from the
+                // cache (eg: after a server restart, or because the cache entry got evicted/invalidated
+                // elsewhere in the cluster). Rebuild them from the roster, exactly as is done when a brand
+                // new service is auto-created below, so that restored contacts regain their root
+                // subscriptions.
+                XMPPServer.getInstance().getIQPEPHandler().addSubscriptionForRosterItems( pepService );
             } else if (autoCreate) {
                 Log.debug("PEP: Auto-created service for {}.", jid);
                 pepService = this.create(jid);
@@ -281,6 +290,20 @@ public class PEPServiceManager implements EntityCapabilitiesListener {
         return pubSubEngine.process(service, iq);
     }
 
+    /**
+     * Processes an IQ packet sent to a PEP service, identifying whether the request was generated internally, in
+     * response to a presence (sub)subscription event, rather than by the subscriber itself.
+     *
+     * @param service the PEP service this action is to be performed for.
+     * @param iq the IQ packet sent to the PEP service.
+     * @param presenceBasedOrigin true when this IQ was generated internally, in response to a presence
+     *        (sub)subscription event (eg: XEP-0163 PEP), rather than sent by the subscriber itself.
+     * @return a {@link Future} that indicates when processing is complete.
+     */
+    public Future<?> process(PEPService service, IQ iq, boolean presenceBasedOrigin) {
+        return pubSubEngine.process(service, iq, presenceBasedOrigin);
+    }
+
     public boolean hasCachedService(JID owner) {
         return pepServices.get(owner.asBareJID()) != null;
     }
@@ -355,6 +378,26 @@ public class PEPServiceManager implements EntityCapabilitiesListener {
         // checks if the corresponding service has a node with a matching nodeID at all. If it does, it explicitly checks if the
         // entity has a subscription to that node (which recursively looks at its parents).
         final Set<PubSubService.UniqueIdentifier> relatedServiceUIDs = directlySubscribedNodes.stream().map(Node.UniqueIdentifier::getServiceIdentifier).collect(Collectors.toSet());
+
+        // Presence-based (implicit) subscriptions are intentionally never persisted to the database (they're
+        // ephemeral, and can trivially be re-derived from the roster). This means that they will never show up
+        // in the result of findDirectlySubscribedNodes() above, which is backed by the database. To ensure that
+        // CAPS-change discovery still picks up on root subscriptions that only exist in memory, explicitly check
+        // all currently cached PEP services for an active, presence-based subscription of the entity.
+        for ( final JID serviceJID : pepServices.keySet() ) {
+            final CacheableOptional<PEPService> cached = pepServices.get(serviceJID);
+            if ( cached == null || cached.isAbsent() ) {
+                continue;
+            }
+            final PEPService service = cached.get();
+            final Collection<NodeSubscription> subscriptions = new HashSet<>(service.getRootCollectionNode().getSubscriptionsByJID(entity));
+            subscriptions.addAll(service.getRootCollectionNode().getSubscriptionsByJID(entity.asBareJID()));
+            final boolean hasActivePresenceBasedSubscription = subscriptions.stream()
+                .anyMatch( s -> s.isPresenceBased() && s.isActive() );
+            if ( hasActivePresenceBasedSubscription ) {
+                relatedServiceUIDs.add(service.getUniqueIdentifier());
+            }
+        }
         for( final PubSubService.UniqueIdentifier relatedServiceUID : relatedServiceUIDs ) {
             // Here, we're only interested in PEP services, not generic Pubsub services.
             final PEPService service = getPEPService( relatedServiceUID, false );

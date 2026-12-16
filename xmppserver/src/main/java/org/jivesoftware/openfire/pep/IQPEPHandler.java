@@ -51,6 +51,7 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 /**
  * <p>
@@ -511,8 +512,11 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
      * @param pepService the PEP service of the owner.
      * @param subscriber the JID of the entity that is subscribing to the PEP service.
      * @param owner      the JID of the owner of the PEP service.
+     * @return the subscription that is in effect for this subscriber after processing the request (either newly
+     *         created, or a pre-existing subscription of type 'items' that the request turned out to duplicate),
+     *         or {@code null} if no such subscription exists.
      */
-    private void createSubscriptionToPEPService(PEPService pepService, JID subscriber, JID owner) {
+    private NodeSubscription createSubscriptionToPEPService(PEPService pepService, JID subscriber, JID owner) {
         // If `owner` has a PEP service, generate and process a pubsub subscription packet
         // that is equivalent to: (where 'from' field is JID of subscriber and 'to' field is JID of owner)
         //
@@ -567,7 +571,60 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         formField.setVariable("pubsub#subscription_depth");
         formField.addValue("all");
 
-        pepServiceManager.process(pepService, subscriptionPacket);
+        // This subscription is being created implicitly, as a result of a presence subscription, rather than
+        // through an explicit PubSub 'subscribe' request. Record this up-front (before the subscription is
+        // actually created, below), so that: (a) notifications sent to this subscriber remain subject to
+        // XEP-0163 '+notify' CAPS filtering, and (b) the subscription that is about to be created can be
+        // recognized by Node#createSubscription as presence-based, and consequently never gets persisted to the
+        // database in the first place (presence-based subscriptions are ephemeral: they can trivially be
+        // re-derived from the roster, so, unlike explicit subscriptions, they are never stored).
+        pepService.markPresenceBasedSubscriber(subscriber);
+
+        // Take a snapshot of the subscription IDs that already exist for this subscriber, prior to processing the
+        // subscription request. This is needed to reliably identify the subscription that is created as a result
+        // of this request, below: a subscriber can, under some circumstances (eg: the 'nodes'/'items' type
+        // exception for collection nodes, per XEP-0248 section 6.1.3), already hold one or more other subscriptions
+        // for the same (literal) subscription JID value, which would otherwise be impossible to tell apart from the
+        // new subscription (as the subscriptions are kept in a collection that does not guarantee ordering).
+        final Set<String> preExistingSubscriptionIDs = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber).stream()
+            .map(NodeSubscription::getID)
+            .collect(Collectors.toSet());
+
+        // Flag this request as being internally generated in response to a presence (sub)subscription event, so
+        // that Node#createSubscription recognizes the resulting subscription as presence-based based on the
+        // origin of this specific request, rather than on a (sticky) per-subscriber flag that could otherwise
+        // incorrectly cause an unrelated, genuinely explicit subscription request to also be tagged as such.
+        pepServiceManager.process(pepService, subscriptionPacket, true);
+
+        final Collection<NodeSubscription> currentSubscriptions = pepService.getRootCollectionNode().getSubscriptionsByJID(subscriber);
+        final Collection<NodeSubscription> newSubscriptions = currentSubscriptions.stream()
+            .filter(subscription -> !preExistingSubscriptionIDs.contains(subscription.getID()))
+            .collect(Collectors.toList());
+        NodeSubscription effectiveSubscription = newSubscriptions.isEmpty() ? null : newSubscriptions.iterator().next();
+        if (effectiveSubscription != null && !effectiveSubscription.isPresenceBased()) {
+            // Defensive fallback: the subscription was not recognized as presence-based when it was created
+            // (for example, when it was created asynchronously, after this method already returned). Mark it as
+            // such now, which, if it was already saved to the database, also removes it from there again.
+            effectiveSubscription.markPresenceBased();
+        }
+
+        if (effectiveSubscription == null) {
+            // No new subscription was created. This happens when the subscription request above was treated as a
+            // duplicate of an already existing subscription of type 'items' (eg: because multiple subscriptions
+            // are disabled for the root node, per XEP-0060 section 6.1.6). In that case, the pre-existing
+            // subscription remains in effect and should be treated as the 'effective' subscription by callers of
+            // this method (eg: so that it does not get needlessly cancelled by subsequent reconciliation logic).
+            effectiveSubscription = currentSubscriptions.stream()
+                .filter(subscription -> preExistingSubscriptionIDs.contains(subscription.getID()))
+                .filter(subscription -> subscription.getType() == NodeSubscription.Type.items)
+                .findFirst()
+                .orElse(null);
+        }
+
+        // Return the subscription that is now in effect for this subscriber, so that callers that need to act on
+        // it (eg: to send a notification based on this specific subscription) don't need to re-derive its
+        // filtering properties.
+        return effectiveSubscription;
     }
 
     /**
@@ -588,6 +645,10 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         rootNode.getSubscriptionsByJID(unsubscriber).forEach(
             rootNode::cancelSubscription
         );
+
+        // As the presence subscription that caused this (implicit) subscription no longer exists, remove the
+        // record that marked it as presence-based.
+        pepService.unmarkPresenceBasedSubscriber(unsubscriber);
     }
 
     /**
@@ -629,22 +690,36 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
     public void subscribedToPresence(JID subscriberJID, JID authorizerJID) {
         final PEPService pepService = pepServiceManager.getPEPService(authorizerJID.asBareJID(), false);
         if (pepService != null) {
-            createSubscriptionToPEPService(pepService, subscriberJID, authorizerJID);
+            final NodeSubscription newSubscription = createSubscriptionToPEPService(pepService, subscriberJID, authorizerJID);
 
-            // Delete any leaf node subscriptions the subscriber may have already
-            // had (since a subscription to the PEP service, and thus its leaf PEP
-            // nodes, would be duplicating publish notifications from previous leaf
-            // node subscriptions).
+            // Delete any root node or leaf node subscriptions the subscriber may already have had (other than the
+            // one that was just created above), since a subscription to the PEP service, and thus its leaf PEP
+            // nodes, would be duplicating publish notifications from those previously existing subscriptions.
+            // Note that the root node is not included in pepService.getNodes(), so it needs to be checked
+            // separately from the (child/leaf) nodes that are returned by that method.
             CollectionNode rootNode = pepService.getRootCollectionNode();
+            for (NodeSubscription subscription : rootNode.getSubscriptions(subscriberJID)) {
+                if (subscription != newSubscription) {
+                    rootNode.cancelSubscription(subscription);
+                }
+            }
             for (Node node : pepService.getNodes()) {
                 if (rootNode.isChildNode(node)) {
                     for (NodeSubscription subscription : node.getSubscriptions(subscriberJID)) {
-                        node.cancelSubscription(subscription);
+                        if (subscription != newSubscription) {
+                            node.cancelSubscription(subscription);
+                        }
                     }
                 }
             }
 
-            pepService.sendLastPublishedItems(subscriberJID);
+            // This send only needs to depend on the subscription that was just created, not the recipient's
+            // entire (possibly pre-existing) set of subscriptions.
+            if (newSubscription != null) {
+                pepService.sendLastPublishedItems(newSubscription);
+            } else {
+                pepService.sendLastPublishedItems(subscriberJID);
+            }
         }
     }
 

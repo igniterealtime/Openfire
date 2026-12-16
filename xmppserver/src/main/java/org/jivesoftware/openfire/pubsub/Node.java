@@ -2128,6 +2128,24 @@ public abstract class Node implements Cacheable, Externalizable {
      *        allow multiple subscriptions.
      */
     protected void sendEventNotification(JID subscriberJID, Message notification, Collection<String> subIDs) {
+        sendEventNotification(subscriberJID, notification, subIDs, null);
+    }
+
+    /**
+     * Sends an event notification to the specified subscriber. The event notification may
+     * include information about the affected subscriptions.
+     *
+     * @param subscriberJID the subscriber JID that will get the notification.
+     * @param notification the message to send to the subscriber.
+     * @param subIDs the list of affected subscription IDs or null when node does not
+     *        allow multiple subscriptions.
+     * @param applyNotifyFiltering when non-null, indicates whether subscriber-interest based filtering (such as
+     *        XEP-0163 '+notify' CAPS filtering, that PEP services apply to presence-based subscriptions) should be
+     *        applied, where supported. This is expected to have been determined by the caller, based on the
+     *        subscription(s) that are backing this notification, before any duplicate JIDs amongst the
+     *        subscriptions got collapsed. When null, the decision is left to the {@link PubSubService} implementation.
+     */
+    protected void sendEventNotification(JID subscriberJID, Message notification, Collection<String> subIDs, Boolean applyNotifyFiltering) {
         Element headers = null;
         if (subIDs != null) {
             // Notate the event notification with the ID of the affected subscriptions
@@ -2156,7 +2174,11 @@ public abstract class Node implements Cacheable, Externalizable {
         if (!XMPPServer.getInstance().isLocal(subscriberJID) || subscriberJID.getResource() == null ||
             SessionManager.getInstance().getSession(subscriberJID) != null) {
             getLogger().trace("Send pub/sub notification to subscriber {}", subscriberJID);
-            getService().sendNotification(this, notification, subscriberJID);
+            if (applyNotifyFiltering == null) {
+                getService().sendNotification(this, notification, subscriberJID);
+            } else {
+                getService().sendNotification(this, notification, subscriberJID, applyNotifyFiltering);
+            }
         } else {
             getLogger().trace("Suppressing pub/sub notification to subscriber {} as intended recipient is known to be offline.", subscriberJID);
         }
@@ -2188,6 +2210,35 @@ public abstract class Node implements Cacheable, Externalizable {
      */
     public void createSubscription(IQ originalIQ, JID owner, JID subscriber,
                                    boolean authorizationRequired, DataForm options) {
+        createSubscription(originalIQ, owner, subscriber, authorizationRequired, options, false);
+    }
+
+    /**
+     * Creates a new subscription and possibly a new affiliate if the owner of the subscription
+     * does not have any existing affiliation with the node. The new subscription might require
+     * to be authorized by a node owner to be active. If new subscriptions are required to be
+     * configured before being active then the subscription state would be "unconfigured".<p>
+     *
+     * The originalIQ parameter may be {@code null} when using this API internally. When no
+     * IQ packet was sent then no IQ result will be sent to the sender. The rest of the
+     * functionality is the same.
+     *
+     * @param originalIQ the IQ packet sent by the entity to subscribe to the node or
+     *        null when using this API internally.
+     * @param owner the JID of the affiliate.
+     * @param subscriber the JID where event notifications are going to be sent.
+     * @param authorizationRequired true if the new subscriptions needs to be authorized by
+     *        a node owner.
+     * @param options the data form with the subscription configuration or null if subscriber
+     *        didn't provide a configuration.
+     * @param presenceBasedOrigin true when this subscription request was generated internally, in response to a
+     *        presence (sub)subscription event (eg: XEP-0163 PEP), rather than as a result of an explicit PubSub
+     *        'subscribe' request made by the subscriber itself. This determines whether the resulting subscription
+     *        is tagged as presence-based, independent of whether the subscriber happens to otherwise be known as a
+     *        presence-based subscriber elsewhere (eg: because it holds another, presence-based subscription).
+     */
+    public void createSubscription(IQ originalIQ, JID owner, JID subscriber,
+                                   boolean authorizationRequired, DataForm options, boolean presenceBasedOrigin) {
         getLogger().trace("Create subscription for '{}' ('{}'). Authorization required: {}", owner, subscriber, authorizationRequired);
 
         final NodeSubscription duplicate = findDuplicate(subscriber, options);
@@ -2245,6 +2296,18 @@ public abstract class Node implements Cacheable, Externalizable {
         if (options != null) {
             subscription.configure(options);
         }
+        if (presenceBasedOrigin) {
+            // This subscription request was generated internally, in response to a presence (sub)subscription
+            // event (eg: XEP-0163 PEP subscriptions derived from a roster subscription), rather than as a result
+            // of an explicit PubSub 'subscribe' request made by the subscriber itself. Tag the subscription as
+            // such up-front, so that it is never persisted to the database below in the first place, rather than
+            // being saved and then immediately removed again. Note that this is based on the origin of this
+            // specific request, rather than on whether the subscriber is otherwise known as a presence-based
+            // subscriber (eg: via PubSubService#isPresenceBasedSubscriber(JID)), as that would incorrectly tag a
+            // genuine, explicit subscription request as presence-based too, were it made by a subscriber that
+            // already holds an (unrelated) presence-based subscription elsewhere.
+            subscription.setPresenceBased(true);
+        }
 
         if ( subscription.isAuthorizationPending() ) {
             final Collection<NodeSubscription> existing = getSubscriptionsByJID(subscription.getJID());
@@ -2264,7 +2327,7 @@ public abstract class Node implements Cacheable, Externalizable {
 
         addSubscription(subscription);
 
-        if (savedToDB) {
+        if (savedToDB && !subscription.isPresenceBased()) {
             getLogger().trace("Add the new subscription to the database");
             XMPPServer.getInstance().getPubSubModule().getPersistenceProvider().createSubscription(this, subscription);
         }
@@ -2323,8 +2386,9 @@ public abstract class Node implements Cacheable, Externalizable {
             // Remove affiliation of type "none"
             removeAffiliation(affiliate);
         }
-        if (savedToDB) {
-            // Remove the subscription from the database
+        if (savedToDB && !subscription.isPresenceBased()) {
+            // Remove the subscription from the database. Presence-based subscriptions are ephemeral and are never
+            // persisted, so there is nothing to remove for those.
             XMPPServer.getInstance().getPubSubModule().getPersistenceProvider().removeSubscription(subscription);
         }
         if (sendToCluster) {

@@ -67,6 +67,13 @@ public abstract class SubscriptionTask extends NodeTask
     private NodeSubscription.State state;
 
     /**
+     * Whether this subscription is presence-based (implicit), rather than explicit.
+     *
+     * @see NodeSubscription#isPresenceBased()
+     */
+    private boolean presenceBased;
+
+    /**
      * This no-argument constructor is provided for serialization purposes. It should generally not be used otherwise.
      */
     public SubscriptionTask()
@@ -80,6 +87,7 @@ public abstract class SubscriptionTask extends NodeTask
         state = subscription.getState();
         owner = subscription.getOwner();
         subJid = subscription.getJID();
+        presenceBased = subscription.isPresenceBased();
     }
 
     /**
@@ -143,7 +151,25 @@ public abstract class SubscriptionTask extends NodeTask
         final Optional<Node> node = getNodeIfLoaded();
 
         // When this cluster node does not have the pubsub node loaded in memory, no updates are needed (OF-2077).
-        return node.map(value -> new NodeSubscription(value, owner, subJid, state, subId));
+        return node.map(value -> {
+            final NodeSubscription subscription = new NodeSubscription(value, owner, subJid, state, subId);
+            if (presenceBased) {
+                subscription.markPresenceBased();
+            }
+            return subscription;
+        });
+    }
+
+    /**
+     * Returns whether the subscription that is the subject of this task is presence-based (implicit), rather than
+     * explicit.
+     *
+     * @return true when the subscription is presence-based.
+     * @see NodeSubscription#isPresenceBased()
+     */
+    public boolean isPresenceBased()
+    {
+        return presenceBased;
     }
 
     @Override
@@ -154,6 +180,7 @@ public abstract class SubscriptionTask extends NodeTask
         ExternalizableUtil.getInstance().writeSerializable(out, owner);
         ExternalizableUtil.getInstance().writeSerializable(out, subJid);
         ExternalizableUtil.getInstance().writeSerializable(out, state);
+        ExternalizableUtil.getInstance().writeBoolean(out, presenceBased);
     }
 
     @Override
@@ -164,6 +191,7 @@ public abstract class SubscriptionTask extends NodeTask
         owner = (JID) ExternalizableUtil.getInstance().readSerializable(in);
         subJid = (JID) ExternalizableUtil.getInstance().readSerializable(in);
         state = (State) ExternalizableUtil.getInstance().readSerializable(in);
+        presenceBased = ExternalizableUtil.getInstance().readBoolean(in);
     }
 
     @Override

@@ -891,6 +891,36 @@ public class FMUCRoomAdapterTest
             () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
     }
 
+    /**
+     * A kick by nickname of an occupant known through another node does not kick an occupant of this room that shares
+     * its bare address: the occupant that the nickname selects is the one whose kick is relayed or refused.
+     */
+    @Test
+    @Tag("fmuc-R88")
+    @Tag("fmuc-R40")
+    public void testKickByNicknameOfARemoteOccupantLeavesALocalOccupantOfTheSameAccountInTheRoom() throws Exception {
+        // Arrange
+        final MUCOccupant ada = localModerator();
+        final JID cyHere = new JID("cy@west.example/laptop");
+        final Presence join = new Presence();
+        join.setFrom(cyHere);
+        join.setTo(new JID(room.getJID().getNode(), room.getJID().getDomain(), "LocalCy"));
+        join.addChildElement("x", "http://jabber.org/protocol/muc");
+        final MUCOccupant localCy = room.joinRoom("LocalCy", null, null, cyHere, join);
+        final MUCOccupant cy = admitRemote("Cy");
+        clearInvocations(router);
+        final IQ kick = roleChangeByNickname(ada, "Cy", "none");
+
+        // Act
+        final Exception kickThrown = thrownBy(() -> room.getIQAdminHandler().handleIQ(kick, ada));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(refusedAsNotAllowed(kick, kickThrown), "a kick of the remote occupant, by nickname, is refused with not-allowed when the room has no federation to send it through, but was: " + kickThrown),
+            () -> assertTrue(room.getOccupants().contains(localCy), "the local occupant of the same account, which the nickname did not select, is still in the room"),
+            () -> assertTrue(room.getOccupants().contains(cy), "the remote occupant is still in the room"));
+    }
+
     @Test
     @Tag("fmuc-R40")
     public void testModeratorCanStillKickAndChangeTheRoleOfALocalOccupant() throws Exception {

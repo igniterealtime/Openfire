@@ -1548,13 +1548,15 @@ class FMUCHandler
     {
         // The timestamp that is handed back as 'since' (R62) advances only with a stanza that is applied: one that is
         // dropped while Waiting, or held in an answer that is then discarded, must be sent again by the next join.
-        outbound.received( clock.instant(), null );
         if ( parsed.kind() == FMUCStanzas.Kind.JOIN_REQUEST ) {
             // A room does not accept a join from the room that it is configured to join (R2, R4), in whatever phase the
-            // federation with it is; two rooms configured to join each other are each told so.
+            // federation with it is; two rooms configured to join each other are each told so. The request shows that
+            // the link carries stanzas, but is no progress of the answer to this room's own join request.
+            outbound.receivedOutsideTheAnswer( clock.instant() );
             refuse( parsed.peer(), "This room is configured to join " + parsed.peer() + ", so it does not accept a join from that room." );
             return;
         }
+        outbound.received( clock.instant(), null );
         switch ( outbound.getPhase() ) {
             case JOINING:
                 synchroniser.processDuringJoin( outbound, stanza, parsed );

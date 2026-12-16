@@ -326,6 +326,35 @@ public class FMUCLinkSupervisorTest
     }
 
     /**
+     * A join request from the room that this room joins, which this room refuses, is not a stanza of the answer to its
+     * own join request: it does not keep the occupants of the peer listed beyond the link deadline.
+     */
+    @Test
+    @Tag("fmuc-R83")
+    public void refusedJoinRequestOfThePeerDoesNotKeepItsOccupantsListed() {
+        // Arrange
+        h.room.outboundPeer = NORTH;
+        final MUCOccupant ada = h.federateWithNorth(h.peerPresence(NORTH, "Ben", "ben@north.example/desk", ""));
+        h.localSays(ada, "m1", "Hello");
+        final java.time.Instant failedAt = h.now();
+        h.returnUndelivered(h.messagesTo(NORTH).get(0), PacketError.Condition.remote_server_not_found);
+        h.forget();
+        h.elapseUntilProbeIsAnswered(NORTH, h.settings.get().linkTimeout());
+        assertEquals(1, h.joinRequestsTo(NORTH).size(), "scenario: the room must ask to join again within the link timeout: " + describe(h.sent()));
+        final java.time.Instant linkDeadline = failedAt.plus(h.settings.get().linkTimeout());
+        h.elapse(Duration.between(h.now(), linkDeadline).minusSeconds(2));
+
+        // Act
+        h.receive(h.joinRequest(NORTH, "Ben", "ben@north.example/desk"));
+        h.elapse(Duration.ofSeconds(3));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.presencesTo(NORTH).stream().anyMatch(p -> p.toXML().contains("<reject")), "scenario: the room must refuse the join request of the room that it joins: " + describe(h.sent())),
+            () -> assertEquals(List.of("Ben"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).collect(Collectors.toList()), "the occupants of the peer are removed at the link deadline: a refused join request is no progress of the answer"));
+    }
+
+    /**
      * The peer's server sending the ping that follows a window of its own repair stanzas is progress on the link: a
      * join whose answer waits behind the repair of other rooms does not time out while those windows arrive.
      */

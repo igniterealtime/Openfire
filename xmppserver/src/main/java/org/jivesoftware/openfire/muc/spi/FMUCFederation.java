@@ -609,10 +609,25 @@ final class FMUCFederation implements Serializable
      *                    or null.
      */
     void received(Instant now, Instant stampOrNull) {
+        received(now, stampOrNull, true);
+    }
+
+    /**
+     * Records that something was received from the peer that is no part of the answer to this room's join request,
+     * such as a join request of the peer that this room refuses. It shows that the link carries stanzas, but does not
+     * move the grace that the answer to a join request is given.
+     *
+     * @param now the current time.
+     */
+    void receivedOutsideTheAnswer(Instant now) {
+        received(now, null, false);
+    }
+
+    private void received(Instant now, Instant stampOrNull, boolean partOfTheAnswer) {
         lastReceived = now;
         final boolean wasSilent = supervisor.isSilent();
         supervisor.heard(now);
-        if (role == Role.JOINING && phase == Phase.JOINING) {
+        if (partOfTheAnswer && role == Role.JOINING && phase == Phase.JOINING) {
             supervisor.answerProgressed(now);
         }
         if (phase == Phase.WAITING && wasSilent) {

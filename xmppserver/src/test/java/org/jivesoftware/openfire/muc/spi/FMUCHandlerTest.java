@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.xmpp.packet.IQ;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
@@ -3501,6 +3502,32 @@ public class FMUCHandlerTest
             assertAll(
                 () -> assertEquals(Phase.FEDERATED, outboundPhase(), "an error answer such as " + condition + " shows that the peer's server received the probe: the federation stays Federated"),
                 () -> assertTrue(h.handler.getOutboundFederation().getLastConfirmed().isAfter(confirmedBefore), "an error answer such as " + condition + " confirms the link"));
+        }
+
+        @Test
+        @Tag("fmuc-R54")
+        public void testProbeReturnedWithAnErrorThatThisServerGeneratedDoesNotConfirmTheLink() {
+            // Arrange
+            final MUCOccupant ada = h.federateWithNorth();
+            settle(NORTH);
+            final Instant confirmedBefore = h.handler.getOutboundFederation().getLastConfirmed();
+            h.localSays(ada, "m1", "Hello");
+            final IQ probe = h.elapseUntilProbe(NORTH, Duration.ofSeconds(30));
+            assertNotNull(probe, "scenario: a probe must follow the message");
+            // Stream Management returns a stanza that it gave up on with 'service-unavailable', from the address it was
+            // sent to, and names this server as the entity that generated the error.
+            final IQ answer = IQ.createResultIQ(probe);
+            answer.setType(IQ.Type.error);
+            answer.setError(PacketError.Condition.service_unavailable);
+            answer.getError().getElement().addAttribute(RequestingStreamManager.ERROR_GENERATED_BY_ATTRIBUTE, "local.example.org");
+
+            // Act
+            h.handler.processProbeAnswer(answer);
+
+            // Assert
+            assertAll(
+                () -> assertEquals(confirmedBefore, h.handler.getOutboundFederation().getLastConfirmed(), "an error that this server generated for a probe it could not deliver does not show that the peer received it"),
+                () -> assertEquals(Phase.WAITING, outboundPhase(), "a probe that could not be delivered is a failure of the link, which interrupts the federation"));
         }
 
         @Test

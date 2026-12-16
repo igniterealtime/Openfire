@@ -670,8 +670,11 @@ public class HistoryStrategy implements Externalizable {
             keyed.add(new AbstractMap.SimpleImmutableEntry<>(keyOf.apply(message), message));
         }
         keyed.sort(Map.Entry.comparingByKey());
-        for (int i = 0; i < keyed.size(); i++) {
-            messages.set(i, keyed.get(i).getValue());
+        // Written back through an iterator: the callers pass linked lists, which an index would walk from the start each time.
+        final ListIterator<Message> writer = messages.listIterator();
+        for (final Map.Entry<StampKey, Message> entry : keyed) {
+            writer.next();
+            writer.set(entry.getValue());
         }
     }
 

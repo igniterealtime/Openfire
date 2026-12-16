@@ -1007,8 +1007,10 @@ class FMUCHandler
             Log.trace( "(room: '{}'): Not sending '{}' another end notice so soon after the last.", room.getJID(), peer );
             return;
         }
-        local.lastStrayEndNotice.put( peer, now );
-        send( FMUCStanzas.endNotice( room.getJID(), peer, fromJoinedNode ) );
+        // A notice that the sender refuses was not sent: the next stray stanza is answered with one again.
+        if ( send( FMUCStanzas.endNotice( room.getJID(), peer, fromJoinedNode ) ) ) {
+            local.lastStrayEndNotice.put( peer, now );
+        }
     }
 
     /**
@@ -2836,11 +2838,12 @@ class FMUCHandler
      * Sends a live stanza to another node.
      *
      * @param stanza the stanza.
+     * @return false when the sender refused the stanza.
      * @see #send(Packet, FMUCPeerTransmit.Traffic)
      */
-    void send( @Nonnull final Packet stanza )
+    boolean send( @Nonnull final Packet stanza )
     {
-        send( stanza, FMUCPeerTransmit.Traffic.LIVE );
+        return send( stanza, FMUCPeerTransmit.Traffic.LIVE );
     }
 
     /**
@@ -2855,17 +2858,19 @@ class FMUCHandler
      *
      * @param stanza the stanza.
      * @param traffic whether the stanza is live traffic or part of a repair, which is paced.
+     * @return false when the sender refused the stanza.
      */
-    void send( @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
+    boolean send( @Nonnull final Packet stanza, @Nonnull final FMUCPeerTransmit.Traffic traffic )
     {
         if ( transmitter.submit( FMUCStanzas.withoutListedExtensions( stanza, strippedPresenceExtensions.get() ), traffic ) ) {
-            return;
+            return true;
         }
         Log.debug( "(room: '{}'): A stanza to '{}' was dropped: too many stanzas wait to be sent to that server.", room.getJID(), stanza.getTo() );
         final FMUCFederation federation = stanza.getTo() == null ? null : federationWith( stanza.getTo().asBareJID() );
         if ( federation != null ) {
             linkFailed( federation, FMUCCause.SEND_QUEUE_FULL );
         }
+        return false;
     }
 
     /**

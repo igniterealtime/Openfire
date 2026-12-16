@@ -20,11 +20,17 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import org.xmpp.packet.IQ;
+import org.xmpp.packet.JID;
+
+import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies that a room answers the stanzas and pings of a room with which it is not federated with at most one end
@@ -82,5 +88,41 @@ public class FederatedRoomStrayNoticeTest
         assertAll(
             () -> assertEquals(1, afterFirst, "the first stray stanza is answered with an end notice"),
             () -> assertEquals(2, h.endNoticesTo(WEST).size(), "a stray stanza after the initial retry interval is answered again, in case the first notice was lost"));
+    }
+
+    /**
+     * An end notice that the sender refuses, because too many stanzas wait for the peer's server, was not sent: the
+     * next stray stanza from that room is answered with one, also within the initial retry interval.
+     */
+    @Test
+    public void testEndNoticeThatTheSenderRefusedIsSentOnTheNextStrayStanza() {
+        // Arrange: the answer to a join request of WEST fills what the sender holds for WEST's server, without a
+        // stanza of it being refused.
+        h = new FMUCTestHarness(2, 2);
+        for (int i = 0; i < 3; i++) {
+            h.addLocalOccupant("Local" + i, "");
+        }
+        h.room.permittedNodes.add(WEST);
+        final JID pier = new JID("pier@" + WEST.getDomain());
+        h.room.permittedNodes.add(pier);
+        h.receive(h.joinRequest(WEST, "Wes", "wes@west.example/phone"));
+        assertTrue(h.transmitter.backlog(WEST.getDomain()).isFull() && h.transmitter.backlog(WEST.getDomain()).refused() == 0,
+            "scenario: the sender must hold as many stanzas for WEST's server as it may, and have refused none: " + h.transmitter.backlog(WEST.getDomain()));
+        h.receive(h.peerMessage(pier, "Dee", DEE, "m-1", "Hello?", UUID.randomUUID().toString()));
+        final long refusedNotices = h.transmitter.backlog(WEST.getDomain()).refused();
+
+        // Act: WEST's server confirms what was written, so that the sender empties, and pier sends again.
+        for (int i = 0; i < 10 && h.transmitter.backlog(WEST.getDomain()).queued() > 0; i++) {
+            final List<IQ> pings = h.sent().stream()
+                .filter(stanza -> stanza instanceof IQ && stanza.getID() != null && stanza.getID().startsWith(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX))
+                .map(IQ.class::cast).collect(Collectors.toList());
+            h.transmitter.confirm(IQ.createResultIQ(pings.get(pings.size() - 1)));
+        }
+        h.receive(h.peerMessage(pier, "Dee", DEE, "m-2", "Hello again?", UUID.randomUUID().toString()));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(1, refusedNotices, "scenario: the sender must have refused the first end notice to pier"),
+            () -> assertEquals(1, h.endNoticesTo(pier).size(), "the end notice that the sender refused must be sent in answer to the next stray stanza: " + FMUCTestHarness.describe(h.sent())));
     }
 }

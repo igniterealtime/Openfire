@@ -18,6 +18,7 @@ package org.jivesoftware.openfire.muc.spi;
 import org.jivesoftware.openfire.muc.Affiliation;
 import org.jivesoftware.openfire.muc.MUCOccupant;
 import org.jivesoftware.openfire.muc.Role;
+import org.jivesoftware.openfire.streammanagement.RequestingStreamManager;
 import org.jivesoftware.openfire.muc.spi.FMUCPeerTransmit.Traffic;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -564,6 +565,13 @@ public class FMUCPeerTransmitTest
         executor.runAll();
         final int afterTheAnswer = writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX).size();
         final boolean otherClaimed = transmitter.confirm(IQ.createResultIQ(FMUCStanzas.probe(PEER_A, ROOM_A, FMUCStanzas.PROBE_ID_PREFIX + "7")));
+        final IQ secondProbe = (IQ) windowProbes().get(1);
+        final IQ returnedHere = IQ.createResultIQ(secondProbe);
+        returnedHere.setError(PacketError.Condition.service_unavailable);
+        returnedHere.getElement().element("error").addAttribute(RequestingStreamManager.ERROR_GENERATED_BY_ATTRIBUTE, "local.example");
+        final boolean returnedHereClaimed = transmitter.confirm(returnedHere);
+        executor.runAll();
+        final int afterTheReturn = writtenWithout(FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX).size();
 
         // Assert
         assertAll(
@@ -571,7 +579,9 @@ public class FMUCPeerTransmitTest
             () -> assertEquals(WINDOW, afterTheBounce, "a probe that this server returned because the peer was not reached confirms nothing"),
             () -> assertTrue(answerClaimed, "an error from the peer is an answer to a window probe"),
             () -> assertEquals(WINDOW * 2, afterTheAnswer, "any answer from the peer, an error included, shows that the window arrived, and releases the next"),
-            () -> assertFalse(otherClaimed, "an answer to anything else is not for the sender"));
+            () -> assertFalse(otherClaimed, "an answer to anything else is not for the sender"),
+            () -> assertTrue(returnedHereClaimed, "a probe that another server generated an error for is still an answer to a window probe"),
+            () -> assertEquals(WINDOW * 2, afterTheReturn, "an error that names another server as its generator, such as one that Stream Management returned here, confirms nothing"));
     }
 
     @Test

@@ -252,6 +252,12 @@ public class PubSubSubscriptionMaintenance
         "((serviceID, nodeID, id) > (?, ?, ?))";
 
     /**
+     * HSQLDB needs explicit types for parameters in a row-value comparison. These lengths match the primary key columns.
+     */
+    private static final String PAGE_KEY_AFTER_ROWVALUE_HSQLDB =
+        "((serviceID, nodeID, id) > (CAST(? AS VARCHAR(100)), CAST(? AS VARCHAR(100)), CAST(? AS VARCHAR(100))))";
+
+    /**
      * Expanded-boolean "primary key strictly greater than (?, ?, ?)" predicate, portable across all supported
      * databases. Semantically equivalent to the row-value {@link #PAGE_KEY_AFTER_ROWVALUE} form.
      *
@@ -651,8 +657,14 @@ public class PubSubSubscriptionMaintenance
         final String exclusion = serviceExclusionClause("WHERE", "serviceID");
         where.append(exclusion);
         if (!first) {
-            where.append(exclusion.isEmpty() ? " WHERE " : " AND ")
-                .append(useRowValue ? PAGE_KEY_AFTER_ROWVALUE : PAGE_KEY_AFTER);
+            where.append(exclusion.isEmpty() ? " WHERE " : " AND ");
+            if (!useRowValue) {
+                where.append(PAGE_KEY_AFTER);
+            } else if (DbConnectionManager.getDatabaseType() == DbConnectionManager.DatabaseType.hsqldb) {
+                where.append(PAGE_KEY_AFTER_ROWVALUE_HSQLDB);
+            } else {
+                where.append(PAGE_KEY_AFTER_ROWVALUE);
+            }
         }
 
         final DbConnectionManager.ResultSetLimitKeyword limit = DbConnectionManager.getResultSetLimitKeyword();

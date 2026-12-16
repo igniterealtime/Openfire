@@ -26,6 +26,7 @@ import java.io.InvalidObjectException;
 import java.io.ObjectInputStream;
 import java.io.Serial;
 import java.io.Serializable;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -353,7 +354,9 @@ final class FMUCState implements Serializable
             if (oldest.acceptedAt() != null) {
                 // A node dates a message by its own clock, which may run ahead of this server's by as much as R49
                 // allows; dated by that node, a forgotten message can be that much later than the time it was accepted.
-                forgetUntil(oldest.acceptedAt().plus(FMUCLimits.MAX_CLOCK_AHEAD.get()));
+                // With no limit set, nothing bounds how far ahead it may be dated, and the time it was accepted is used.
+                final Duration clockAhead = FMUCLimits.MAX_CLOCK_AHEAD.get();
+                forgetUntil(clockAhead == null ? oldest.acceptedAt() : oldest.acceptedAt().plus(clockAhead));
             }
         }
     }

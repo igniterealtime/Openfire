@@ -30,6 +30,7 @@ import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -440,6 +441,22 @@ public class FMUCLimitsTest
         h.receive(h.peerSubject(WEST, "Cy", cy, "Dated a year ahead", h.now().plus(Duration.ofDays(365))));
 
         assertEquals(1, h.room.appliedSubjects.size(), "with no limit, a subject change is accepted however far ahead it is dated: " + h.room.events);
+    }
+
+    @Test
+    @Tag("fmuc-R28")
+    public void noClockLimitStillLetsTheRoomForgetItsOldestRememberedMessage() {
+        // Arrange
+        set(FMUCLimits.MAX_CLOCK_AHEAD, Duration.ofSeconds(-1));
+        final FMUCState state = new FMUCState();
+        final Instant firstAccepted = h.now();
+        state.rememberMessage(new FMUCState.Remembered(UUID.randomUUID().toString(), null, FMUCState.Source.UNKNOWN, null, null, firstAccepted), 1);
+
+        // Act
+        state.rememberMessage(new FMUCState.Remembered(UUID.randomUUID().toString(), null, FMUCState.Source.UNKNOWN, null, null, firstAccepted.plusSeconds(5)), 1);
+
+        // Assert
+        assertEquals(firstAccepted, state.getForgottenUntil(), "with no clock limit, a forgotten message is covered up to the time the room accepted it");
     }
 
     @Test

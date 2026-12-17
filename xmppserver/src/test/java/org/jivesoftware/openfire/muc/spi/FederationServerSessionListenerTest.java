@@ -833,6 +833,36 @@ public class FederationServerSessionListenerTest
     @Test
     @Tag("fmuc-R91")
     @Tag("fmuc-R66")
+    public void testStalledSessionThatWasResumedOverAnotherConnectionBeforeItCouldBeClosedIsNotClosed() {
+        // Arrange: the session has a stalled connection when the room asks for the close. The close runs later, and in
+        // between that connection breaks and the session is resumed over a new one.
+        final List<Runnable> later = new ArrayList<>();
+        executor = later::add;
+        final FakeConnection stalledConnection = new FakeConnection();
+        final LocalOutgoingServerSession session = outgoingWithStreamManagementOn(stalledConnection, NORTH.getDomain());
+        listener.sessionCreated(session);
+        final Instant probeSentAt = h.now();
+        h.elapse(Duration.ofSeconds(30));
+        assertTrue(listener.closeStalledOutgoingSession(NORTH.getDomain(), probeSentAt, h.now()), "scenario: the session, whose connection stalled, is to be closed");
+        final FakeConnection newConnection = new FakeConnection();
+        doReturn(newConnection.connection).when(session).getConnection();
+
+        // Act
+        later.forEach(Runnable::run);
+        later.clear();
+        final Instant laterProbe = h.now().plusSeconds(1);
+        h.elapse(Duration.ofSeconds(31));
+        final boolean closedLater = listener.closeStalledOutgoingSession(NORTH.getDomain(), laterProbe, h.now());
+
+        // Assert
+        verify(session.getStreamManager(), never().description("the stream of a session that now has a working connection is not abandoned")).abandon();
+        verify(session, never().description("the connection that stalled is gone: the one that replaced it is not closed for it")).close();
+        assertTrue(closedLater, "a later probe that goes unanswered over the new connection can still have the session closed");
+    }
+
+    @Test
+    @Tag("fmuc-R91")
+    @Tag("fmuc-R66")
     public void testStalledSessionThatWasDetachedBeforeItCouldBeClosedIsEnded() {
         // Arrange: the session has a connection when the room asks for the close. The close runs later, and the
         // connection breaks in between: Stream Management detaches the session, which then has no connection to close.

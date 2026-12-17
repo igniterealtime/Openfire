@@ -42,6 +42,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -384,7 +385,7 @@ final class FederationServerSessionListener implements ServerSessionEventListene
         if (stopped) {
             return false;
         }
-        final List<LocalOutgoingServerSession> stalled = new ArrayList<>();
+        final Map<LocalOutgoingServerSession, Connection> stalled = new LinkedHashMap<>();
         synchronized (stalledCloses) {
             final String key = peerDomain.toLowerCase(Locale.ROOT);
             final Instant last = stalledCloses.get(key);
@@ -400,21 +401,24 @@ final class FederationServerSessionListener implements ServerSessionEventListene
                 // A detached session has no connection to stall, and closing it would discard what it holds for its
                 // resumption. A session that is already being closed for a stall is not closed a second time.
                 if (carries(session, peerDomain) && stateOf(session) == SessionState.ATTACHED && !closedForStall.containsKey(session)) {
-                    stalled.add(session);
+                    // The connection that stalled is remembered: the session can have another by the time it is closed.
+                    stalled.put(session, session.getConnection());
                 }
             }
             if (stalled.isEmpty()) {
                 return false;
             }
             stalledCloses.merge(key, now, FederationServerSessionListener::later);
-            for (final LocalOutgoingServerSession session : stalled) {
+            for (final LocalOutgoingServerSession session : stalled.keySet()) {
                 closedForStall.put(session, new StallClose());
             }
         }
-        for (final LocalOutgoingServerSession session : stalled) {
+        for (final Map.Entry<LocalOutgoingServerSession, Connection> entry : stalled.entrySet()) {
+            final LocalOutgoingServerSession session = entry.getKey();
+            final Connection stalledConnection = entry.getValue();
             Log.info("Closing the outgoing server-to-server session from '{}' to '{}' (stream {}): a probe sent over it at {} went unanswered for the probe timeout. What is sent to '{}' next opens a new connection.", serviceDomain, peerDomain, session.getStreamID(), probeSentAt, peerDomain);
             try {
-                executor.execute(() -> close(session));
+                executor.execute(() -> close(session, stalledConnection));
             } catch (final RuntimeException e) {
                 Log.warn("Could not close the outgoing server-to-server session from '{}' to '{}'.", serviceDomain, peerDomain, e);
             }
@@ -436,15 +440,31 @@ final class FederationServerSessionListener implements ServerSessionEventListene
      * StreamManager#closeForExceedingMaximum and SessionManager#closeWithoutResumption do). Ending it reports it as
      * destroyed, which tells the rooms.
      *
+     * A session that was resumed over another connection in between is left alone: the connection that stalled is
+     * gone, and the one that replaced it has not been found to stall. It is no longer taken as being closed, so that a
+     * later probe that goes unanswered can have it closed.
+     *
      * Nothing is closed once the service shut down: the executor may then run this on the thread that asked for the
      * close, which holds the lock of a room.
+     *
+     * @param session the session to close.
+     * @param stalledConnection the connection that the session had when the room asked for the close, or null when it
+     * is not known.
      */
-    private void close(@Nonnull final LocalOutgoingServerSession session) {
+    private void close(@Nonnull final LocalOutgoingServerSession session, @Nullable final Connection stalledConnection) {
         if (stopped) {
             Log.debug("Not closing the outgoing server-to-server session from '{}' (stream {}): the service shut down.", serviceDomain, session.getStreamID());
             return;
         }
         try {
+            final Connection current = session.getConnection();
+            if (stalledConnection != null && current != null && current != stalledConnection) {
+                Log.debug("Not closing the outgoing server-to-server session from '{}' (stream {}): it was resumed over another connection than the one that stalled.", serviceDomain, session.getStreamID());
+                synchronized (stalledCloses) {
+                    closedForStall.remove(session);
+                }
+                return;
+            }
             final RequestingStreamManager streamManager = session.getStreamManager();
             if (streamManager != null) {
                 streamManager.abandon();

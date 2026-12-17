@@ -118,6 +118,32 @@ public class IQPEPHandlerTest
     }
 
     /**
+     * Verifies that a pubsub 'set' request addressed to the server, from a user that is not a local, registered user,
+     * is answered with a 'not-allowed' error that is sent from the address that the request was sent to.
+     */
+    @Test
+    public void setToServiceFromRemoteUserIsNotAllowed()
+    {
+        // Setup test fixture.
+        final IQPEPHandler handler = new IQPEPHandler();
+        final IQ request = new IQ(IQ.Type.set, "remote-set-1");
+        request.setFrom(new JID("user", "remote.example.org", "resource"));
+        request.setTo(new JID(Fixtures.XMPP_DOMAIN));
+        request.setChildElement("pubsub", "http://jabber.org/protocol/pubsub").addElement("publish").addAttribute("node", "urn:xmpp:avatar:metadata");
+
+        // Execute system under test.
+        final IQ result = handler.handleIQ(request);
+
+        // Verify result.
+        assertNotNull(result, "A request from a user that is not a local, registered user should be answered directly.");
+        assertEquals(IQ.Type.error, result.getType(), "A request from a user that is not a local, registered user should be answered with an error.");
+        assertEquals(PacketError.Condition.not_allowed, result.getError().getCondition(), "A request from a user that is not a local, registered user should be refused with a 'not-allowed' error.");
+        assertEquals(request.getTo(), result.getFrom(), "The error should be sent from the address that the request was sent to.");
+        assertEquals(request.getFrom(), result.getTo(), "The error should be sent to the sender of the request.");
+        assertEquals(request.getID(), result.getID(), "The error should carry the ID of the request.");
+    }
+
+    /**
      * Verifies that a pubsub 'get' request addressed to the server, from a local, registered user, is passed on to
      * that user's PEP service.
      */

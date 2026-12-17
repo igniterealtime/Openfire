@@ -291,6 +291,27 @@ public class FmucOffUnchangedBehaviourTest
 
     @ParameterizedTest
     @EnumSource(Off.class)
+    public void testSubjectChangeIsSavedToTheDatabase(final Off off) throws Exception {
+        // Arrange
+        createRoom(off, "c1-saved-" + off);
+        final MUCOccupant ada = join(ADA, "Ada");
+        final Message change = new Message();
+        change.setType(Message.Type.groupchat);
+        change.setFrom(ADA);
+        change.setTo(room.getJID());
+        change.setSubject("Plans");
+
+        // Act
+        try (final org.mockito.MockedStatic<MUCPersistenceManager> persistence = org.mockito.Mockito.mockStatic(MUCPersistenceManager.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            room.changeSubject(change, ada);
+
+            // Assert
+            persistence.verify(() -> MUCPersistenceManager.updateRoomSubject(room), org.mockito.Mockito.times(1).description("the new subject must be handed to the database once"));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Off.class)
     public void testParticipantIsRefusedASubjectChange(final Off off) throws Exception {
         // Arrange
         createRoom(off, "c1-refused-" + off);

@@ -235,7 +235,9 @@ final class FMUCLinkSupervisor implements Serializable
                 graced = true;
             }
         }
-        if ( !confirmationFrozen ) {
+        // Progress that came only once the deadline of the reset had passed does not move it: the occupants that were
+        // not announced again by then are removed, whichever of the progress and the deadline is looked at first.
+        if ( !confirmationFrozen && !isConfirmationDue( at ) ) {
             confirmationProgress = moved( confirmationProgress, at );
         }
     }

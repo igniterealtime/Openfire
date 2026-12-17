@@ -575,12 +575,18 @@ class FMUCHandler
             }
 
             for ( final FMUCFederation inbound : new ArrayList<>( state.getInbound() ) ) {
+                final FMUCSettings s = settingsFor( inbound );
+                final Instant windowConfirmed = windowConfirmedBy( inbound );
+                final Instant windowPing = windowPingOf( inbound );
+                // Repair traffic that moved since the last tick is progress of a reset (R83): it is counted before the
+                // deadline of the reset is read, so that occupants whose announcement waits behind it are not removed.
+                inbound.linkProgressed( windowConfirmed, windowPing, s );
                 if ( inbound.isConfirmationDue( now ) ) {
                     synchroniser.removeUnconfirmed( inbound );
                     changed = true;
                 }
                 final boolean inboundWasHeld = inbound.isHeldForResumption();
-                final List<FMUCFederation.Action> actions = inbound.tick( now, settingsFor( inbound ), windowConfirmedBy( inbound ), windowPingOf( inbound ), outgoingSessionOf( inbound ) );
+                final List<FMUCFederation.Action> actions = inbound.tick( now, s, windowConfirmed, windowPing, outgoingSessionOf( inbound ) );
                 changed |= !actions.isEmpty() || inboundWasHeld != inbound.isHeldForResumption();
                 for ( final FMUCFederation.Action action : actions ) {
                     if ( action instanceof FMUCFederation.Lost ) {

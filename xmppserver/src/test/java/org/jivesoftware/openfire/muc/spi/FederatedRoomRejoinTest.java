@@ -184,4 +184,63 @@ public class FederatedRoomRejoinTest
             () -> assertTrue(h.room.removed.stream().anyMatch(removal -> "Cy".equals(removal.nickname()) && Integer.valueOf(333).equals(removal.statusCode())),
                 "the node's occupant is removed with status 333 when nothing but a collision arrived from it: " + h.room.removed));
     }
+
+    /**
+     * WEST joined the room under test for Cy and announced Dee, and then joins again with the first-join marker, so
+     * that Dee awaits confirmation.
+     *
+     * @return how long Dee has to be announced again when nothing shows progress.
+     */
+    private Duration westJoinsAgainWithDeeUnconfirmed() {
+        final String cy = h.acceptJoinFrom(WEST, "Cy");
+        h.receive(h.peerPresence(WEST, "Dee", "dee@west.example/x", ""));
+        h.receive(h.joinRequest(WEST, "Cy", cy));
+        assertTrue(h.inbound(WEST).isConfirming(), "scenario: the node's other occupant must await confirmation after the node joined again");
+        final FMUCSettings s = h.settings.get();
+        return s.joinTimeout().compareTo(s.linkTimeout()) > 0 ? s.joinTimeout() : s.linkTimeout();
+    }
+
+    /**
+     * The peer's server confirms a window of the repair stanzas that this server sent it.
+     */
+    private void westConfirmsAWindow() {
+        final IQ answer = new IQ(IQ.Type.result, FMUCPeerTransmit.WINDOW_PROBE_ID_PREFIX + UUID.randomUUID());
+        answer.setFrom(WEST.getDomain());
+        answer.setTo(FMUCTestHarness.ROOM.getDomain());
+        assertTrue(h.transmitter.confirm(answer), "scenario: the answer must be taken as the confirmation of a window");
+    }
+
+    @Test
+    public void testWindowConfirmedJustBeforeTheConfirmationDeadlineKeepsTheOccupantsThatAwaitAnnouncement() {
+        // Arrange: nothing arrives until a second before the occupants that were not announced again are removed.
+        final Duration wait = westJoinsAgainWithDeeUnconfirmed();
+        h.elapse(wait.minusSeconds(1));
+        assertTrue(h.room.removed.isEmpty(), "scenario: nobody is removed before the deadline: " + h.room.removed);
+
+        // Act: the peer's server confirms a window of the answer, which the next tick is the first to see.
+        h.clock.advance(Duration.ofMillis(500));
+        westConfirmsAWindow();
+        h.clock.advance(Duration.ofMillis(500));
+        h.handler.tick(h.now());
+
+        // Assert
+        assertTrue(h.room.removed.isEmpty(), "progress of the answer that came before the deadline must be counted before the occupants that await announcement are removed: " + h.room.removed);
+    }
+
+    @Test
+    public void testWindowConfirmedAfterTheConfirmationDeadlineDoesNotKeepTheOccupantsThatAwaitAnnouncement() {
+        // Arrange: the deadline passes between two ticks.
+        final Duration wait = westJoinsAgainWithDeeUnconfirmed();
+        h.elapse(wait.minusSeconds(1));
+        h.clock.advance(Duration.ofMillis(1500));
+
+        // Act: the peer's server confirms a window only then, before the next tick.
+        westConfirmsAWindow();
+        h.clock.advance(Duration.ofMillis(500));
+        h.handler.tick(h.now());
+
+        // Assert
+        assertEquals(List.of("Dee"), h.room.removed.stream().map(FMUCFakeRoom.Removal::nickname).toList(),
+            "progress that came only after the deadline must not keep an occupant that was not announced again");
+    }
 }

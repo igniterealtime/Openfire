@@ -810,8 +810,7 @@ final class FMUCFederation implements Serializable
      * @return the actions to carry out.
      */
     List<Action> tick(Instant now, FMUCSettings s, Instant windowConfirmed, Instant windowPing, FMUCLinkCloseSource.SessionState outgoingSession) {
-        supervisor.linkProgress(windowConfirmed);
-        supervisor.peerServerPinged(windowPing, s.probeTimeout());
+        linkProgressed(windowConfirmed, windowPing, s);
         final boolean foundDetached = supervisor.outgoingSession(outgoingSession, now, s.resumptionHold());
         final List<Action> actions = new ArrayList<>();
         if (phase == Phase.FEDERATED) {
@@ -852,6 +851,25 @@ final class FMUCFederation implements Serializable
             actions.add(new Lost(cause));
         }
         return actions;
+    }
+
+    /**
+     * Takes note of when repair traffic last moved on the link to the peer's server (R83), without acting on any
+     * deadline: the deadlines of the link count from that progress, as
+     * {@link #tick(Instant, FMUCSettings, Instant, Instant, FMUCLinkCloseSource.SessionState)} describes. A caller that
+     * reads a deadline before it invokes tick, as for the occupants that await confirmation after a reset
+     * ({@link #isConfirmationDue(Instant)}), invokes this first, so that progress which came in time is counted.
+     * Taking note of the same progress again changes nothing.
+     *
+     * @param windowConfirmed when the peer's server last confirmed a window of repair stanzas, or null when it never
+     * did.
+     * @param windowPing when the peer's server last sent the ping that follows a window of its own repair stanzas, or
+     * null when it never did.
+     * @param s the settings.
+     */
+    void linkProgressed(Instant windowConfirmed, Instant windowPing, FMUCSettings s) {
+        supervisor.linkProgress(windowConfirmed);
+        supervisor.peerServerPinged(windowPing, s.probeTimeout());
     }
 
     /**

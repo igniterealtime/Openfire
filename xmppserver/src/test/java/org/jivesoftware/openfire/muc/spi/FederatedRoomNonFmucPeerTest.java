@@ -159,6 +159,30 @@ public class FederatedRoomNonFmucPeerTest
     }
 
     @Test
+    public void ordinaryLeaveThatTheSenderRefusedKeepsTheRoomToldTheTimeUntilItIsSent() {
+        // Arrange: the sender refuses every stanza when the room finds that the peer took its request for an ordinary join.
+        final AtomicInteger bound = new AtomicInteger(100);
+        h = new FMUCTestHarness(bound::get);
+        h.room.outboundPeer = NORTH;
+        h.localJoins("Ada");
+        h.forget();
+        bound.set(0);
+
+        // Act
+        h.handler.processStanzaWithoutFmuc(parse(ordinarySelfPresence()));
+        final boolean whileOwed = h.handler.hasDeadlines();
+        bound.set(100);
+        h.elapse(Duration.ofSeconds(1));
+        final boolean onceSent = h.handler.hasDeadlines();
+
+        // Assert
+        assertAll(
+            () -> assertTrue(whileOwed, "a room that still owes its leave must stay registered with the ticker, which sends the leave when nothing more arrives from the peer"),
+            () -> assertEquals(1, h.presencesTo(NORTH).size(), "the leave is sent when the room is next told the time: " + describe(h.sent())),
+            () -> assertEquals(false, onceSent, "once the leave is sent, the room no longer needs to be told the time"));
+    }
+
+    @Test
     public void roomDoesNotAskToJoinAgainUntilItsFederationSettingsChange() {
         // Arrange
         h.localJoins("Ada");

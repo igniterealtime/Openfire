@@ -369,10 +369,14 @@ final class FMUCFederation implements Serializable
      *
      * A Federated federation always has one: its link is probed when it has been idle for the probe interval (R58).
      *
-     * @return true when the federation is Federated, or a join, retry, probe, link or confirmation deadline is set.
+     * A federation that still owes the leave of the room's ordinary occupant has one too: the leave is sent again when
+     * the room is next told the time, and nothing else sends it when the peer sends nothing more.
+     *
+     * @return true when the federation is Federated, a join, retry, probe, link or confirmation deadline is set, or a
+     * leave is owed.
      */
     boolean hasDeadline() {
-        return phase == Phase.FEDERATED || nextAttempt != null || supervisor.hasDeadline();
+        return phase == Phase.FEDERATED || nextAttempt != null || owedOrdinaryLeave != null || supervisor.hasDeadline();
     }
 
     /**

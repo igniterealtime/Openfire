@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2019 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -189,6 +189,84 @@ public class MUCServiceProperties implements Map<String, String> {
         return value;
     }
 
+    /**
+     * Removes one property, without the properties whose names start with its name, which {@link #remove(Object)}
+     * also removes. Unlike that method, a failed database delete is not hidden: the property is then left as it was in
+     * memory, on this node and on the others, so that memory and the database agree and a later attempt deletes it.
+     *
+     * @param key the exact name of the property.
+     * @return the value it had, or null when it had none or the database could not delete it.
+     */
+    public String removeExact(String key) {
+        String value;
+        synchronized (this) {
+            if (!deleteProperty(key)) {
+                return null;
+            }
+            value = properties.remove(key);
+        }
+
+        // Generate event.
+        Map<String, Object> params = Collections.emptyMap();
+        MUCServicePropertyEventDispatcher.dispatchEvent(subdomain, key, MUCServicePropertyEventDispatcher.EventType.property_deleted, params);
+
+        // Send update to other cluster members.
+        CacheFactory.doClusterTask(MUCServicePropertyClusterEventTask.createExactDeleteTask(subdomain, key));
+
+        return value;
+    }
+
+    /**
+     * Removes one property from memory only, without the properties whose names start with its name, which
+     * {@link #localRemove(String)} also removes. Used when another cluster node removed the property.
+     *
+     * @param key the exact name of the property.
+     */
+    void localRemoveExact(String key) {
+        properties.remove(key);
+
+        // Generate event.
+        Map<String, Object> params = Collections.emptyMap();
+        MUCServicePropertyEventDispatcher.dispatchEvent(subdomain, key, MUCServicePropertyEventDispatcher.EventType.property_deleted, params);
+    }
+
+    /**
+     * Stores one property under exactly the name given, and reports whether the database took it. Unlike
+     * {@link #put(String, String)}, the name is not changed (put removes a trailing dot and surrounding white space,
+     * so two names that differ only by those would share one property), and a failed database write is not hidden:
+     * the property is then left as it was in memory, so that a later attempt writes it again.
+     *
+     * @param key the exact name of the property.
+     * @param value the value.
+     * @return true when the database holds the value; false when it could not be written.
+     */
+    public boolean putExact(String key, String value) {
+        if (key == null || value == null) {
+            throw new NullPointerException("Key or value cannot be null. Key=" + key + ", value=" + value);
+        }
+        synchronized (this) {
+            final String current = properties.get(key);
+            if (value.equals(current)) {
+                return true;
+            }
+            final boolean written = current == null ? insertProperty(key, value) : updateProperty(key, value);
+            if (!written) {
+                return false;
+            }
+            properties.put(key, value);
+        }
+
+        // Generate event.
+        Map<String, Object> params = new HashMap<>();
+        params.put("value", value);
+        MUCServicePropertyEventDispatcher.dispatchEvent(subdomain, key, MUCServicePropertyEventDispatcher.EventType.property_set, params);
+
+        // Send update to other cluster members.
+        CacheFactory.doClusterTask(MUCServicePropertyClusterEventTask.createPutTask(subdomain, key, value));
+
+        return true;
+    }
+
     void localRemove(String key) {
         properties.remove(key);
         // Also remove any children.
@@ -272,7 +350,7 @@ public class MUCServiceProperties implements Map<String, String> {
         }
     }
 
-    private void insertProperty(String name, String value) {
+    private boolean insertProperty(String name, String value) {
         Connection con = null;
         PreparedStatement pstmt = null;
         try {
@@ -282,16 +360,18 @@ public class MUCServiceProperties implements Map<String, String> {
             pstmt.setString(2, name);
             pstmt.setString(3, value);
             pstmt.executeUpdate();
+            return true;
         }
         catch (SQLException e) {
             Log.error(e.getMessage(), e);
+            return false;
         }
         finally {
             DbConnectionManager.closeConnection(pstmt, con);
         }
     }
 
-    private void updateProperty(String name, String value) {
+    private boolean updateProperty(String name, String value) {
         Connection con = null;
         PreparedStatement pstmt = null;
         try {
@@ -301,16 +381,18 @@ public class MUCServiceProperties implements Map<String, String> {
             pstmt.setLong(2, serviceID);
             pstmt.setString(3, name);
             pstmt.executeUpdate();
+            return true;
         }
         catch (SQLException e) {
             Log.error(e.getMessage(), e);
+            return false;
         }
         finally {
             DbConnectionManager.closeConnection(pstmt, con);
         }
     }
 
-    private void deleteProperty(String name) {
+    private boolean deleteProperty(String name) {
         Connection con = null;
         PreparedStatement pstmt = null;
         try {
@@ -319,9 +401,11 @@ public class MUCServiceProperties implements Map<String, String> {
             pstmt.setLong(1, serviceID);
             pstmt.setString(2, name);
             pstmt.executeUpdate();
+            return true;
         }
         catch (SQLException e) {
             Log.error(e.getMessage(), e);
+            return false;
         }
         finally {
             DbConnectionManager.closeConnection(pstmt, con);

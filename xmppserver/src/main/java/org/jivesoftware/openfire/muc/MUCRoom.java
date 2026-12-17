@@ -304,9 +304,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire documented a null value as permitting every room, but did not check this list.
      */
     private Set<JID> fmucInboundNodes;
 
@@ -319,11 +318,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * Internal component that handles IQ packets sent by moderators, admins and owners.
      */
     private IQAdminHandler iqAdminHandler;
-
-    /**
-     * Internal component that handles FMUC stanzas.
-     */
-    private FMUCHandler fmucHandler;
 
     /**
      * The message stanza that represents the room's last subject change.
@@ -397,7 +391,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         roomHistory = new MUCRoomHistory(this, new HistoryStrategy(getJID(), mucService.getHistoryStrategy()));
         this.iqOwnerHandler = new IQOwnerHandler(this);
         this.iqAdminHandler = new IQAdminHandler(this);
-        this.fmucHandler = new FMUCHandler(this);
         // No one can join the room except the room's owner
         this.lockedTime = startTime;
         // Set the default roles for which presence is broadcast
@@ -589,6 +582,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * Returns the occupant data of a given user in the room by his full JID or {@code null}
      * if no occupant data was found for the specified user.
      *
+     * An occupant is one session of a user on one route into the room: it joined the room directly, or it is known
+     * through another node of a federated room (XEP-0289). A full address can therefore have more than one occupant: the
+     * one that joined directly, and one for each node that announced the same address. The occupant that joined
+     * directly is the one that the address names, since the address itself reached this room; an occupant known
+     * through a node is returned only when the address has no occupant that joined directly.
+     *
      * @param userAddress The full JID of the user you'd like to obtain.
      * @return The user's occupant data in the room or null if not found.
      */
@@ -597,14 +596,16 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         final List<MUCOccupant> filteredOccupants = occupants.stream()
             .filter(occupant -> occupant.getUserAddress().equals(userAddress))
             .collect(Collectors.toList());
-
-        switch (filteredOccupants.size()) {
-            case 0: return null;
-            default:
-                Log.warn("Room '{}' has more than one occupant with full JID '{}'!", getJID(), userAddress);
-                // Intended fall-through: return the first one.
-            case 1: return filteredOccupants.iterator().next();
+        if (filteredOccupants.isEmpty()) {
+            return null;
         }
+        final List<MUCOccupant> joinedDirectly = filteredOccupants.stream()
+            .filter(occupant -> !occupant.isRemoteFmuc())
+            .collect(Collectors.toList());
+        if (joinedDirectly.size() > 1) {
+            Log.warn("Room '{}' has more than one occupant with full JID '{}'!", getJID(), userAddress);
+        }
+        return joinedDirectly.isEmpty() ? filteredOccupants.get(0) : joinedDirectly.get(0);
     }
 
     /**
@@ -644,6 +645,43 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Returns whether every occupant of the room with the bare address of a user is known through another node of a
+     * federated room (XEP-0289), and there is at least one. The role of such an occupant is the one its node announced:
+     * it is not changed, and the occupant is not kicked, from this room (R40).
+     *
+     * @param userAddress the (real) address of the user, full or bare.
+     * @return true when the user is in the room only through another node.
+     */
+    public boolean isKnownOnlyThroughFmuc(@Nonnull final JID userAddress)
+    {
+        final List<MUCOccupant> matching = occupants.stream()
+            .filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID()))
+            .collect(Collectors.toList());
+        return !matching.isEmpty() && matching.stream().allMatch(MUCOccupant::isRemoteFmuc);
+    }
+
+    /**
+     * Returns whether a kick of a user is for another node of a federated room (XEP-0289) to carry out: when the full
+     * address selects an occupant, whether that occupant is known through another node; otherwise whether every
+     * occupant of the user is.
+     *
+     * @param userAddress the (real) address of the user, full or bare.
+     * @return true when the kick is relayed rather than carried out here.
+     */
+    private boolean isKickedThroughFmuc(@Nonnull final JID userAddress)
+    {
+        if (userAddress.getResource() != null) {
+            final MUCOccupant selected = occupants.stream()
+                .filter(occupant -> occupant.getUserAddress().equals(userAddress))
+                .findAny().orElse(null);
+            if (selected != null) {
+                return selected.isRemoteFmuc();
+            }
+        }
+        return isKnownOnlyThroughFmuc(userAddress);
+    }
+
+    /**
      * Attempts to find a nickname for a user.
      *
      * This method will first check if there's an occupant that matches the provided user address. If none is found,
@@ -660,12 +698,14 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             return null;
         }
 
-        final MUCOccupant fullJidOccupant = occupants.stream().filter(occupant -> occupant.getUserAddress().equals(userAddress)).findAny().orElse(null);
+        // The occupant that joined directly, when the address has one (see getOccupantByFullJID).
+        final MUCOccupant fullJidOccupant = getOccupantByFullJID(userAddress);
         if (fullJidOccupant != null) {
             return fullJidOccupant.getNickname();
         }
 
-        final MUCOccupant bareJidOccupant = occupants.stream().filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress)).findAny().orElse(null);
+        final MUCOccupant bareJidOccupant = occupants.stream().filter(occupant -> occupant.getUserAddress().asBareJID().equals(userAddress))
+            .min(Comparator.comparing(MUCOccupant::isRemoteFmuc)).orElse(null);
         if (bareJidOccupant != null) {
             return bareJidOccupant.getNickname();
         }
@@ -821,14 +861,16 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 // Create a new occupant for this user in this room.
                 joiningOccupant = new MUCOccupant(this, nickname, role, affiliation, realAddress, presence);
 
-                // See if we need to join a federated room. Note that this can be blocking!
-                final Future<?> join = fmucHandler.join(joiningOccupant);
+                // See if we need to join a federated room. The user is admitted at once, whatever the state of the
+                // federation (FMUC never makes a local join wait).
                 try
                 {
-                    // FIXME make this properly asynchronous, instead of blocking the thread!
-                    join.get(5, TimeUnit.MINUTES);
+                    final FMUCServiceCoordinator fmuc = fmuc();
+                    if (fmuc != null) {
+                        fmuc.join(this, joiningOccupant);
+                    }
                 }
-                catch ( InterruptedException | ExecutionException | TimeoutException e )
+                catch ( RuntimeException e )
                 {
                     Log.error( "An exception occurred while processing FMUC join for user '{}' in room '{}'", joiningOccupant.getUserAddress(), this.getJID(), e);
                 }
@@ -838,7 +880,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             } else {
                 // Grab the existing one.
                 Log.debug( "Skip adding user '{}' as an occupant of room '{}' using nickname '{}', as it already is. Updating occupancy with its latest presence information.", realAddress, this.getJID(), nickname );
-                joiningOccupant = getOccupantByFullJID(realAddress);
+                joiningOccupant = occupants.stream()
+                    .filter(occupant -> !occupant.isRemoteFmuc() && occupant.getUserAddress().equals(realAddress))
+                    .findFirst().orElseThrow();
                 joiningOccupant.setPresence(presence); // OF-1581: Use the latest presence information.
             }
         }
@@ -928,8 +972,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
     public boolean alreadyJoinedWithThisNick(@Nonnull final JID realJID, @Nonnull final String nickname)
     {
+        // An occupant known through another node of a federated room (XEP-0289) is not the user joining here directly.
         return occupants.stream()
-            .anyMatch(occupant -> occupant.getUserAddress().equals(realJID) && occupant.getNickname().equalsIgnoreCase(nickname));
+            .anyMatch(occupant -> !occupant.isRemoteFmuc() && occupant.getUserAddress().equals(realJID) && occupant.getNickname().equalsIgnoreCase(nickname));
     }
 
     /**
@@ -1030,6 +1075,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     /**
      * Checks if the nickname that the user attempts to use is already used by someone else in the room.
      *
+     * A nickname is held by one user on one route into the room: the sessions with which a user joined the room
+     * directly share it, and so do the sessions of a user that one node of a federated room (XEP-0289) announced. It is
+     * never shared between an occupant that joined directly and one known through a node, whatever their addresses:
+     * another server asserted the address of the latter, so sharing would let that server speak under the nickname of
+     * the user who joins here and receive the private messages sent to it.
+     *
      * @param realAddress The address of the user that attempts to join.
      * @param nickname The nickname that the user is attempting to use
      * @throws UserAlreadyExistsException when joining is prevented by virtue of someone else in the room using the nickname.
@@ -1037,7 +1088,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private void checkJoinRoomPreconditionNicknameInUse(@Nonnull final JID realAddress, @Nonnull String nickname) throws UserAlreadyExistsException
     {
         final JID bareJID = realAddress.asBareJID();
-        final boolean canJoin = occupants.stream().noneMatch(occupant -> !occupant.getUserAddress().asBareJID().equals(bareJID) && occupant.getNickname().equalsIgnoreCase(nickname));
+        final boolean canJoin = occupants.stream().noneMatch(occupant -> occupant.getNickname().equalsIgnoreCase(nickname)
+            && (occupant.isRemoteFmuc() || !occupant.getUserAddress().asBareJID().equals(bareJID)));
         Log.trace( "{} Room join precondition 'nickname in use': User '{}' {} join room '{}'.", canJoin ? "PASS" : "FAIL", realAddress, canJoin ? "can" : "cannot", this.getJID() );
         if (!canJoin) {
             throw new UserAlreadyExistsException( "Someone else in the room uses the nickname that you want to use." );
@@ -1153,7 +1205,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     private boolean canJoinRoom(@Nonnull final JID realAddress){
         boolean isOwner = owners.includes(realAddress.asBareJID());
         boolean isAdmin = admins.includes(realAddress.asBareJID());
-        return (!isDestroyed && (!hasOccupancyLimit() || isAdmin || isOwner || (getOccupantsCount() < getMaxUsers())));
+        // Occupants known through another node of a federated room (XEP-0289) are not counted: the maximum applies to the
+        // users who join this room directly.
+        final long directOccupants = occupants.stream().filter(occupant -> !occupant.isRemoteFmuc()).count();
+        return (!isDestroyed && (!hasOccupancyLimit() || isAdmin || isOwner || (directOccupants < getMaxUsers())));
     }
 
     /**
@@ -1223,22 +1278,44 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param leavingOccupant the occupant that is leaving.
      */
     public CompletableFuture<Void> sendLeavePresenceToExistingOccupants(MUCOccupant leavingOccupant) {
+        return sendLeavePresenceToExistingOccupants(leavingOccupant, null);
+    }
+
+    /**
+     * Builds the presence with which the leave of an occupant is shown: a copy of the occupant's presence, unavailable,
+     * without status text, with role 'none' in its 'muc#user' item and, when given, a status code in that element.
+     *
+     * @param leavingOccupant the occupant that leaves (cannot be {@code null}).
+     * @param statusCode a status code to include (for example 333 for an occupant of another FMUC node that is removed
+     *                   because the link to it failed), or {@code null} for none.
+     * @return the leave presence.
+     */
+    @Nonnull
+    static Presence createLeavePresence(@Nonnull final MUCOccupant leavingOccupant, @Nullable final Integer statusCode) {
+        final Presence presence = leavingOccupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.
+        presence.setType(Presence.Type.unavailable);
+        presence.setStatus(null);
+        // Change (or add) presence information about roles and affiliations
+        Element childElement = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        if (childElement == null) {
+            childElement = presence.addChildElement("x", "http://jabber.org/protocol/muc#user");
+        }
+        Element item = childElement.element("item");
+        if (item == null) {
+            item = childElement.addElement("item");
+        }
+        item.addAttribute("role", "none");
+        if (statusCode != null) {
+            childElement.addElement("status").addAttribute("code", String.valueOf(statusCode));
+        }
+        return presence;
+    }
+
+    private CompletableFuture<Void> sendLeavePresenceToExistingOccupants(@Nonnull final MUCOccupant leavingOccupant, @Nullable final Integer statusCode) {
         // Send the presence of this new occupant to existing occupants
         Log.trace( "Send presence of leaving occupant '{}' to existing occupants of room '{}'.", leavingOccupant.getUserAddress(), this.getJID() );
         try {
-            final Presence presence = leavingOccupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.
-            presence.setType(Presence.Type.unavailable);
-            presence.setStatus(null);
-            // Change (or add) presence information about roles and affiliations
-            Element childElement = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
-            if (childElement == null) {
-                childElement = presence.addChildElement("x", "http://jabber.org/protocol/muc#user");
-            }
-            Element item = childElement.element("item");
-            if (item == null) {
-                item = childElement.addElement("item");
-            }
-            item.addAttribute("role", "none");
+            final Presence presence = createLeavePresence(leavingOccupant, statusCode);
 
             // Check to see if the user's original occupant data is one we should broadcast a leave packet for,
             // or if the leaving occupant is using multi-session nick (in which case _only_ the leaving client should be informed).
@@ -1290,6 +1367,396 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                     setEmptyDate(new Date());
                 }
             });
+    }
+
+    /**
+     * Applies a presence update that another node of a federated room (XEP-0289) announced for one of the occupants
+     * known through it: the occupant takes the new presence, role and affiliation, and the update is broadcast as an
+     * update of an occupant's presence is.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param role the role that the other node announced for the occupant (cannot be {@code null}).
+     * @param affiliation the affiliation that the other node announced for the occupant (cannot be {@code null}).
+     * @param presence the new presence, without FMUC payload (cannot be {@code null}).
+     * @return a future that completes when the update has been broadcast.
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    CompletableFuture<Void> updateRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be updated by one: " + occupant);
+        }
+
+        // Keep the occupant identifier that this room assigned, whatever the other node sent.
+        final Presence updated = presence.createCopy();
+        updated.getElement().elements(QName.get("occupant-id", "urn:xmpp:occupant-id:0")).forEach(updated.getElement()::remove);
+        updated.getElement().addElement("occupant-id", "urn:xmpp:occupant-id:0").addAttribute("id", occupant.getOccupantId());
+
+        occupant.setPresence(updated);
+        occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
+        occupant.setRole(role);
+        occupant.setAffiliation(affiliation);
+
+        return broadcastPresence(occupant.getPresence(), false, occupant);
+    }
+
+    /**
+     * Returns whether a presence that another node of a federated room (XEP-0289) announced for one of its occupants
+     * includes the occupant's real address as 'jid' in its 'muc#user' item. Only then may this room show that address
+     * (under its own rule on who may see addresses): a room that withheld its occupants' addresses from its own users
+     * must not have them revealed by another.
+     *
+     * @param presence the presence as the other node announced it, without FMUC payload.
+     * @return true when the item carries a 'jid' attribute.
+     */
+    private static boolean announcesRealAddress(@Nonnull final Presence presence)
+    {
+        final Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        final Element item = x == null ? null : x.element("item");
+        return item != null && item.attributeValue("jid") != null && !item.attributeValue("jid").isBlank();
+    }
+
+    /**
+     * Adds to the room an occupant that another node of a federated room (XEP-0289) announced, and shows the join to
+     * the occupants of the room. The occupant records the node through which it is known.
+     *
+     * Only FMUC calls this.
+     *
+     * @param node the bare address of the room through which the occupant is known (cannot be {@code null}).
+     * @param author the real address of the occupant, as the other node gave it (cannot be {@code null}).
+     * @param nickname the nickname of the occupant (cannot be {@code null}).
+     * @param role the role that the other node announced for the occupant (cannot be {@code null}).
+     * @param affiliation the affiliation that the other node announced for the occupant (cannot be {@code null}).
+     * @param presence the presence of the occupant, without FMUC payload (cannot be {@code null}).
+     * @return the occupant that was added.
+     */
+    MUCOccupant admitRemoteOccupant(@Nonnull final JID node, @Nonnull final JID author, @Nonnull final String nickname, @Nonnull final Role role, @Nonnull final Affiliation affiliation, @Nonnull final Presence presence)
+    {
+        final MUCOccupant occupant = new MUCOccupant(this, nickname, role, affiliation, author, presence);
+        occupant.setReportedFmucAddress(author);
+        occupant.setFmucNode(node.asBareJID());
+        occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
+        addOccupant(occupant);
+        sendInitialPresenceToExistingOccupants(occupant);
+        // The room is in use, as when a user joins it.
+        setEmptyDate(null);
+        return occupant;
+    }
+
+    /**
+     * Removes from the room an occupant that is known through another node of a federated room (XEP-0289), and shows
+     * the leave to the occupants of the room.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param statusCode a status code to include in the leave that is shown, or {@code null} for none.
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    void removeRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nullable final Integer statusCode)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be removed by one: " + occupant);
+        }
+        // The status code goes on the leave itself: MUCOccupant.setPresence replaces the 'muc#user' element with the
+        // occupant's own, so a status added to the stored presence would never be shown.
+        sendLeavePresenceToExistingOccupants(occupant, statusCode)
+            // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
+            .thenRun(() -> {
+                removeOccupant(occupant);
+                afterFederatedRemoval();
+            });
+    }
+
+    /**
+     * Does for a room that FMUC has just emptied what {@link #leaveRoom(MUCOccupant)} does for a room that its last
+     * user left: records when the room became empty and, when the room is not persistent, destroys it.
+     *
+     * The room is destroyed in a separate task, which takes the room's lock and checks again that the room is still
+     * empty: FMUC removes occupants while it changes the state of a federation, and destroying the room ends every
+     * federation of the room, which must not happen in the middle of that change.
+     */
+    private void afterFederatedRemoval()
+    {
+        if (!getOccupants().isEmpty()) {
+            return;
+        }
+        setEmptyDate(new Date());
+        if (!isPersistent()) {
+            TaskEngine.getInstance().submit(this::destroyIfEmptyAndNotPersistent);
+        }
+    }
+
+    /**
+     * Destroys the room if it is still empty, not persistent and not yet destroyed. Used after FMUC emptied the room.
+     */
+    void destroyIfEmptyAndNotPersistent()
+    {
+        final Lock lock = getMUCService().getChatRoomLock(getName());
+        lock.lock();
+        try {
+            if (isDestroyed || isPersistent() || !getOccupants().isEmpty()) {
+                return;
+            }
+            endTime = System.currentTimeMillis();
+            destroyRoom(null, "Removal of empty, non-persistent room.");
+        } catch (final Exception e) {
+            Log.warn("An exception occurred while removing room '{}', which became empty when its last occupant of a federated room left.", getJID(), e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Removes from the room a local occupant whose nickname another node of a federated room (XEP-0289) refused,
+     * because a different user holds it there. The user is sent its leave and the presence error with the 'conflict'
+     * condition that XEP-0045 uses for a nickname that is taken; the other occupants of the room are shown the leave.
+     *
+     * Only FMUC calls this, and only for a local occupant. FMUC sends the leave to the other nodes itself, so it is not
+     * propagated from here. A room that this leaves empty is handled as when its last user leaves: a room that is not
+     * persistent is destroyed.
+     *
+     * @param occupant the local occupant (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is known through another node.
+     */
+    void removeLocalOccupantForConflict(@Nonnull final MUCOccupant occupant)
+    {
+        if (occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only a local occupant can be removed for a nickname that another FMUC node refused: " + occupant);
+        }
+        final Presence leave = createLeavePresence(occupant, null);
+        final boolean multiSession = getOccupants().stream().filter(other -> occupant.getNickname().equalsIgnoreCase(other.getNickname())).count() > 1;
+
+        // The user is told that it is no longer in the room, and why: XEP-0045 7.2.9 answers a nickname that is taken
+        // with a presence error carrying 'conflict'.
+        occupant.send(createSelfPresenceCopy(leave, false));
+        final Presence conflict = new Presence(Presence.Type.error);
+        conflict.setFrom(occupant.getOccupantJID());
+        conflict.setTo(occupant.getUserAddress());
+        conflict.addChildElement("x", "http://jabber.org/protocol/muc");
+        conflict.setError(new PacketError(PacketError.Condition.conflict, PacketError.Type.cancel));
+        occupant.send(conflict);
+
+        removeOccupant(occupant);
+
+        // The other occupants are shown the leave, as for any occupant that leaves; 'broadcast' reaches local occupants
+        // only, so nothing is sent to another node from here.
+        if (JOIN_PRESENCE_ENABLE.getValue() && canBroadcastPresence(occupant.getRole()) && !multiSession) {
+            broadcast(leave, false);
+        }
+        afterFederatedRemoval();
+    }
+
+    /**
+     * Removes from the room a local occupant that a moderator of another node of a federated room (XEP-0289) kicked
+     * there, as XEP-0289 section 5.5 asks (R87). The user is sent its leave as a kick (status codes 307 and 110, the
+     * actor's nickname and the reason), and the other occupants of the room are shown the kick.
+     *
+     * Only FMUC calls this, and only for a local occupant, after it established that the kicker is a moderator of that
+     * node. FMUC sends the kick to the other nodes itself, so it is not propagated from here. A room that this leaves
+     * empty is handled as when its last user leaves.
+     *
+     * @param occupant the local occupant (cannot be {@code null}).
+     * @param actorNickname the nickname of the moderator who kicked the occupant (can be {@code null}).
+     * @param reason the reason that the moderator gave (can be {@code null}).
+     * @throws IllegalArgumentException when the occupant is known through another node.
+     */
+    void kickLocalOccupantForFederation(@Nonnull final MUCOccupant occupant, @Nullable final String actorNickname, @Nullable final String reason)
+    {
+        if (occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only a local occupant can be removed for a kick on another FMUC node: " + occupant);
+        }
+        final Presence leave = createLeavePresence(occupant, 307);
+        final Element item = leave.getChildElement("x", "http://jabber.org/protocol/muc#user").element("item");
+        item.elements("reason").forEach(item::remove);
+        item.elements("actor").forEach(item::remove);
+        if (reason != null && !reason.isBlank()) {
+            item.addElement("reason").setText(reason);
+        }
+        if (actorNickname != null && !actorNickname.isEmpty()) {
+            item.addElement("actor").addAttribute("nick", actorNickname);
+        }
+        final boolean multiSession = getOccupants().stream().filter(other -> occupant.getNickname().equalsIgnoreCase(other.getNickname())).count() > 1;
+
+        occupant.send(createSelfPresenceCopy(leave, false));
+        removeOccupant(occupant);
+
+        // 'broadcast' reaches local occupants only, so nothing is sent to another node from here.
+        if (JOIN_PRESENCE_ENABLE.getValue() && canBroadcastPresence(occupant.getRole()) && !multiSession) {
+            broadcast(leave, false);
+        }
+        afterFederatedRemoval();
+    }
+
+    /**
+     * Tells a local occupant, in a message from the room, that a moderator of another node of a federated room
+     * (XEP-0289) removed it there, and that this room does not carry out such a kick, so it stays here (R87).
+     *
+     * @param occupant the local occupant (cannot be {@code null}).
+     * @param peer the bare address of the room that the occupant was removed from (cannot be {@code null}).
+     * @param actorNickname the nickname of the moderator who removed it (can be {@code null}).
+     */
+    void tellOfFederatedKick(@Nonnull final MUCOccupant occupant, @Nonnull final JID peer, @Nullable final String actorNickname)
+    {
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setFrom(getJID());
+        message.setTo(occupant.getUserAddress());
+        message.setBody(actorNickname == null || actorNickname.isEmpty()
+            ? LocaleUtils.getLocalizedString("muc.room.federation.remote_kick_not_carried_out_no_actor", List.of(peer.toBareJID()))
+            : LocaleUtils.getLocalizedString("muc.room.federation.remote_kick_not_carried_out", List.of(actorNickname, peer.toBareJID())));
+        occupant.send(message);
+    }
+
+    /**
+     * Renames an occupant that is known through another node of a federated room (XEP-0289), as that node announced,
+     * and shows the change to the occupants of the room as the two presences of XEP-0045 7.6.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused. FMUC has checked that no other
+     * occupant holds the new nickname.
+     *
+     * @param occupant the remote occupant (cannot be {@code null}).
+     * @param newNickname the nickname it takes (cannot be {@code null}).
+     * @param presence its presence under the new nickname, without FMUC payload (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    void renameRemoteOccupant(@Nonnull final MUCOccupant occupant, @Nonnull final String newNickname, @Nonnull final Presence presence)
+    {
+        if (!occupant.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can be renamed by one: " + occupant);
+        }
+        final String oldNickname = occupant.getNickname();
+        // The node decides afresh whether to disclose the occupant's real address; apply that before anything is shown.
+        occupant.setFmucAddressWithheld(!announcesRealAddress(presence));
+
+        // Unavailable under the old nickname, naming the new one, with status code 303.
+        final Presence leaving = occupant.getPresence(); // This returns a copy. Modifications will not be applied to the original.
+        leaving.setType(Presence.Type.unavailable);
+        leaving.setStatus(null);
+        final Element frag = leaving.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        frag.element("item").addAttribute("nick", newNickname);
+        frag.addElement("status").addAttribute("code", "303");
+        broadcastPresence(leaving, false, occupant);
+
+        // Keep the occupant identifier that this room assigned, whatever the other node sent.
+        final Presence updated = presence.createCopy();
+        updated.getElement().elements(QName.get("occupant-id", "urn:xmpp:occupant-id:0")).forEach(updated.getElement()::remove);
+        updated.getElement().addElement("occupant-id", "urn:xmpp:occupant-id:0").addAttribute("id", occupant.getOccupantId());
+        occupant.setPresence(updated);
+        occupant.changeNickname(newNickname);
+        MUCEventDispatcher.nicknameChanged(getSelfRepresentation().getOccupantJID(), occupant.getUserAddress(), oldNickname, newNickname);
+
+        // Available under the new nickname.
+        broadcastPresence(occupant.getPresence(), false, occupant);
+    }
+
+    /**
+     * Delivers to a local occupant a private message that an occupant known through another node of a federated room
+     * (XEP-0289) sent, as coming from that occupant's address in this room, and announces it to the listeners for room
+     * events as a private message between occupants is.
+     *
+     * Only FMUC calls this. The sender must be a remote occupant and the recipient a local one.
+     *
+     * @param message the private message, without FMUC payload (cannot be {@code null}).
+     * @param sender the remote occupant that sent it (cannot be {@code null}).
+     * @param recipient the local occupant that it is for (cannot be {@code null}).
+     * @throws IllegalArgumentException when the sender is not a remote occupant or the recipient is one.
+     */
+    void deliverFederatedPrivateMessage(@Nonnull final Message message, @Nonnull final MUCOccupant sender, @Nonnull final MUCOccupant recipient)
+    {
+        if (!sender.isRemoteFmuc() || recipient.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only a private message from a remote occupant to a local occupant can be delivered for FMUC: from " + sender + " to " + recipient);
+        }
+        final Message stanza = message.createCopy();
+        stanza.setFrom(sender.getOccupantJID());
+        // Sending changes the 'to' address: the listeners are given an unchanged copy (OF-2163).
+        final Message immutable = stanza.createCopy();
+        recipient.send(stanza);
+        MUCEventDispatcher.privateMessageRecieved(recipient.getUserAddress(), sender.getUserAddress(), immutable);
+    }
+
+    /**
+     * Stores the subject with which another node of a federated room (XEP-0289) completes its answer to a join
+     * request, and shows it to the occupants of the room. The subject is attributed to the room itself, as the other
+     * node sends it from its bare address, and is not sent back to that node.
+     *
+     * Only FMUC calls this.
+     *
+     * @param packet the subject, without FMUC payload (cannot be {@code null}).
+     * @param node the bare address of the room that sent the subject (cannot be {@code null}).
+     * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
+     */
+    void applyFederatedJoinSubject(@Nonnull final Message packet, @Nonnull final JID node, @Nonnull final Instant setAt)
+    {
+        final MUCOccupant actor = MUCOccupant.createRoomSelfRepresentation(this);
+        actor.setReportedFmucAddress(node.asBareJID());
+        actor.setFmucNode(node.asBareJID());
+        applySubject(packet, actor, setAt);
+    }
+
+    /**
+     * Records a new time for the subject that the room holds, without changing its text and without telling anyone:
+     * nothing is broadcast, logged or announced to the listeners for room events. Used when another node of a federated
+     * room (XEP-0289) completes a join with the subject that the room already shows, which the room then holds with the
+     * time that the other node stated for it.
+     *
+     * Only FMUC calls this. A room without a subject is left as it is.
+     *
+     * @param setAt the time at which the subject was set (cannot be {@code null}).
+     */
+    void restampFederatedSubject(@Nonnull final Instant setAt)
+    {
+        if (this.subject == null) {
+            return;
+        }
+        final Message restamped = this.subject.createCopy();
+        restamped.getElement().elements(QName.get("delay", "urn:xmpp:delay")).forEach(restamped.getElement()::remove);
+        final Element delayElement = restamped.addChildElement("delay", "urn:xmpp:delay");
+        delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(setAt));
+        delayElement.addAttribute("from", this.getJID().toBareJID());
+        this.subject = restamped;
+        MUCPersistenceManager.updateRoomSubject(this);
+    }
+
+    /**
+     * Merges history that another node of a federated room (XEP-0289) sent, and that this room did not hold yet: the
+     * messages are added to the history of the room in order of their original time, delivered to the occupants of
+     * this room that are connected to it directly as delayed messages, written to the conversation log, and announced
+     * to the listeners for room events. They are not passed on: FMUC does that itself.
+     *
+     * Only FMUC calls this. The existing ways in which messages are added to the history are unchanged.
+     *
+     * @param messages the messages, without FMUC payload, each with a delayed-delivery element that states its original
+     * time, in order of that time (cannot be {@code null}).
+     * @param authors the real address of the author of each message, in the same order (cannot be {@code null}).
+     */
+    void mergeFederatedHistory(@Nonnull final List<Message> messages, @Nonnull final List<JID> authors)
+    {
+        if (messages.size() != authors.size()) {
+            throw new IllegalArgumentException("Expected an author for each message, but got " + authors.size() + " authors for " + messages.size() + " messages.");
+        }
+        roomHistory.mergeMessages(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            final Message message = messages.get(i);
+            final JID author = authors.get(i);
+            // A defensive copy, as sending changes the 'to' address (OF-2163).
+            final Message mutatingCopy = message.createCopy();
+            for (final MUCOccupant occupant : getOccupants()) {
+                try {
+                    if (!occupant.isVoiceOnly() && !occupant.isRemoteFmuc()) {
+                        occupant.send(mutatingCopy);
+                    }
+                } catch (Exception e) {
+                    Log.warn("An unexpected exception prevented a history message from {} to be delivered to {}.", message.getFrom(), occupant.getUserAddress(), e);
+                }
+            }
+            if (isLogEnabled()) {
+                mucService.logConversation(this, message, author);
+            }
+            MUCEventDispatcher.messageReceived(getJID(), author, message.getFrom() == null ? null : message.getFrom().getResource(), message);
+        }
     }
 
     /**
@@ -1394,7 +1861,10 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     public void destroyRoom(JID alternateJID, String password, String reason) {
         Collection<MUCOccupant> removedOccupants = new CopyOnWriteArrayList<>();
 
-        fmucHandler.stop();
+        final FMUCServiceCoordinator fmuc = fmuc();
+        if (fmuc != null) {
+            fmuc.roomDestroyed(this);
+        }
 
         // Remove each occupant from a copy of the list of occupants (to prevent ConcurrentModificationException).
         for (MUCOccupant leavingOccupant : getOccupants()) {
@@ -1565,6 +2035,20 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // the stanza don't get the 'real' address from the recipient.
         final Packet immutable = stanza.createCopy();
 
+        // An occupant known through another node of a federated room (XEP-0289) is never sent anything at its real
+        // address. An IQ addressed to it is answered with 'service-unavailable' and is not relayed (R31).
+        if (stanza instanceof IQ && occupants.stream().anyMatch(MUCOccupant::isRemoteFmuc)) {
+            if (((IQ) packet).isRequest()) {
+                final IQ reply = IQ.createResultIQ((IQ) packet);
+                if (((IQ) packet).getChildElement() != null) {
+                    reply.setChildElement(((IQ) packet).getChildElement().createCopy());
+                }
+                reply.setError(PacketError.Condition.service_unavailable);
+                XMPPServer.getInstance().getPacketRouter().route(reply);
+            }
+            return;
+        }
+
         // If this is a VCard request, then the intended recipient's home server (possibly not this instance of Openfire) needs
         // to answer on behalf of the intended recipient. See {@link MultiUserChatServiceImpl#processVCardResponse(IQ)} for details.
         if (IQMUCvCardHandler.PROPERTY_ENABLED.getValue() && stanza instanceof IQ && ((IQ)stanza).getType() == IQ.Type.get) {
@@ -1582,6 +2066,20 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         // Forward it to each occupant.
         for (final MUCOccupant occupant : occupants) {
+            if (occupant.isRemoteFmuc()) {
+                // An occupant known through another node of a federated room (XEP-0289) is reached through that node,
+                // never at its real address (R23, R30). Only a message is sent that way; anything else is not relayed.
+                if (stanza instanceof Message) {
+                    final Message toNode = (Message) immutable.createCopy();
+                    toNode.setTo(occupant.getOccupantJID());
+                    final FMUCServiceCoordinator fmuc = fmuc();
+                    if (fmuc != null) {
+                        fmuc.propagate(this, toNode, sender);
+                    }
+                    MUCEventDispatcher.privateMessageRecieved(occupant.getUserAddress(), sender.getUserAddress(), (Message) immutable);
+                }
+                continue;
+            }
             occupant.send(stanza); // Use the stanza copy to send data. The 'to' address of this object will be changed by sending it.
             if (stanza instanceof Message) {
                 // Use an unmodified copy of the stanza (with the original 'to' address) when invoking event listeners (OF-2163)
@@ -1658,10 +2156,58 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         // If FMUC is active, propagate the presence through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
-        // return a CompletableFuture object that is completed as soon as processing can continue.
-        return fmucHandler.propagate(stanza, sender)
+        // return a CompletableFuture object that is completed as soon as processing can continue. FMUC is told whose
+        // presence this is, which is not always who sent the broadcast: a change of role or affiliation is sent by the
+        // room itself.
+        // A presence about an occupant that is no longer in the room was passed on when the occupant was removed.
+        final MUCOccupant concerned = occupantConcerned(stanza, sender);
+        final CompletableFuture<?> propagated = concerned == null ? CompletableFuture.completedFuture(null) : propagateThroughFmuc(stanza, concerned);
+        return propagated
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun(() -> broadcast(stanza, isJoinPresence));
+    }
+
+    /**
+     * Finds the occupant that a presence broadcast by this room is about, which is the occupant whose nickname the
+     * presence is from. That is the sender of the broadcast when an occupant updates its own presence, but not when
+     * the room announces a change of role or affiliation, which it sends as itself (its self-representation), or when
+     * a moderator's action changes another occupant's presence.
+     *
+     * When several occupants share the nickname (one user that joined from more than one device), the one whose real
+     * address the presence names is taken. When no occupant has the nickname, the presence is about an occupant that
+     * a kick, a ban or another change has already removed, and is from someone else (the moderator, or the room): it
+     * is never about its sender, so none is returned. The removal was passed on to the federated rooms when it was
+     * made ({@link #kickPresence}), for the occupant that was removed.
+     *
+     * @param presence the presence that is broadcast, from the occupant's address in this room.
+     * @param sender the occupant that initiated the broadcast.
+     * @return the occupant that the presence is about, or null when it is no longer in the room.
+     */
+    @Nullable
+    private MUCOccupant occupantConcerned(@Nonnull final Presence presence, @Nonnull final MUCOccupant sender) {
+        final String nickname = presence.getFrom().getResource();
+        if (nickname == null || presence.getFrom().equals(sender.getOccupantJID())) {
+            return sender;
+        }
+        final List<MUCOccupant> named = occupants.stream()
+            .filter(occupant -> occupant.getNickname() != null && occupant.getNickname().equalsIgnoreCase(nickname))
+            .collect(Collectors.toList());
+        if (named.isEmpty()) {
+            return null;
+        }
+        if (named.contains(sender)) {
+            return sender;
+        }
+        if (named.size() == 1) {
+            return named.get(0);
+        }
+        final Element x = presence.getChildElement("x", "http://jabber.org/protocol/muc#user");
+        final Element item = x == null ? null : x.element("item");
+        final String realAddress = item == null ? null : item.attributeValue("jid");
+        return named.stream()
+            .filter(occupant -> occupant.getUserAddress() != null && occupant.getUserAddress().toString().equals(realAddress))
+            .findFirst()
+            .orElse(named.get(0));
     }
 
     /**
@@ -1805,7 +2351,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // If FMUC is active, propagate the message through FMUC first. Note that when a master-slave mode is active,
         // we need to wait for an echo back, before the message can be broadcast locally. The 'propagate' method will
         // return a CompletableFuture object that is completed as soon as processing can continue.
-        fmucHandler.propagate( message, sender )
+        propagateThroughFmuc( message, sender )
             // DO NOT use 'thenRunAsync', as that will cause issues with clustering (it uses an executor that overrides the contextClassLoader, causing ClassNotFound exceptions in ClusterExternalizableUtil).
             .thenRun( () -> {
                     // Broadcast message to occupants connected to this domain.
@@ -1929,6 +2475,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // Collect all the updated presences of these roles
         for (final MUCOccupant occupant : occupants)
         {
+            // The role of an occupant known through another node of a federated room (XEP-0289) is the one its node
+            // announced, and is not changed here (R40).
+            if (occupant.isRemoteFmuc()) {
+                continue;
+            }
+
             // Update the presence with the new role
             occupant.setRole(newRole);
 
@@ -2384,6 +2936,14 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
 
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: a moderator's
+        // kick is sent to that node, which decides whether its user leaves it (R88). Its role is not changed here (R40).
+        // A full address selects one occupant, as a kick by nickname does: when that occupant is known through another
+        // node, a local occupant of the same account is not kicked in its place.
+        if (isKickedThroughFmuc(userAddress)) {
+            return relayKickThroughFmuc(userAddress, actorAffiliation, actorJID, actorNickname, reason, status);
+        }
+
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
         // themselves (i.e., an unaffiliated moderator SHOULD NOT be allowed to revoke moderation privileges from an
         // admin or an owner, and an admin SHOULD NOT be allowed to revoke moderation privileges from an owner).
@@ -2423,6 +2983,47 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         }
         // TODO should this return presence/should callers distribute this stanza (alternatively: should this stanza be broadcast in this method)?
         return updatedPresences;
+    }
+
+    /**
+     * Sends a moderator's kick of an occupant known through another node of a federated room (XEP-0289) to that node,
+     * and removes the occupant here, as kicked (R88). The kick is refused when it is not a moderator's kick (status code
+     * 307) by an occupant of this server, when the occupant's affiliation is higher than the actor's, or when the node
+     * cannot be reached because the room is not federated with it.
+     *
+     * @return an empty list: FMUC shows the kick to the occupants of the room and sends it to the other nodes.
+     * @throws NotAllowedException when the kick is refused.
+     */
+    @Nonnull
+    private List<Presence> relayKickThroughFmuc(@Nonnull final JID userAddress, @Nonnull final Affiliation actorAffiliation, @Nullable final JID actorJID, @Nullable final String actorNickname, @Nullable final String reason, final int status) throws NotAllowedException
+    {
+        final FMUCServiceCoordinator fmuc = fmuc();
+        final MUCOccupant actor = actorJID == null ? null : getOccupantByFullJID(actorJID);
+        if (fmuc == null || status != 307 || actor == null || actor.isRemoteFmuc()) {
+            throw new NotAllowedException();
+        }
+        final List<MUCOccupant> targets = getOccupants().stream()
+            .filter(MUCOccupant::isRemoteFmuc)
+            .filter(occupant -> userAddress.getResource() == null
+                ? occupant.getUserAddress().asBareJID().equals(userAddress.asBareJID())
+                : occupant.getUserAddress().equals(userAddress))
+            .collect(Collectors.toList());
+        for (final MUCOccupant target : targets) {
+            // As for a local occupant: a moderator does not kick an occupant with a higher affiliation than its own.
+            if (target.getAffiliation().getValue() < actorAffiliation.getValue()) {
+                throw new NotAllowedException();
+            }
+        }
+        final String nickname = actorNickname != null && !actorNickname.isEmpty() ? actorNickname : actor.getNickname();
+        boolean relayed = false;
+        for (final MUCOccupant target : targets) {
+            relayed |= fmuc.kickRemoteOccupant(this, target, nickname, reason);
+        }
+        if (!relayed) {
+            throw new NotAllowedException();
+        }
+        Log.debug("Relayed the kick of '{}' from '{}' by '{}' to the federated room through which it is known.", userAddress, getJID(), actor);
+        return List.of();
     }
 
     /**
@@ -2511,6 +3112,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                 occupants = getOccupantsByBareJID(occupantJID);
                 // Collect all the updated presences of these roles
                 for (final MUCOccupant occupant : occupants) {
+                    // The affiliation lists are stored and applied to local occupants. An occupant known through
+                    // another node of a federated room (XEP-0289) is neither removed nor relabelled (R40).
+                    if (occupant.isRemoteFmuc()) {
+                        continue;
+                    }
                     // Update the presence with the new affiliation and role
                     occupant.setAffiliation(newAffiliation);
                     occupant.setRole(newRole);
@@ -2638,32 +3244,55 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     public void changeSubject(Message packet, MUCOccupant actor) throws ForbiddenException {
         if ((canOccupantsChangeSubject() && actor.getRole().compareTo(Role.visitor) < 0) ||
             Role.moderator == actor.getRole()) {
-
-            // Don't let the client dictate a timestamp as if it was set by the server.
-            final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
-            clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
-
-            // Unsure that the subject's change author is the actor.
-            packet.setFrom(actor.getOccupantJID());
-            packet.setTo((JID) null);
-
-            // Set the new subject to the room
-            this.subject = packet.createCopy();
-            final Element delayElement = this.subject.addChildElement("delay", "urn:xmpp:delay");
-            delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(Instant.now()));
-            delayElement.addAttribute("from", this.getJID().toBareJID()); // XEP-0045: "If the <delay/> element is included, its 'from' attribute MUST be set to the JID of the room itself."
-
-            MUCPersistenceManager.updateRoomSubject(this);
-
-            // Notify all the occupants that the subject has changed
-            send(packet, actor);
-
-            // Fire event signifying that the room's subject has changed.
-            MUCEventDispatcher.roomSubjectChanged(getJID(), actor.getUserAddress(), packet.getSubject());
+            applySubject(packet, actor, Instant.now());
         }
         else {
             throw new ForbiddenException();
         }
+    }
+
+    /**
+     * Applies a subject change that another node of a federated room (XEP-0289) accepted from one of the occupants
+     * known through it. The change is stored as the room's subject, shown to the occupants and announced to the
+     * listeners for room events, as a local subject change is; FMUC passes it on to the other nodes itself. Whether the
+     * occupant may change the subject is decided by the caller, from the role that the other node announced.
+     *
+     * Only FMUC calls this, and only for a remote occupant; a local occupant is refused.
+     *
+     * @param packet the subject change, without FMUC payload (cannot be {@code null}).
+     * @param actor the remote occupant that changed the subject (cannot be {@code null}).
+     * @param setAt the time at which the subject is taken to have been set (cannot be {@code null}).
+     * @throws IllegalArgumentException when the occupant is not a remote occupant.
+     */
+    void applyFederatedSubject(@Nonnull final Message packet, @Nonnull final MUCOccupant actor, @Nonnull final Instant setAt) {
+        if (!actor.isRemoteFmuc()) {
+            throw new IllegalArgumentException("Only an occupant that is known through another FMUC node can change the subject through one: " + actor);
+        }
+        applySubject(packet, actor, setAt);
+    }
+
+    private void applySubject(Message packet, MUCOccupant actor, Instant setAt) {
+        // Don't let the client dictate a timestamp as if it was set by the server.
+        final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
+        clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
+
+        // Unsure that the subject's change author is the actor.
+        packet.setFrom(actor.getOccupantJID());
+        packet.setTo((JID) null);
+
+        // Set the new subject to the room
+        this.subject = packet.createCopy();
+        final Element delayElement = this.subject.addChildElement("delay", "urn:xmpp:delay");
+        delayElement.addAttribute("stamp", XMPPDateTimeFormat.format(setAt));
+        delayElement.addAttribute("from", this.getJID().toBareJID()); // XEP-0045: "If the <delay/> element is included, its 'from' attribute MUST be set to the JID of the room itself."
+
+        MUCPersistenceManager.updateRoomSubject(this);
+
+        // Notify all the occupants that the subject has changed
+        send(packet, actor);
+
+        // Fire event signifying that the room's subject has changed.
+        MUCEventDispatcher.roomSubjectChanged(getJID(), actor.getUserAddress(), packet.getSubject());
     }
 
     /**
@@ -2851,8 +3480,29 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         return iqAdminHandler;
     }
 
-    public FMUCHandler getFmucHandler() {
-        return fmucHandler;
+    /**
+     * Returns the FMUC coordinator of this room's service, which keeps the federation state of the room by its address,
+     * so that every copy of the room finds the same state. The room holds no FMUC object.
+     *
+     * @return the coordinator, or null when the room's service has none (in which case the room does not federate).
+     */
+    @Nullable
+    private FMUCServiceCoordinator fmuc() {
+        return FMUCServiceCoordinator.of(getMUCService());
+    }
+
+    /**
+     * Passes a stanza that this room sends on to the rooms that it is federated with (XEP-0289). Nothing waits for the
+     * other nodes: the returned future is always complete.
+     *
+     * @param stanza the stanza.
+     * @param sender the occupant that is the original author of the stanza.
+     * @return a completed future.
+     */
+    @Nonnull
+    private CompletableFuture<?> propagateThroughFmuc(@Nonnull final Packet stanza, @Nonnull final MUCOccupant sender) {
+        final FMUCServiceCoordinator fmuc = fmuc();
+        return fmuc == null ? CompletableFuture.completedFuture(null) : fmuc.propagate(this, stanza, sender);
     }
 
     /**
@@ -2938,11 +3588,17 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * @param targetUserAddress the (real) JID of the occupant to give moderator privileges.
      * @param actorAffiliation The room affiliation of the user that is granting moderator privileges to an occupant.
      * @return the list of updated presences of all the client resources that the occupant has used to join the room.
-     * @throws ForbiddenException If the user is not allowed to grant moderator privileges.
+     * @throws ForbiddenException If the user is not allowed to grant moderator privileges, or the occupant is known only
+     * through another node of a federated room, whose role that node governs.
      */
     public List<Presence> addModerator(@Nonnull final JID targetUserAddress, @Nonnull final Affiliation actorAffiliation) throws ForbiddenException
     {
         if (Affiliation.admin != actorAffiliation&& Affiliation.owner != actorAffiliation) {
+            throw new ForbiddenException();
+        }
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here (R40). ForbiddenException is the only refusal that this method declares.
+        if (isKnownOnlyThroughFmuc(targetUserAddress)) {
             throw new ForbiddenException();
         }
         // Update the presence with the new role and inform all occupants
@@ -2966,6 +3622,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // Moderator grants voice, or Admin or owner changes role to participant or revokes moderator status
         if (Affiliation.admin != actorAffiliation && Affiliation.owner != actorAffiliation && Role.moderator != actorRole) {
             throw new ForbiddenException();
+        }
+
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here, and it is not kicked from here (R40).
+        if (isKnownOnlyThroughFmuc(targetUserAddress)) {
+            throw new NotAllowedException();
         }
 
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
@@ -3012,6 +3674,12 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
 
+        // An occupant known through another node of a federated room (XEP-0289) is governed by that node: its role is
+        // not changed here, and it is not kicked from here (R40).
+        if (isKnownOnlyThroughFmuc(targetUserAddress)) {
+            throw new NotAllowedException();
+        }
+
         // A moderator SHOULD NOT be allowed to revoke moderation privileges from someone with a higher affiliation than
         // themselves (i.e., an unaffiliated moderator SHOULD NOT be allowed to revoke moderation privileges from an
         // admin or an owner, and an admin SHOULD NOT be allowed to revoke moderation privileges from an owner).
@@ -3050,6 +3718,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         try {
             kickedOccupants = getOccupantsByNickname(kickPresence.getFrom().getResource());
             for (MUCOccupant kickedOccupant : kickedOccupants) {
+                // An occupant known through another node of a federated room (XEP-0289) leaves this room only when
+                // that node reports it gone: it is never removed, nor sent anything at its real address, here.
+                if (kickedOccupant.isRemoteFmuc()) {
+                    continue;
+                }
                 final Element item =  kickPresence.getChildElement("x", "http://jabber.org/protocol/muc#user").element("item");
 
                 // Add the reason why the user was kicked
@@ -3067,6 +3740,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
                         actor.addAttribute("nick", actorNickname);
                     }
                 }
+
+                // Tell the rooms that this room is federated with (XEP-0289) that this occupant left, while the room still
+                // knows whose session it is: once the occupant is removed, a presence from its nickname can no longer be
+                // matched to it, and each of a user's sessions is an occupant of its own to those rooms.
+                propagateThroughFmuc(kickPresence.createCopy(), kickedOccupant);
 
                 // Send a defensive copy (to not leak a change to the 'to' address - this is possibly overprotective here,
                 // but we're erring on the side of caution) of the unavailable presence to the banned user.
@@ -3251,6 +3929,9 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         if (membersOnly && !this.membersOnly) {
             Log.debug("Room '{}' was not members-only, but now is. Kick occupants that aren't a member.", getJID());
             final Set<JID> userAddressesToKick = getOccupants().stream()
+                // An occupant known through another node of a federated room (XEP-0289) is governed by that node and is not
+                // removed from here (R40); the setting applies to the users who join this room directly.
+                .filter(mucOccupant -> !mucOccupant.isRemoteFmuc())
                 .filter(mucOccupant -> mucOccupant.getAffiliation().equals(Affiliation.none) || mucOccupant.getAffiliation().equals(Affiliation.outcast))
                 .map(MUCOccupant::getUserAddress)
                 .collect(Collectors.toSet());
@@ -3453,9 +4134,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire documented a null value as permitting every room, but did not check this list.
      *
      * @param fmucInboundNodes A list of rooms allowed to join, possibly empty, possibly null
      */
@@ -3467,9 +4147,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
      * A set of addresses of MUC rooms (typically on a remote XMPP domain) that defines the list of rooms that is
      * permitted to federate with the local room.
      *
-     * A null value is to be interpreted as allowing all rooms to be permitted.
-     *
-     * An empty set of addresses is to be interpreted as disallowing all rooms to be permitted.
+     * Both a null value and an empty set permit no room: a room federates only with the rooms that are listed here
+     * (XEP-0289 leaves the policy to the joined room). Earlier versions of Openfire documented a null value as permitting every room, but did not check this list.
      *
      * @return A list of rooms allowed to join, possibly empty, possibly null
      */
@@ -3824,9 +4503,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         size += CacheSizes.sizeOfCollection(fmucInboundNodes);
         size += 1024; // Handwavy size of IQOwnerHandler (which holds sizeable data forms)
         size += CacheSizes.sizeOfObject() + CacheSizes.sizeOfObject() + CacheSizes.sizeOfBoolean(); // iqAdminHandler
-        if (fmucHandler != null) {
-            size += 2048; // Guestimate of fmucHandler
-        }
         size += CacheSizes.sizeOfAnything(subject);
         size += CacheSizes.sizeOfLong();        // roomID
         size += CacheSizes.sizeOfDate();        // creationDate
@@ -3969,7 +4645,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         this.iqOwnerHandler = new IQOwnerHandler(this);
         this.iqAdminHandler = new IQAdminHandler(this);
-        this.fmucHandler = new FMUCHandler(this);
 
         roomHistory = (MUCRoomHistory) ExternalizableUtil.getInstance().readSerializable(in);
         selfOccupantData = (MUCOccupant) ExternalizableUtil.getInstance().readSerializable(in);
@@ -4000,7 +4675,6 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         loginRestrictedToNickname = otherRoom.loginRestrictedToNickname;
         canChangeNickname = otherRoom.canChangeNickname;
         registrationEnabled = otherRoom.registrationEnabled;
-        fmucHandler = otherRoom.fmucHandler;
         subject = otherRoom.subject;
         roomID = otherRoom.roomID;
         creationDate = otherRoom.creationDate;

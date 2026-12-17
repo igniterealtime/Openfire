@@ -68,7 +68,7 @@ public class MUCRoomTest {
     @BeforeEach
     public void setup() throws Exception {
         lenient().doReturn("conference").when(mockService).getServiceName();
-        doReturn("conference.example.org").when(mockService).getServiceDomain();
+        lenient().doReturn("conference.example.org").when(mockService).getServiceDomain();
 
         lenient().when(mockMUCManager.getMultiUserChatService(anyString())).thenReturn(mockService);
         //when(mockMUCManager.getMultiUserChatService((JID)any())).thenReturn(mockService);
@@ -269,6 +269,118 @@ public class MUCRoomTest {
         verify(addressee).send(toAddressee.capture());
         assertTrue(hasStatusCode(toSubject.getValue(), "110"), "The occupant that is the subject of the presence update should receive it as self-presence (status code 110).");
         assertFalse(hasStatusCode(toAddressee.getValue(), "110"), "An occupant that is addressed in the 'to' of the presence, but is not its subject, should not receive it as self-presence (status code 110).");
+    }
+
+    /**
+     * Builds an occupant of a room for the tests of how an occupant is identified: one that joined the room directly,
+     * or one that is known through another node of a federated room (XEP-0289).
+     */
+    private static MUCOccupant occupant(final String nickname, final String realAddress, final boolean knownThroughAnotherNode) {
+        final JID occupantJID = new JID("room", "conference.example.org", nickname);
+        final MUCOccupant occupant = mock(MUCOccupant.class);
+        lenient().when(occupant.getNickname()).thenReturn(nickname);
+        lenient().when(occupant.getOccupantJID()).thenReturn(occupantJID);
+        lenient().when(occupant.getUserAddress()).thenReturn(new JID(realAddress));
+        lenient().when(occupant.isRemoteFmuc()).thenReturn(knownThroughAnotherNode);
+        lenient().when(occupant.getRole()).thenReturn(Role.participant);
+        lenient().when(occupant.getAffiliation()).thenReturn(Affiliation.none);
+        lenient().when(occupant.getPresence()).thenAnswer(invocation -> {
+            final Presence presence = new Presence();
+            presence.setFrom(occupantJID);
+            presence.addChildElement("x", "http://jabber.org/protocol/muc#user").addElement("item").addAttribute("role", "none");
+            return presence;
+        });
+        return occupant;
+    }
+
+    private MUCRoom roomWith(final MUCOccupant... occupants) throws Exception {
+        final MUCRoom room = new MUCRoom();
+        populateField(room, "mucService", mockService);
+        populateField(room, "name", "room");
+        populateField(room, "occupants", new CopyOnWriteArrayList<>(List.of(occupants)));
+        return room;
+    }
+
+    /**
+     * Asserts that a full address names the occupant that joined the room with it directly, when another node of a
+     * federated room (XEP-0289) announced the same address first.
+     */
+    @Test
+    public void testFullAddressNamesTheOccupantThatJoinedDirectly() throws Exception
+    {
+        // Setup test fixture.
+        final MUCOccupant knownThroughNode = occupant("DeeW", "dee@third.example/tab", true);
+        final MUCOccupant joinedDirectly = occupant("Dee", "dee@third.example/tab", false);
+        final MUCRoom room = roomWith(knownThroughNode, joinedDirectly);
+
+        // Execute system under test.
+        final MUCOccupant result = room.getOccupantByFullJID(new JID("dee@third.example/tab"));
+
+        // Verify result.
+        assertSame(joinedDirectly, result, "A full address should name the occupant that joined directly, not the one that another node announced under the same address.");
+        assertEquals("Dee", room.findNickname(new JID("dee@third.example/tab")), "The nickname of a full address should be that of the occupant that joined directly.");
+    }
+
+    /**
+     * Asserts that a full address that only another node of a federated room announced still finds that occupant.
+     */
+    @Test
+    public void testFullAddressFindsAnOccupantKnownOnlyThroughAnotherNode() throws Exception
+    {
+        // Setup test fixture.
+        final MUCOccupant knownThroughNode = occupant("DeeW", "dee@third.example/tab", true);
+        final MUCRoom room = roomWith(knownThroughNode);
+
+        // Execute system under test.
+        final MUCOccupant result = room.getOccupantByFullJID(new JID("dee@third.example/tab"));
+
+        // Verify result.
+        assertSame(knownThroughNode, result);
+    }
+
+    /**
+     * Asserts that a user cannot join under a nickname that an occupant known through another node of a federated room
+     * holds, also when that node announced the occupant with the user's own bare address: a nickname is never shared
+     * between an occupant that joined directly and one known through a node.
+     */
+    @Test
+    public void testJoinUnderANicknameHeldThroughAnotherNodeIsRefusedForTheSameBareAddress() throws Exception
+    {
+        // Setup test fixture.
+        final MUCOccupant knownThroughNode = occupant("Dee", "dee@third.example/phone", true);
+        final MUCRoom room = roomWith(knownThroughNode);
+        final Presence join = new Presence();
+        join.setFrom(new JID("dee@third.example/tab"));
+        join.setTo(new JID("room", "conference.example.org", "Dee"));
+
+        // Execute system under test & verify result.
+        assertThrows(org.jivesoftware.openfire.user.UserAlreadyExistsException.class,
+            () -> room.joinRoom("Dee", null, null, new JID("dee@third.example/tab"), join),
+            "A join under a nickname that an occupant known through another node holds should be refused as a nickname in use.");
+        assertEquals(1, room.getOccupantsCount(), "The room should not have gained an occupant.");
+    }
+
+    /**
+     * Asserts that removing a user from the room does not remove an occupant known through another node of a federated
+     * room that has the same nickname, and sends that occupant nothing: such an occupant leaves only when its node
+     * reports it gone.
+     */
+    @Test
+    public void testKickDoesNotRemoveAnOccupantKnownThroughAnotherNodeUnderTheSameNickname() throws Exception
+    {
+        // Setup test fixture.
+        final MUCOccupant joinedDirectly = occupant("Dee", "dee@third.example/tab", false);
+        final MUCOccupant knownThroughNode = occupant("Dee", "dee@third.example/phone", true);
+        final MUCOccupant moderator = occupant("Ada", "ada@example.org/laptop", false);
+        final MUCRoom room = roomWith(moderator, joinedDirectly, knownThroughNode);
+
+        // Execute system under test.
+        room.kickOccupant(new JID("dee@third.example/tab"), Affiliation.owner, Role.moderator, new JID("ada@example.org/laptop"), null, null);
+
+        // Verify result.
+        assertFalse(room.getOccupants().contains(joinedDirectly), "The occupant that joined directly should have been removed.");
+        assertTrue(room.getOccupants().contains(knownThroughNode), "The occupant known through another node should stay until that node reports it gone.");
+        verify(knownThroughNode, org.mockito.Mockito.never()).send(org.mockito.ArgumentMatchers.any(org.xmpp.packet.Packet.class));
     }
 
     /**

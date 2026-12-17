@@ -53,6 +53,22 @@ public class MUCServicePropertyClusterEventTask implements ClusterTask<Void> {
         return task;
     }
 
+    /**
+     * Creates a task that removes one property from the memory of the other cluster nodes, without the properties
+     * whose names start with its name, which {@link #createDeleteTask(String, String)} also removes.
+     *
+     * @param service the subdomain of the service.
+     * @param key the exact name of the property.
+     * @return the task.
+     */
+    public static MUCServicePropertyClusterEventTask createExactDeleteTask(String service, String key) {
+        MUCServicePropertyClusterEventTask task = new MUCServicePropertyClusterEventTask();
+        task.event = Type.deletedExact;
+        task.service = service;
+        task.key = key;
+        return task;
+    }
+
     @Override
     public Void getResult() {
         return null;
@@ -65,6 +81,9 @@ public class MUCServicePropertyClusterEventTask implements ClusterTask<Void> {
         }
         else if (Type.deleted == event) {
             MUCPersistenceManager.deleteLocalProperty(service, key);
+        }
+        else if (Type.deletedExact == event) {
+            MUCPersistenceManager.deleteLocalExactProperty(service, key);
         }
     }
 
@@ -97,6 +116,11 @@ public class MUCServicePropertyClusterEventTask implements ClusterTask<Void> {
         /**
          * Event triggered when a muc service property was deleted from the system.
          */
-        deleted
+        deleted,
+        /**
+         * Event triggered when one muc service property was deleted, without the properties whose names start with its
+         * name.
+         */
+        deletedExact
     }
 }

@@ -1,0 +1,368 @@
+/*
+ * Copyright (C) 2026 Ignite Realtime Foundation. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.openfire.muc.spi;
+
+import org.dom4j.Element;
+import org.jivesoftware.openfire.muc.MUCOccupant;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.xmpp.packet.JID;
+import org.xmpp.packet.Presence;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.EAST;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.MUC_USER_NS;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.ROOM;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.STRANGER;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
+import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.localUser;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Verifies the kicks that cross a federation (XEP-0289 section 5.5): a kick that a federated room announces for a local
+ * occupant is carried out when the kicker is known there as a moderator, under a setting of the service, of each peer
+ * server and of each room (R87); and a local moderator's kick of an occupant known through another room is relayed to
+ * that room, whose own setting decides whether its user leaves it (R88).
+ *
+ * WEST and EAST join the room under test; Ada is a local occupant.
+ *
+ * @author Matthew Vivian
+ */
+public class FederatedRoomRemoteKickTest
+{
+    private static final String MOD_OF_WEST = "mo@west.example/desk";
+    private static final String CY = "cy@west.example/phone";
+
+    private final FMUCTestHarness h = new FMUCTestHarness();
+
+    @BeforeAll
+    public static void startServer() throws Exception {
+        FMUCTestHarness.startServer();
+    }
+
+    @AfterAll
+    public static void stopServer() {
+        FMUCTestHarness.stopServer();
+    }
+
+    /**
+     * The presence with which a room announces that one of the occupants it lists was kicked: unavailable, with role
+     * 'none', status 307 and, when given, the actor and a reason; its author is the kicked user's real address.
+     *
+     * @param actorOrNull the 'actor' element, as XML, or null for none.
+     */
+    private String kickNotice(JID node, String nickname, String user, String actorOrNull) {
+        return "<presence type='unavailable' from='" + node + "/" + nickname + "' to='" + ROOM + "/" + nickname + "'>" + h.fmucElement(user)
+            + "<x xmlns='" + MUC_USER_NS + "'><item affiliation='none' role='none'>" + (actorOrNull == null ? "" : actorOrNull)
+            + "<reason>Out</reason></item><status code='307'/></x></presence>";
+    }
+
+    private static String actorNick(String nickname) {
+        return "<actor nick='" + nickname + "'/>";
+    }
+
+    /**
+     * Ada joins the room under test, WEST joins it for Cy, and WEST announces Mo, a moderator of WEST.
+     */
+    private MUCOccupant adaWithModeratorMoOfWest() {
+        final MUCOccupant ada = h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        h.receive(h.peerPresence(WEST, "Mo", MOD_OF_WEST, "", "moderator", "owner"));
+        h.forget();
+        return ada;
+    }
+
+    private static List<String> statusCodes(Presence presence) {
+        return FMUCTestHarness.statusCodes(presence);
+    }
+
+    private static boolean isLeaveOf(Presence presence, String nickname) {
+        return presence.getType() == Presence.Type.unavailable && presence.getFrom() != null && nickname.equals(presence.getFrom().getResource());
+    }
+
+    // --- R87: a kick announced by an admitted room ---------------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickByAModeratorOfAnAdmittedRoomRemovesTheLocalOccupant() {
+        // Arrange
+        adaWithModeratorMoOfWest();
+        h.acceptJoinFrom(EAST, "Dee");
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")));
+
+        // Assert
+        final List<Presence> leaveToEast = h.presencesTo(EAST).stream().filter(presence -> isLeaveOf(presence, "Ada")).collect(Collectors.toList());
+        assertAll(
+            () -> assertEquals(List.of(new FMUCFakeRoom.Kick("Ada", "Mo", "Out")), h.room.kicked, "the local occupant is kicked, with the actor and reason that the room announced"),
+            () -> assertNull(h.room.occupant("Ada"), "the kicked occupant is no longer in the room"),
+            () -> assertEquals(1, leaveToEast.size(), "the kick is passed on to the other federated room as the occupant's leave: " + FMUCTestHarness.describe(h.sentTo(EAST))),
+            () -> assertTrue(statusCodes(leaveToEast.get(0)).contains("307"), "the leave that is passed on carries the kick's status code: " + leaveToEast.get(0).toXML()),
+            () -> assertEquals(localUser("Ada").toString(), FMUCTestHarness.fmucAttribute(leaveToEast.get(0), "from"), "the leave names the kicked user as its author"),
+            () -> assertTrue(h.room.toldOfRemoteKick.isEmpty(), "a user who is kicked is not also told that the kick was not carried out"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickWhoseActorIsNotKnownIsNotCarriedOut() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Nobody")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "a kick whose actor the room does not know is not carried out"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"),
+            () -> assertTrue(h.room.toldOfRemoteKick.isEmpty(), "the local occupant is not told about a kick whose actor cannot be established"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickWithoutAnActorIsNotCarriedOut() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), null));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "a kick that names no actor is not carried out"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickWhoseActorIsAnOccupantOfAnotherRoomIsNotCarriedOut() {
+        // Arrange: Dee of EAST is a moderator, but the kick comes from WEST.
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.acceptJoinFrom(EAST, "Dee");
+        h.receive(h.peerPresence(EAST, "Eli", "eli@east.example/desk", "", "moderator", "owner"));
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Eli")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "a room may name as the actor of a kick only an occupant known through it"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickWhoseActorIsALocalModeratorIsNotCarriedOut() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.room.entry(h.localJoins("Bo")).role = org.jivesoftware.openfire.muc.Role.moderator;
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Bo")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "another room cannot act in the name of a local moderator"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickFromARoomThatIsNotAdmittedIsNotCarriedOut() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+
+        // Act
+        h.receive(kickNotice(STRANGER, "Ada", localUser("Ada").toString(), actorNick("Mo")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "a kick from a room that is not federated with this room is not carried out"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"),
+            () -> assertTrue(h.room.toldOfRemoteKick.isEmpty(), "the local occupant is not told about it"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickOfAnOccupantWithAHigherAffiliationThanTheActorsIsNotCarriedOut() {
+        // Arrange: Mo is announced as a moderator without affiliation; Ada is an owner here.
+        final MUCOccupant ada = h.localJoins("Ada");
+        h.room.entry(ada).affiliation = org.jivesoftware.openfire.muc.Affiliation.owner;
+        h.acceptJoinFrom(WEST, "Cy");
+        h.receive(h.peerPresence(WEST, "Mo", MOD_OF_WEST, "", "moderator", "none"));
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "a moderator cannot kick an occupant whose affiliation is higher than its own, as for a local kick"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testWithRemoteKicksOffForTheServiceTheKickIsNotCarriedOutAndTheUserIsTold() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+        h.serviceSettings.setServiceRemoteKicks(false);
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")));
+
+        // Assert
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty(), "with the setting off, a kick announced by another room is not carried out"),
+            () -> assertSame(ada, h.room.occupant("Ada"), "the local occupant is still in the room"),
+            () -> assertEquals(List.of(new FMUCFakeRoom.ToldOfKick("Ada", WEST, "Mo")), h.room.toldOfRemoteKick,
+                "the local occupant is told, by the room, that it was removed on the other room and by whom"),
+            () -> assertTrue(h.presencesTo(WEST).stream().noneMatch(presence -> isLeaveOf(presence, "Ada")), "nothing is sent to the other room about it"));
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testRoomOverrideOnCarriesOutAKickThatThePeerOverrideWouldRefuse() {
+        // Arrange
+        adaWithModeratorMoOfWest();
+        h.serviceSettings.setServiceRemoteKicks(false);
+        h.serviceSettings.setPeerOverride("west.example", java.util.Map.of(), false);
+        h.serviceSettings.setRoomRemoteKicks(ROOM.getNode(), true);
+
+        // Act
+        h.receive(kickNotice(WEST, "Ada", localUser("Ada").toString(), actorNick("Mo")));
+
+        // Assert
+        assertEquals(List.of(new FMUCFakeRoom.Kick("Ada", "Mo", "Out")), h.room.kicked, "the room's own setting decides over the peer's and the service's");
+    }
+
+    @Test
+    @Tag("fmuc-R87")
+    public void testKickOfAnOccupantKnownThroughAThirdRoomIsPassedToThatRoom() {
+        // Arrange: Dee is known through EAST; Mo of WEST kicks Dee.
+        adaWithModeratorMoOfWest();
+        final String dee = h.acceptJoinFrom(EAST, "Dee");
+
+        // Act
+        h.receive(kickNotice(WEST, "Dee", dee, actorNick("Mo")));
+
+        // Assert
+        final List<Presence> toEast = h.presencesTo(EAST).stream().filter(presence -> isLeaveOf(presence, "Dee")).collect(Collectors.toList());
+        assertAll(
+            () -> assertTrue(h.room.kicked.isEmpty() && h.room.removed.isEmpty(), "the room does not remove an occupant that another room governs: " + h.room.events),
+            () -> assertEquals(1, toEast.size(), "the kick is passed to the room through which the occupant is known: " + FMUCTestHarness.describe(h.sentTo(EAST))),
+            () -> assertTrue(statusCodes(toEast.get(0)).contains("307"), "with its status code"),
+            () -> assertEquals("Mo", actorOf(toEast.get(0)), "and its actor, whom that room knows through this one"),
+            () -> assertEquals(dee, FMUCTestHarness.fmucAttribute(toEast.get(0), "from"), "naming the kicked user as its author"));
+    }
+
+    private static String actorOf(Presence presence) {
+        final Element item = FMUCTestHarness.item(presence);
+        final Element actor = item == null ? null : item.element("actor");
+        return actor == null ? null : actor.attributeValue("nick");
+    }
+
+    // --- R88: a local moderator's kick of a remote occupant ------------------------------------------------------------
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testLocalModeratorsKickOfARemoteOccupantIsRelayedToItsRoom() {
+        // Arrange
+        adaWithModeratorMoOfWest();
+        h.acceptJoinFrom(EAST, "Dee");
+        final MUCOccupant cy = h.room.occupant("Cy");
+
+        // Act
+        final boolean relayed = h.handler.kickRemoteOccupant(cy, "Ada", "Out");
+
+        // Assert
+        final List<Presence> toWest = h.presencesTo(WEST).stream().filter(presence -> isLeaveOf(presence, "Cy")).collect(Collectors.toList());
+        final List<Presence> toEast = h.presencesTo(EAST).stream().filter(presence -> isLeaveOf(presence, "Cy")).collect(Collectors.toList());
+        assertTrue(relayed, "a kick of an occupant of a federated room is relayed");
+        assertEquals(1, toWest.size(), "the kick is sent to the room through which the occupant is known: " + FMUCTestHarness.describe(h.sentTo(WEST)));
+        assertAll(
+            () -> assertEquals(WEST, toWest.get(0).getTo().asBareJID(), "to that room"),
+            () -> assertTrue(statusCodes(toWest.get(0)).contains("307"), "with the kick's status code: " + toWest.get(0).toXML()),
+            () -> assertEquals("Ada", actorOf(toWest.get(0)), "naming the local moderator as its actor"),
+            () -> assertEquals(CY, FMUCTestHarness.fmucAttribute(toWest.get(0), "from"), "naming the kicked user as its author"),
+            () -> assertEquals(List.of(new FMUCFakeRoom.Removal(WEST, new JID(CY), "Cy", 307)), h.room.removed, "the occupant is removed here, shown as kicked"),
+            () -> assertEquals(1, toEast.size(), "the other federated room is told that the occupant left: " + FMUCTestHarness.describe(h.sentTo(EAST))),
+            () -> assertTrue(statusCodes(toEast.get(0)).contains("307"), "as a kick"));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickOfTheLastOccupantOfAJoiningRoomEndsTheFederation() {
+        // Arrange: WEST's only occupant is Cy.
+        h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        final MUCOccupant cy = h.room.occupant("Cy");
+
+        // Act
+        h.handler.kickRemoteOccupant(cy, "Ada", null);
+
+        // Assert
+        assertAll(
+            () -> assertNull(h.inbound(WEST), "the federation with a joining room ends when its last occupant leaves, as for any leave"),
+            () -> assertEquals(1, h.endNoticesTo(WEST).size(), "the joining room is sent an end notice: " + FMUCTestHarness.describe(h.sentTo(WEST))));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickOfARemoteOccupantIsRefusedWhileItsRoomIsNotFederated() {
+        // Arrange: the link to WEST fails, so WEST's occupants are still listed but nothing can reach WEST.
+        h.localJoins("Ada");
+        h.acceptJoinFrom(WEST, "Cy");
+        final MUCOccupant cy = h.room.occupant("Cy");
+        h.inbound(WEST).failure("test", h.now(), FMUCSettings.defaults());
+        h.forget();
+
+        // Act
+        final boolean relayed = h.handler.kickRemoteOccupant(cy, "Ada", null);
+
+        // Assert
+        assertAll(
+            () -> assertFalse(relayed, "a kick that cannot reach the occupant's room is refused"),
+            () -> assertSame(cy, h.room.occupant("Cy"), "the occupant stays listed"),
+            () -> assertTrue(h.sentTo(WEST).isEmpty(), "nothing is sent: " + FMUCTestHarness.describe(h.sentTo(WEST))));
+    }
+
+    @Test
+    @Tag("fmuc-R88")
+    public void testKickOfALocalOccupantIsNotRelayed() {
+        // Arrange
+        final MUCOccupant ada = adaWithModeratorMoOfWest();
+
+        // Act
+        final boolean relayed = h.handler.kickRemoteOccupant(ada, "Bo", null);
+
+        // Assert
+        assertAll(
+            () -> assertFalse(relayed, "only an occupant known through another room is relayed"),
+            () -> assertNotNull(h.room.occupant("Ada"), "the local occupant is untouched"),
+            () -> assertTrue(h.sent().isEmpty(), "nothing is sent: " + FMUCTestHarness.describe(h.sent())));
+    }
+}

@@ -733,6 +733,19 @@ public class HistoryStrategy implements Externalizable {
          * @return its key.
          */
         @Nonnull
+        /**
+         * Returns the time by which a message is ordered, as {@link #keyOf} reads it, or null when none of its stamps is
+         * a time. A cut-off applied while walking the ordered history must read this time, so that it agrees with the
+         * order.
+         *
+         * @param message the message.
+         * @return the time by which the message is ordered, or null.
+         */
+        @Nullable
+        static Instant orderingTime(@Nonnull final Message message) {
+            return keyOf(message).time;
+        }
+
         static StampKey keyOf(@Nonnull final Message message) {
             final List<Element> delays = message.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
             for (int i = delays.size() - 1; i >= 0; i--) {

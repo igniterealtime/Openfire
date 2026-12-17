@@ -968,9 +968,8 @@ public class MUCPersistenceManager {
 
                 rs = pstmt.executeQuery();
 
-                // When reloading history, make sure that the old data is removed from memory before re-adding it.
-                room.getRoomHistory().purge();
-
+                // What is in memory is replaced only once every row was read (below). Purging it here would leave an
+                // empty history in memory when a row cannot be read, which is then taken to be all there is.
                 while (rs.next()) {
                     String senderJID = rs.getString("sender");
                     String nickname = rs.getString("nickname");
@@ -993,6 +992,7 @@ public class MUCPersistenceManager {
             }
         }
 
+        // When reloading history, make sure that the old data is removed from memory before re-adding it.
         room.getRoomHistory().purge();
         if (!oldMessages.isEmpty()) {
             room.getRoomHistory().addOldMessages(oldMessages);

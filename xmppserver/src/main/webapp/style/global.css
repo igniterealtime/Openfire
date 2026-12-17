@@ -1055,3 +1055,30 @@ th.jive-table-th-center {
     padding:18px 20px;
     width: 95%;
 }
+
+/* The FMUC settings page of a group chat service (muc-service-federation-page.jsp). */
+.fmuc-hint {
+    color: #666;
+}
+.fmuc-seconds {
+    width: 8em;
+}
+.fmuc-field-error {
+    background-color: #ffdddd;
+}
+.fmuc-inline-form {
+    display: inline;
+}
+.fmuc-actions {
+    white-space: nowrap;
+    text-align: right;
+}
+.fmuc-left {
+    text-align: left;
+}
+.fmuc-nowrap {
+    white-space: nowrap;
+}
+.fmuc-top {
+    vertical-align: top;
+}

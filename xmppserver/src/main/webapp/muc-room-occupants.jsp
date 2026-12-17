@@ -69,8 +69,17 @@
         String consoleKickReason = JiveGlobals.getProperty("admin.mucRoom.consoleKickReason", null);
         List<MUCOccupant> occupants = room.getOccupantsByNickname(nickName);
         if (occupants != null && !occupants.isEmpty()) {
-            for (MUCOccupant occupant : occupants) {
-                room.kickOccupant(occupant.getUserAddress(), room.getSelfRepresentation().getAffiliation(), room.getSelfRepresentation().getRole(), XMPPServer.getInstance().createJID(webManager.getUser().getUsername(), null), null, consoleKickReason);
+            try {
+                for (MUCOccupant occupant : occupants) {
+                    // An occupant known through another room of a federated room is removed by that room, not here.
+                    if (occupant.isRemoteFmuc()) {
+                        throw new NotAllowedException();
+                    }
+                    room.kickOccupant(occupant.getUserAddress(), room.getSelfRepresentation().getAffiliation(), room.getSelfRepresentation().getRole(), XMPPServer.getInstance().createJID(webManager.getUser().getUsername(), null), null, consoleKickReason);
+                }
+            } catch (NotAllowedException e) {
+                response.sendRedirect("muc-room-occupants.jsp?roomJID="+URLEncoder.encode(room.getJID().toBareJID(), StandardCharsets.UTF_8)+"&nickName="+URLEncoder.encode(nickName, StandardCharsets.UTF_8)+"&deletefailed=true");
+                return;
             }
             webManager.getMultiUserChatManager().getMultiUserChatService(roomJID).syncChatRoom(room);
 
@@ -160,11 +169,12 @@
     <tbody>
         <% for (MUCOccupant occupant : room.getOccupants()) { %>
         <tr>
-            <td><%= StringUtils.escapeHTMLTags(occupant.getUserAddress().toString()) %></td>
+            <%-- A federated room that withheld its occupant's address (XEP-0289) is obeyed here too. --%>
+            <td><% if (occupant.isFmucAddressWithheld()) { %><fmt:message key="muc.room.occupants.withheld" /><% } else { %><%= StringUtils.escapeHTMLTags(occupant.getUserAddress().toString()) %><% } %></td>
             <td><%= StringUtils.escapeHTMLTags(occupant.getNickname()) %></td>
             <td><%= StringUtils.escapeHTMLTags(occupant.getRole().toString()) %></td>
             <td><%= StringUtils.escapeHTMLTags(occupant.getAffiliation().toString()) %></td>
-            <td><a href="muc-room-occupants.jsp?roomJID=<%= URLEncoder.encode(room.getJID().toBareJID(), StandardCharsets.UTF_8) %>&nickName=<%= URLEncoder.encode(occupant.getNickname(), StandardCharsets.UTF_8) %>&kick=1&csrf=${csrf}" title="<fmt:message key="muc.room.occupants.kick"/>"><img src="images/delete-16x16.gif" alt="<fmt:message key="muc.room.occupants.kick"/>" /></a></td>
+            <td><% if (occupant.isRemoteFmuc()) { %><fmt:message key="muc.room.occupants.kick.remote" /><% } else { %><a href="muc-room-occupants.jsp?roomJID=<%= URLEncoder.encode(room.getJID().toBareJID(), StandardCharsets.UTF_8) %>&nickName=<%= URLEncoder.encode(occupant.getNickname(), StandardCharsets.UTF_8) %>&kick=1&csrf=${csrf}" title="<fmt:message key="muc.room.occupants.kick"/>"><img src="images/delete-16x16.gif" alt="<fmt:message key="muc.room.occupants.kick"/>" /></a><% } %></td>
         </tr>
         <% } %>
     </tbody>

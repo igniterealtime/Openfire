@@ -859,7 +859,29 @@ class FMUCSynchroniser
         Log.info( "(room: '{}'): The room '{}' joined this room, for occupant '{}'.", room.getJID(), peer, parsed.nickname() );
 
         sendAnswer( inbound, parsed.history(), request.getID() );
+        if ( answerWasRefused( inbound ) ) {
+            return;
+        }
         handler.announce( peer, request, parsed );
+    }
+
+    /**
+     * Returns whether the sender refused a stanza of the answer that was just sent to a joining node, which is a
+     * failure of the link (R55) and interrupts the federation: the node cannot complete its join with what is left of
+     * the answer, and asks again. The occupant of its request is then not admitted or updated, so that the local
+     * occupants are not shown a user of a room that is still waiting for its answer; the request that follows is
+     * handled as that of an interrupted node.
+     *
+     * @param inbound the federation with the joining node, to which the answer was sent.
+     * @return true when the federation is no longer Federated.
+     */
+    private boolean answerWasRefused( @Nonnull final FMUCFederation inbound )
+    {
+        if ( inbound.getPhase() == FMUCFederation.Phase.FEDERATED ) {
+            return false;
+        }
+        Log.debug( "(room: '{}'): The answer to the join request of '{}' could not be sent in full. The occupant of the request is left as it was until the room asks again.", room.getJID(), inbound.getPeer() );
+        return true;
     }
 
     /**
@@ -964,6 +986,9 @@ class FMUCSynchroniser
         Log.info( "(room: '{}'): The room '{}' joined this room again, for occupant '{}'. What the room knows of it is replaced by what it announces.", room.getJID(), node, parsed.nickname() );
 
         sendAnswer( inbound, parsed.history(), request.getID() );
+        if ( answerWasRefused( inbound ) ) {
+            return;
+        }
 
         inbound.confirmed( author );
         for ( final MUCOccupant stale : handler.occupantsThrough( node ) ) {

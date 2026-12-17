@@ -31,6 +31,7 @@ import java.util.UUID;
 import static org.jivesoftware.openfire.muc.spi.FMUCTestHarness.WEST;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -161,5 +162,26 @@ public class FederatedRoomRejoinTest
         assertAll(
             () -> assertEquals(FMUCFederation.Phase.FEDERATED, h.inbound(WEST).getPhase(), "a node that joined again and then sent its traffic stays federated"),
             () -> assertTrue(h.room.removed.isEmpty(), "nobody is removed: " + h.room.removed));
+    }
+
+    @Test
+    public void testNodeThatOnlyReturnsACollisionAfterJoiningAgainIsStillLost() {
+        // Arrange
+        final String cy = westFailed();
+        final Instant failedAt = h.now();
+        h.receive(h.joinRequest(WEST, "Cy", cy));
+
+        // Act: the node refuses one presence of the answer, which it can do before the rest of the answer reaches it,
+        // and nothing more arrives from it. Its probes go unanswered.
+        h.receive("<presence type='error' from='" + WEST + "/Ada' to='" + FMUCTestHarness.ROOM + "'><fmuc xmlns='" + FMUCTestHarness.FMUC_NS + "' from='" + FMUCTestHarness.localUser("Ada") + "'/>"
+            + "<error type='cancel'><conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>");
+        final Instant deadlineAfterTheCollision = h.inbound(WEST) == null ? null : h.inbound(WEST).getLinkDeadline();
+        h.elapse(Duration.between(h.now(), failedAt.plus(h.settings.get().linkTimeout())).plus(h.settings.get().joinTimeout()).plusSeconds(2));
+
+        // Assert
+        assertAll(
+            () -> assertNotNull(deadlineAfterTheCollision, "a collision does not show that the answer reached the node: the deadline that the failure set must stand"),
+            () -> assertTrue(h.room.removed.stream().anyMatch(removal -> "Cy".equals(removal.nickname()) && Integer.valueOf(333).equals(removal.statusCode())),
+                "the node's occupant is removed with status 333 when nothing but a collision arrived from it: " + h.room.removed));
     }
 }

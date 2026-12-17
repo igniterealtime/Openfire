@@ -191,16 +191,19 @@ public class MUCServiceProperties implements Map<String, String> {
 
     /**
      * Removes one property, without the properties whose names start with its name, which {@link #remove(Object)}
-     * also removes.
+     * also removes. Unlike that method, a failed database delete is not hidden: the property is then left as it was in
+     * memory, on this node and on the others, so that memory and the database agree and a later attempt deletes it.
      *
      * @param key the exact name of the property.
-     * @return the value it had, or null.
+     * @return the value it had, or null when it had none or the database could not delete it.
      */
     public String removeExact(String key) {
         String value;
         synchronized (this) {
+            if (!deleteProperty(key)) {
+                return null;
+            }
             value = properties.remove(key);
-            deleteProperty(key);
         }
 
         // Generate event.
@@ -389,7 +392,7 @@ public class MUCServiceProperties implements Map<String, String> {
         }
     }
 
-    private void deleteProperty(String name) {
+    private boolean deleteProperty(String name) {
         Connection con = null;
         PreparedStatement pstmt = null;
         try {
@@ -398,9 +401,11 @@ public class MUCServiceProperties implements Map<String, String> {
             pstmt.setLong(1, serviceID);
             pstmt.setString(2, name);
             pstmt.executeUpdate();
+            return true;
         }
         catch (SQLException e) {
             Log.error(e.getMessage(), e);
+            return false;
         }
         finally {
             DbConnectionManager.closeConnection(pstmt, con);

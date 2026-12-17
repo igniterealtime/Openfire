@@ -166,7 +166,9 @@ interface FMUCHighWaterMarkStore
                     return; // Nothing is written for a room that has no mark.
                 }
                 // Only this key: another room can have a name that starts with this one.
-                MUCPersistenceManager.deleteExactProperty(serviceName, name);
+                if (!MUCPersistenceManager.deleteExactProperty(serviceName, name)) {
+                    Log.warn("(room: '{}'): Unable to remove the stored high-water mark. It is kept, and removed at the next opportunity.", room);
+                }
             } catch (final RuntimeException e) {
                 Log.warn("(room: '{}'): Unable to remove the stored high-water mark.", room, e);
             }

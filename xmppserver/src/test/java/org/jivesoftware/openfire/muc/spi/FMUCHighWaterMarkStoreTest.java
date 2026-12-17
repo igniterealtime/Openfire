@@ -196,6 +196,32 @@ public class FMUCHighWaterMarkStoreTest
     }
 
     /**
+     * A mark whose removal the database refuses must not be taken as removed in memory: the database still holds it
+     * and a restart would bring it back, and the next removal would find nothing to remove and leave the row.
+     */
+    @Test
+    @Tag("fmuc-R64")
+    public void testAMarkWhoseRemovalTheDatabaseRefusesIsKeptAndRemovedLater() {
+        // Arrange
+        final FMUCHighWaterMarkStore.Stored mark = new FMUCHighWaterMarkStore.Stored(NORTH, Instant.parse("2026-12-01T09:00:00Z"));
+        store.save(room("ops"), mark);
+        statements.clear();
+        writesFail.set(true);
+
+        // Act
+        store.delete(room("ops"));
+        final FMUCHighWaterMarkStore.Stored afterFailure = store.load(room("ops"));
+        writesFail.set(false);
+        store.delete(room("ops"));
+
+        // Assert
+        assertAll(
+            () -> assertEquals(mark, afterFailure, "a mark that the database still holds is not taken as removed"),
+            () -> assertEquals(List.of("DELETE"), statements.stream().map(sql -> sql.substring(0, sql.indexOf(' '))).toList(), "the next removal deletes the row that the refused removal left"),
+            () -> assertNull(store.load(room("ops")), "the mark is then gone"));
+    }
+
+    /**
      * When another cluster node removes one property of the service, this node must remove only that property, not
      * those whose names start with its name (a peer server whose domain starts the same, a room whose name does).
      */

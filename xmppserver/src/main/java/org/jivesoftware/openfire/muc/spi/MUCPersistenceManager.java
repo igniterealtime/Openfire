@@ -1655,14 +1655,17 @@ public class MUCPersistenceManager {
      *
      * @param subdomain the subdomain of the service.
      * @param name the exact name of the property.
+     * @return true when the property is gone; false when the database could not delete it, in which case the property
+     *         is left as it was.
      */
-    public static void deleteExactProperty(String subdomain, String name) {
+    public static boolean deleteExactProperty(String subdomain, String name) {
         MUCServiceProperties properties = propertyMaps.get(subdomain);
         if (properties == null) {
             properties = new MUCServiceProperties(subdomain);
         }
         properties.removeExact(name);
         propertyMaps.put(subdomain, properties);
+        return !properties.containsKey(name);
     }
 
     /**

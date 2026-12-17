@@ -196,6 +196,23 @@ public class FederatedRoomSettingsTest
 
     @Test
     @Tag("fmuc-R86")
+    public void settingThatASubdomainOverrideLeavesUnsetComesFromTheParentDomain() {
+        // Arrange
+        final FMUCServiceSettings service = service();
+        service.setPeerOverride("south.example", Map.of(FMUCServiceSettings.Timing.JOIN_TIMEOUT, Duration.ofSeconds(45)));
+        service.setPeerOverride("rooms.south.example", Map.of(FMUCServiceSettings.Timing.PROBE_TIMEOUT, Duration.ofSeconds(200)));
+
+        // Act
+        final FMUCSettings rooms = service.forPeer("rooms.south.example");
+
+        // Assert
+        assertAll(
+            () -> assertEquals(Duration.ofSeconds(200), rooms.probeTimeout(), "the subdomain's own override must apply"),
+            () -> assertEquals(Duration.ofSeconds(45), rooms.joinTimeout(), "a setting that the subdomain does not override must come from its parent domain's override"));
+    }
+
+    @Test
+    @Tag("fmuc-R86")
     public void withNothingSetTheServerWideSettingsApply() {
         // Act
         final FMUCSettings s = service().forPeer("conference.south.example");

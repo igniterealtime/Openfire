@@ -23,6 +23,7 @@ import org.xmpp.packet.JID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -336,31 +337,38 @@ public final class FMUCServiceSettings
     }
 
     /**
-     * Returns the overrides that apply to a peer's domain: those kept for the domain itself, else for the nearest of
-     * its parent domains that has any.
+     * Returns the overrides that apply to a peer's domain: each setting from the nearest of the domain itself and its
+     * parent domains whose overrides set it.
      */
     @Nonnull
     private Map<Timing, Duration> overridesApplyingTo(@Nonnull final String peerDomain) {
-        final Map.Entry<String, String> stored = storedOverridesApplyingTo(peerDomain);
-        return stored == null ? Map.of() : parseOverrides(stored.getKey(), stored.getValue());
+        // Nearest domain first: each setting comes from the nearest domain whose overrides set it.
+        final Map<Timing, Duration> peer = new EnumMap<>(Timing.class);
+        for (final Map.Entry<String, String> override : storedOverridesApplyingTo(peerDomain)) {
+            parseOverrides(override.getKey(), override.getValue()).forEach(peer::putIfAbsent);
+        }
+        return peer;
     }
 
     /**
-     * Returns the domain and stored value of the overrides that apply to a peer's domain: those kept for the domain
-     * itself, else for the nearest of its parent domains that has any, or null when none applies.
+     * Returns the domain and stored value of each set of overrides that applies to a peer's domain: those kept for the
+     * domain itself and for each of its parent domains that has any, nearest first. A setting is taken from the nearest
+     * of them that sets it, so that an override for a group chat service's own domain replaces its server's only for
+     * the settings that it sets.
      */
-    @Nullable
-    private Map.Entry<String, String> storedOverridesApplyingTo(@Nonnull final String peerDomain) {
+    @Nonnull
+    private List<Map.Entry<String, String>> storedOverridesApplyingTo(@Nonnull final String peerDomain) {
+        final List<Map.Entry<String, String>> result = new ArrayList<>();
         String domain = peerDomain.toLowerCase(Locale.ROOT);
         while (!domain.isEmpty()) {
             final String value = store.get(PEER_PREFIX + domain);
             if (value != null) {
-                return Map.entry(domain, value);
+                result.add(Map.entry(domain, value));
             }
             final int dot = domain.indexOf('.');
             domain = dot < 0 ? "" : domain.substring(dot + 1);
         }
-        return null;
+        return result;
     }
 
     /**
@@ -377,10 +385,11 @@ public final class FMUCServiceSettings
         if (room != null) {
             return room;
         }
-        final Map.Entry<String, String> peer = storedOverridesApplyingTo(peerDomain);
-        final Boolean forPeer = peer == null ? null : parseRemoteKicks(peer.getValue());
-        if (forPeer != null) {
-            return forPeer;
+        for (final Map.Entry<String, String> peer : storedOverridesApplyingTo(peerDomain)) {
+            final Boolean forPeer = parseRemoteKicks(peer.getValue());
+            if (forPeer != null) {
+                return forPeer;
+            }
         }
         return getServiceRemoteKicks();
     }

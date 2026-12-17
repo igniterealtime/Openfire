@@ -131,6 +131,18 @@ public class FederatedRoomRemoteKickSettingsTest
 
     @Test
     @Tag("fmuc-R87")
+    public void timingOverrideForAGroupChatServiceKeepsItsServersKickOverride() {
+        // Arrange
+        final FMUCServiceSettings service = service();
+        service.setPeerOverride("south.example", Map.of(), false);
+        service.setPeerOverride(PEER, Map.of(FMUCServiceSettings.Timing.PROBE_TIMEOUT, Duration.ofSeconds(90)));
+
+        // Assert
+        assertFalse(service.carriesOutRemoteKicks(ROOM, PEER), "a subdomain override that does not set kicks must keep the kick override of its parent domain");
+    }
+
+    @Test
+    @Tag("fmuc-R87")
     public void peerOverrideWithOnlyTimingsLeavesKicksToTheServiceDefault() {
         // Arrange
         final FMUCServiceSettings service = service();

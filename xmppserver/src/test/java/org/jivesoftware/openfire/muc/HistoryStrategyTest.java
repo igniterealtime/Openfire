@@ -270,6 +270,40 @@ public class HistoryStrategyTest
     }
 
     @Test
+    public void testHistoryIsReplayedInStampOrderWhateverTheOrderHeld()
+    {
+        // Arrange: messages held out of time order, as they can be when they reach the history through a cluster.
+        final HistoryStrategy strategy = strategyKeeping(10);
+        strategy.addMessage(stamped("second", "2026-01-01T00:01:00Z"));
+        strategy.addMessage(stamped("first", "2026-01-01T00:00:00Z"));
+
+        // Act
+        final List<String> result = bodies(strategy);
+
+        // Assert
+        assertEquals(List.of("first", "second"), result, "history must be replayed in the order of the messages' stamps");
+    }
+
+    @Test
+    public void testReverseHistoryIsInStampOrderWhateverTheOrderHeld()
+    {
+        // Arrange: messages held out of time order, as they can be when they reach the history through a cluster.
+        final HistoryStrategy strategy = strategyKeeping(10);
+        strategy.addMessage(stamped("second", "2026-01-01T00:01:00Z"));
+        strategy.addMessage(stamped("first", "2026-01-01T00:00:00Z"));
+
+        // Act
+        final List<String> result = new ArrayList<>();
+        final ListIterator<Message> iterator = strategy.getReverseMessageHistory();
+        while (iterator.hasPrevious()) {
+            result.add(iterator.previous().getBody());
+        }
+
+        // Assert
+        assertEquals(List.of("second", "first"), result, "history read backwards must start from the message with the latest stamp");
+    }
+
+    @Test
     public void testMergedMessageWithoutATimeDoesNotDisplaceOneWithATime()
     {
         // Arrange: a history that keeps one message, and holds one stamped with a time.

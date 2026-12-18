@@ -2,9 +2,10 @@
 set -e
 
 rewire_openfire() {
-  rm -rf ${OPENFIRE_DIR}/{conf,resources/security}
+  rm -rf ${OPENFIRE_DIR}/{conf,embedded-db,resources/security}
   ln -sf ${OPENFIRE_DATA_DIR}/conf ${OPENFIRE_DIR}/
   ln -sf ${OPENFIRE_DATA_DIR}/plugins ${OPENFIRE_DIR}/
+  ln -sf ${OPENFIRE_DATA_DIR}/embedded-db ${OPENFIRE_DIR}/
   ln -sf ${OPENFIRE_DATA_DIR}/conf/security ${OPENFIRE_DIR}/resources/
 }
 
@@ -20,6 +21,12 @@ initialize_data_dir() {
     cp -a ${OPENFIRE_DIR}/conf_org ${OPENFIRE_DATA_DIR}/conf
     cp -a ${OPENFIRE_DIR}/plugins_org ${OPENFIRE_DATA_DIR}/plugins
     cp -a ${OPENFIRE_DIR}/resources/security_org ${OPENFIRE_DATA_DIR}/conf/security
+  fi
+  if [[ ! -f ${OPENFIRE_DATA_DIR}/conf/log4j2.xml && -f ${OPENFIRE_DIR}/lib/log4j2.xml ]]; then
+    cp -a ${OPENFIRE_DIR}/lib/log4j2.xml ${OPENFIRE_DATA_DIR}/conf/log4j2.xml
+  fi
+  if [[ -f ${OPENFIRE_DATA_DIR}/conf/log4j2.xml ]]; then
+    ln -sf ${OPENFIRE_DATA_DIR}/conf/log4j2.xml ${OPENFIRE_DIR}/lib/log4j2.xml
   fi
   mkdir -p ${OPENFIRE_DATA_DIR}/{plugins,embedded-db}
   rm -rf ${OPENFIRE_DATA_DIR}/plugins/admin
@@ -44,7 +51,7 @@ initialize_log_dir() {
 }
 
 copy_provided_plugins() {
-  for file in /opt/plugins/*.jar; do # Workaround for https://github.com/koalaman/shellcheck/wiki/SC2144 that doesn't involve redirecting terminal output
+  for file in /opt/plugins/*.jar; do # Workaround for https://github.com that doesn't involve redirecting terminal output
     if [ -f "$file" ]; then
       echo "Copying user-provided plugin: $file"
       cp -n "$file" "${OPENFIRE_DIR}/plugins/"

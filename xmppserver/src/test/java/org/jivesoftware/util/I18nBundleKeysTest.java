@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,6 +71,45 @@ public class I18nBundleKeysTest
         // Verify result.
         assertTrue(bundles > 1, "the base bundle and its translations must be found, but " + bundles + " bundle(s) were");
         assertEquals(Map.of(), duplicatesByBundle, "no bundle may define a key twice");
+    }
+
+    /**
+     * Verifies that no bundle holds a straight apostrophe in a message of the server connection test page. That page
+     * passes most of its messages through {@link java.text.MessageFormat}, which drops a single apostrophe and treats the
+     * text after it as quoted, and any other message can gain values to fill in later; so every message of the page uses
+     * the typographic apostrophe (’) instead.
+     */
+    @Test
+    public void testNoBundleHoldsAnApostropheInAServerConnectionTestMessage() throws Exception
+    {
+        // Setup test fixture.
+        final URL base = I18nBundleKeysTest.class.getClassLoader().getResource(BASE_BUNDLE);
+        assertNotNull(base, "the base message bundle must be on the classpath");
+
+        final String prefix = "server2server.settings.testing.";
+
+        // Execute system under test.
+        final Map<String, List<String>> offendingByBundle = new LinkedHashMap<>();
+        final AtomicInteger messagesInBaseBundle = new AtomicInteger();
+        final int bundles = forEachBundle(base.toURI(), (name, content) -> {
+            final Properties properties = new Properties();
+            properties.load(new StringReader(content));
+            if (BASE_BUNDLE.equals(name)) {
+                messagesInBaseBundle.set((int) properties.stringPropertyNames().stream().filter(key -> key.startsWith(prefix)).count());
+            }
+            final List<String> offending = properties.stringPropertyNames().stream()
+                .filter(key -> key.startsWith(prefix) && properties.getProperty(key).contains("'"))
+                .sorted()
+                .toList();
+            if (!offending.isEmpty()) {
+                offendingByBundle.put(name, offending);
+            }
+        });
+
+        // Verify result.
+        assertTrue(bundles > 1, "the base bundle and its translations must be found, but " + bundles + " bundle(s) were");
+        assertTrue(messagesInBaseBundle.get() > 0, "the base bundle must hold messages of the server connection test page under " + prefix + ", or this test checks nothing");
+        assertEquals(Map.of(), offendingByBundle, "no message of the server connection test page may hold a straight apostrophe, as MessageFormat would drop it");
     }
 
     /**

@@ -21,7 +21,6 @@ import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.component.ExternalComponentConfiguration.Permission;
 import org.jivesoftware.openfire.session.ComponentSession;
-import org.jivesoftware.openfire.session.Session;
 import org.jivesoftware.util.JiveGlobals;
 import org.jivesoftware.util.ModificationNotAllowedException;
 import org.slf4j.Logger;
@@ -108,13 +107,16 @@ public class ExternalComponentManager {
         // Update the database with the new revoked permission
         ExternalComponentConfiguration config = new ExternalComponentConfiguration(subdomain, false, Permission.blocked, null);
         addConfiguration(config);
-        // Check if the component was connected and proceed to close the connection
+        // Check if the component was connected and proceed to close its connections. A subdomain can be served by more
+        // than one session (a component can connect more than once, e.g. for load distribution, and sessions are
+        // registered before they authenticate), and a session can have bound the subdomain in addition to its own.
         String domain = subdomain + "." + XMPPServer.getInstance().getServerInfo().getXMPPDomain();
-        Session session = SessionManager.getInstance().getComponentSession(domain);
-        if (session != null) {
-            Log.debug( "Closing session for external component '{}' as the domain is being blocked. Affected session: {}", domain, session );
-            session.markNonResumable();
-            session.close();
+        for (ComponentSession session : SessionManager.getInstance().getComponentSessions()) {
+            if (domain.equals(session.getAddress().getDomain()) || session.getExternalComponent().getSubdomains().contains(domain)) {
+                Log.debug( "Closing session for external component '{}' as the domain is being blocked. Affected session: {}", domain, session );
+                session.markNonResumable();
+                session.close();
+            }
         }
     }
 

@@ -78,6 +78,25 @@ public class PubSubEngine
      * <code>null</code> when it completes.
      */
     public Future<?> process(final PubSubService service, final IQ iq) {
+        return process(service, iq, false);
+    }
+
+    /**
+     * Handles IQ packets sent to the pubsub service. Requests of disco#info and disco#items
+     * are not being handled by the engine. Instead the service itself should handle disco packets.
+     *
+     * @param service the PubSub service this action is to be performed for.
+     * @param iq      the IQ packet sent to the pubsub service.
+     * @param presenceBasedOrigin true when this IQ was generated internally, in response to a presence
+     *        (sub)subscription event (eg: XEP-0163 PEP), rather than sent by the subscriber itself. This is only
+     *        relevant to (and used by) subscription requests.
+     * @return <code>null</code> if the IQ packet was not handled by the engine, otherwise a {@link Future} that
+     * indicates when processing is complete. Processing will be carried out asynchronously if there is the possibility
+     * of sending a disco#info to a remote server, which could block for up to 60 seconds. If processing is carried out
+     * synchronously, the returned future completes immediately. Note that the returned future will only return
+     * <code>null</code> when it completes.
+     */
+    public Future<?> process(final PubSubService service, final IQ iq, final boolean presenceBasedOrigin) {
         // Ignore IQs of type ERROR or RESULT
         if (IQ.Type.error == iq.getType() || IQ.Type.result == iq.getType()) {
             return new ImmediateFuture<>();
@@ -99,7 +118,7 @@ public class PubSubEngine
             action = childElement.element("subscribe");
             if (action != null) {
                 // Entity subscribes to a node
-                return subscribeNode(service, iq, childElement, action);
+                return subscribeNode(service, iq, childElement, action, presenceBasedOrigin);
             }
             action = childElement.element("options");
             if (action != null) {
@@ -684,7 +703,7 @@ public class PubSubEngine
         leafNode.deleteItems(items);
     }
 
-    private Future<?> subscribeNode(final PubSubService service, final IQ iq, final Element childElement, Element subscribeElement) {
+    private Future<?> subscribeNode(final PubSubService service, final IQ iq, final Element childElement, Element subscribeElement, final boolean presenceBasedOrigin) {
         String nodeID = subscribeElement.attributeValue("node");
         final Node node;
         if (nodeID == null) {
@@ -711,7 +730,15 @@ public class PubSubEngine
         }
         // Check if sender and subscriber JIDs match or if a valid "trusted proxy" is being used
         final JID from = iq.getFrom();
-        final JID subscriberJID = new JID(subscribeElement.attributeValue("jid"));
+        final String jidAttribute = subscribeElement.attributeValue("jid");
+        if (jidAttribute == null) {
+            // No JID was specified so return an error indicating that jid is required
+            Element pubsubError = DocumentHelper.createElement(
+                    QName.get("jid-required", "http://jabber.org/protocol/pubsub#errors"));
+            sendErrorPacket(iq, PacketError.Condition.bad_request, pubsubError);
+            return new ImmediateFuture<>();
+        }
+        final JID subscriberJID = new JID(jidAttribute);
         if (!from.toBareJID().equals(subscriberJID.toBareJID()) && !service.isServiceAdmin(from)) {
             // JIDs do not match and requestor is not a service admin so return an error
             Element pubsubError = DocumentHelper.createElement(
@@ -730,10 +757,10 @@ public class PubSubEngine
         }
 
         // Complete this asynchronously, as UserManager::isRegisteredUser(JID) blocks, waiting for a result which may come in on this thread
-        return TaskEngine.getInstance().submit(() -> subscribeNodeAsync(iq, subscriberJID, node, owner, service, from, childElement, accessModel));
+        return TaskEngine.getInstance().submit(() -> subscribeNodeAsync(iq, subscriberJID, node, owner, service, from, childElement, accessModel, presenceBasedOrigin));
     }
 
-    private void subscribeNodeAsync(final IQ iq, final JID subscriberJID, final Node node, final JID owner, final PubSubService service, final JID from, final Element childElement, final AccessModel accessModel) {
+    private void subscribeNodeAsync(final IQ iq, final JID subscriberJID, final Node node, final JID owner, final PubSubService service, final JID from, final Element childElement, final AccessModel accessModel, final boolean presenceBasedOrigin) {
 
         // Check if the subscriber is an anonymous user.
         if (SessionManager.getInstance().isAnonymousClientSession(subscriberJID)) {
@@ -768,7 +795,7 @@ public class PubSubEngine
         }
 
         // Attempt to create a subscription and an affiliation, assuming none exist or duplicates are permissible.
-        node.createSubscription(iq, owner, subscriberJID, accessModel.isAuthorizationRequired(), optionsForm);
+        node.createSubscription(iq, owner, subscriberJID, accessModel.isAuthorizationRequired(), optionsForm, presenceBasedOrigin);
     }
 
     private void unsubscribeNode(PubSubService service, IQ iq, Element unsubscribeElement) {
@@ -1037,7 +1064,13 @@ public class PubSubEngine
         }
         else
         {
-            subscriptions.addAll(service.getNode(nodeID).getSubscriptions(owner));
+            Node node = service.getNode(nodeID);
+            if (node == null) {
+                // Node does not exist. Return item-not-found error
+                sendErrorPacket(iq, PacketError.Condition.item_not_found, null);
+                return;
+            }
+            subscriptions.addAll(node.getSubscriptions(owner));
         }
         // Create reply to send
         IQ reply = IQ.createResultIQ(iq);
@@ -1079,22 +1112,23 @@ public class PubSubEngine
         IQ reply = IQ.createResultIQ(iq);
         Element replyChildElement = childElement.createCopy();
         reply.setChildElement(replyChildElement);
-        if (affiliations.isEmpty()) {
-            // User does not have any affiliation or subscription with the pubsub service
-            reply.setError(PacketError.Condition.item_not_found);
-        }
-        else {
-            Element affiliationsElement = replyChildElement.element("affiliations");
-            // Add information about affiliations without subscriptions
-            for (NodeAffiliate affiliate : affiliations) {
-                Element affiliateElement = affiliationsElement.addElement("affiliation");
-                // Do not include the node id when node is the root collection node
-                if (!affiliate.getNode().isRootCollectionNode()) {
-                    affiliateElement.addAttribute("node", affiliate.getNode().getUniqueIdentifier().getNodeId());
-                }
-                affiliateElement.addAttribute("jid", affiliate.getJID().toString());
-                affiliateElement.addAttribute("affiliation", affiliate.getAffiliation().name());
+        // XEP-0060 section 5.7.2: when the requester has no affiliations, return a result IQ with an empty
+        // <affiliations/> element, rather than an error.
+        Element affiliationsElement = replyChildElement.element("affiliations");
+        // The reply's <affiliations/> element was copied from the request, which could have included one or more
+        // child elements of its own (for example: a client erroneously including an <affiliation/> element). Clear
+        // these out, so that the response only ever contains the affiliations that are actually stored for the
+        // requester, rather than retaining any unexpected content taken over from the request.
+        affiliationsElement.clearContent();
+        // Add information about affiliations without subscriptions
+        for (NodeAffiliate affiliate : affiliations) {
+            Element affiliateElement = affiliationsElement.addElement("affiliation");
+            // Do not include the node id when node is the root collection node
+            if (!affiliate.getNode().isRootCollectionNode()) {
+                affiliateElement.addAttribute("node", affiliate.getNode().getUniqueIdentifier().getNodeId());
             }
+            affiliateElement.addAttribute("jid", affiliate.getJID().toString());
+            affiliateElement.addAttribute("affiliation", affiliate.getAffiliation().name());
         }
         // Send reply
         router.route(reply);
@@ -1538,7 +1572,9 @@ public class PubSubEngine
         String nodeID = deleteElement.attributeValue("node");
         if (nodeID == null) {
             // NodeID was not provided. Return bad-request error
-            sendErrorPacket(iq, PacketError.Condition.bad_request, null);
+            Element pubsubError = DocumentHelper.createElement(
+                    QName.get("nodeid-required", "http://jabber.org/protocol/pubsub#errors"));
+            sendErrorPacket(iq, PacketError.Condition.bad_request, pubsubError);
             return;
         }
         Node node = service.getNode(nodeID);

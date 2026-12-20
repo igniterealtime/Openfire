@@ -43,8 +43,12 @@ import org.xmpp.packet.Message;
 import org.xmpp.packet.Packet;
 import org.xmpp.packet.PacketExtension;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -102,6 +106,17 @@ public class PEPService implements PubSubService, Cacheable {
      * connected resource and value is show value of the last received presence.
      */
     private final Map<JID, Map<JID, String>> barePresences = new ConcurrentHashMap<>();
+
+    /**
+     * Bare JIDs of entities whose subscription to this service's root collection node was created implicitly, as a
+     * result of a presence subscription (roster relationship) with the owner of this service, rather than through an
+     * explicit PubSub 'subscribe' request. As these subscriptions are ephemeral (they're tied to the lifecycle of the
+     * presence subscription, rather than being a deliberate, persistent request for notifications) notifications sent
+     * to them are subject to the 'interested resources' (XEP-0115 CAPS '+notify') filtering defined in XEP-0163.
+     * Entities that are not in this set are assumed to have an explicit subscription, for which such filtering does
+     * not apply.
+     */
+    private final Set<JID> presenceBasedSubscribers = ConcurrentHashMap.newKeySet();
 
     /**
      * Manager that keeps the list of ad-hoc commands and processing command
@@ -179,6 +194,7 @@ public class PEPService implements PubSubService, Cacheable {
         final Node rootNode = getNode(this.serviceOwner.toString());
         if (rootNode instanceof CollectionNode) {
             rootCollectionNode = (CollectionNode) rootNode;
+            migrateLegacyPresenceBasedSubscriptions();
             return;
         }
 
@@ -191,6 +207,73 @@ public class PEPService implements PubSubService, Cacheable {
 
         // Add the creator as the node owner
         rootCollectionNode.addOwner(this.serviceOwner);
+    }
+
+    /**
+     * Re-derives presence-based status for root collection node subscriptions that were loaded from the database,
+     * but that are indistinguishable, by themselves, from genuine, explicit subscriptions.
+     *
+     * {@link NodeSubscription#isPresenceBased()} is a purely in-memory flag: it is deliberately never persisted
+     * (presence-based subscriptions, being ephemeral, are not expected to be saved to the database at all), so a
+     * subscription that is loaded from the database always starts out with that flag unset, regardless of how it
+     * was originally created. For most subscriptions, this is not a problem, as {@link #markPresenceBasedSubscriber(JID)}
+     * is invoked again whenever a presence subscription is (re)established. However, subscriptions that predate the
+     * introduction of this distinction (when presence-based subscriptions to the root node were still persisted)
+     * would otherwise silently and permanently lose XEP-0163 '+notify' CAPS filtering after a server restart, even
+     * though the underlying presence (roster) subscription is unchanged.
+     *
+     * This heuristically re-recognizes such a legacy subscription as presence-based when: it is the only
+     * subscription that its JID holds to the root collection node, it is of the 'items' type used by presence-based
+     * subscriptions (see {@link org.jivesoftware.openfire.pep.IQPEPHandler#createSubscriptionToPEPService}), and the
+     * owner's roster confirms that the subscriber is, in fact, subscribed to the owner's presence. Genuine explicit
+     * subscriptions are unaffected, as a roster relationship alone is not sufficient for this method to override a
+     * subscription that does not meet all of the above criteria (eg: when multiple subscriptions for the same JID
+     * exist, which can only be the case for an explicit subscription, since presence-based subscriptions are
+     * created, at most, once per JID).
+     */
+    private void migrateLegacyPresenceBasedSubscriptions() {
+        try {
+            final Roster roster = XMPPServer.getInstance().getRosterManager().getRoster(serviceOwner.getNode());
+
+            final Map<JID, List<NodeSubscription>> subscriptionsByJid = new LinkedHashMap<>();
+            for (final NodeSubscription subscription : rootCollectionNode.getAllSubscriptions()) {
+                subscriptionsByJid.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription);
+            }
+
+            for (final Map.Entry<JID, List<NodeSubscription>> entry : subscriptionsByJid.entrySet()) {
+                final List<NodeSubscription> subscriptions = entry.getValue();
+                if (subscriptions.size() != 1) {
+                    // More than one subscription for the same JID can only occur for an explicit subscription (a
+                    // presence-based subscription is created, at most, once per JID). Leave as-is.
+                    continue;
+                }
+
+                final NodeSubscription subscription = subscriptions.get(0);
+                if (subscription.isPresenceBased() || subscription.getType() != NodeSubscription.Type.items) {
+                    continue;
+                }
+
+                final JID subscriberJID = entry.getKey();
+                try {
+                    final RosterItem rosterItem = roster.getRosterItem(subscriberJID);
+                    if (rosterItem.getSubStatus() == RosterItem.SUB_BOTH || rosterItem.getSubStatus() == RosterItem.SUB_FROM) {
+                        Log.debug("Recognizing legacy root subscription of '{}' to PEP service '{}' as presence-based, based on the owner's roster.", subscriberJID, serviceOwner);
+                        subscription.markPresenceBased();
+                        markPresenceBasedSubscriber(subscriberJID);
+                    }
+                } catch (UserNotFoundException e) {
+                    // This subscriber is not (or no longer) on the owner's roster. Leave this subscription as-is:
+                    // it will be recognized as explicit, which is the safer assumption, and avoids spuriously
+                    // filtering notifications to an entity whose roster relationship is unclear. Other subscribers
+                    // are unaffected, and continue to be evaluated below.
+                    Log.debug("Could not determine roster subscription status of '{}' with respect to PEP service '{}'. Leaving its root subscription as-is.", subscriberJID, serviceOwner);
+                }
+            }
+        } catch (UserNotFoundException e) {
+            // The owner's roster itself could not be found. Leave all subscriptions as-is: they will be recognized
+            // as explicit, which is the safer assumption.
+            Log.debug("Could not migrate legacy presence-based subscriptions for PEP service '{}': unable to load the owner's roster.", serviceOwner, e);
+        }
     }
 
     @Override
@@ -308,6 +391,63 @@ public class PEPService implements PubSubService, Cacheable {
         PubSubEngine.presenceSubscriptionRequired(this, node, user);
     }
 
+    /**
+     * Records that the subscription of the provided (bare) JID to this service's root collection node was (or is
+     * about to be) created implicitly, as a result of a presence subscription with the owner of this service.
+     * Notifications sent to such a JID are subject to XEP-0163 '+notify' CAPS filtering.
+     *
+     * @param subscriber the (bare) JID of the subscriber.
+     */
+    public void markPresenceBasedSubscriber(JID subscriber) {
+        presenceBasedSubscribers.add(subscriber.asBareJID());
+    }
+
+    /**
+     * Removes the record (if any) that marks the subscription of the provided (bare) JID as being presence-based.
+     *
+     * @param subscriber the (bare) JID of the subscriber.
+     */
+    public void unmarkPresenceBasedSubscriber(JID subscriber) {
+        presenceBasedSubscribers.remove(subscriber.asBareJID());
+    }
+
+    /**
+     * Checks if the subscription of the provided (bare) JID to this service's root collection node was created
+     * implicitly, as a result of a presence subscription with the owner of this service (rather than through an
+     * explicit PubSub 'subscribe' request).
+     *
+     * @param subscriber the JID (bare or full) of the subscriber.
+     * @return true when the subscription is presence-based (and thus subject to '+notify' CAPS filtering).
+     */
+    @Override
+    public boolean isPresenceBasedSubscriber(JID subscriber) {
+        return presenceBasedSubscribers.contains(subscriber.asBareJID());
+    }
+
+    /**
+     * Determines whether XEP-0163 section 4.3 '+notify' CAPS filtering is to be applied to notifications sent to
+     * the provided JID. Filtering only applies to subscriptions that were created implicitly, as a result of a
+     * presence subscription. It must never be applied to explicit subscriptions (those created through an actual
+     * PubSub 'subscribe' request), even when the same (bare) JID also happens to have an implicit subscription.
+     *
+     * Each {@link NodeSubscription} is tagged with whether it is presence-based or explicit (see
+     * {@link NodeSubscription#isPresenceBased()}), so filtering is applied only when all of the subscriptions that
+     * the JID holds to the root collection node are presence-based. When the JID does not (yet) have any
+     * subscription to the root collection node (for example: this method is invoked before the presence-based
+     * subscription has been created), this falls back to the legacy bare-JID flag maintained by
+     * {@link #markPresenceBasedSubscriber(JID)}.
+     *
+     * @param subscriber the JID for which to determine whether '+notify' filtering applies.
+     * @return true when filtering is to be applied.
+     */
+    public boolean appliesNotifyFiltering(JID subscriber) {
+        final Collection<NodeSubscription> subscriptions = rootCollectionNode.getSubscriptionsByJID(subscriber);
+        if (subscriptions.isEmpty()) {
+            return isPresenceBasedSubscriber(subscriber);
+        }
+        return subscriptions.stream().allMatch(NodeSubscription::isPresenceBased);
+    }
+
     @Override
     public void send(Packet packet) {
         router.route(packet);
@@ -328,6 +468,14 @@ public class PEPService implements PubSubService, Cacheable {
 
     @Override
     public void sendNotification(Node node, Message orig, JID recipientJID) {
+        // No caller-provided information about the nature of the subscription(s) behind this recipient is
+        // available, so fall back to looking up whether this (bare) JID is currently known to only have a
+        // presence-based (implicit) subscription.
+        sendNotification(node, orig, recipientJID, appliesNotifyFiltering(recipientJID));
+    }
+
+    @Override
+    public void sendNotification(Node node, Message orig, JID recipientJID, boolean applyNotifyFiltering) {
         Log.trace( "Recipient '{}' is an intended recipient of service '{}' sending a notification for node '{}': {}", recipientJID, this.getServiceID(), node.getUniqueIdentifier().getNodeId(), orig.toXML() );
 
         final boolean recipientIsOwner = serviceOwner.asBareJID().equals(recipientJID.asBareJID());
@@ -400,14 +548,19 @@ public class PEPService implements PubSubService, Cacheable {
                     itemID = itemElement.attributeValue("id");
                 }
 
-                // Check if the recipientFullJID is interested in notifications for this node.
+                // Check if the recipientFullJID is interested in notifications for this node, but only for
+                // subscriptions that were created implicitly (as a result of a presence subscription), as those
+                // are the only ones that XEP-0163 '+notify' CAPS filtering applies to. Explicit subscriptions
+                // (created through an actual PubSub 'subscribe' request) are not filtered this way.
                 // If the recipient has not yet requested any notification filtering, continue and send
                 // the notification.
-                EntityCapabilities entityCaps = entityCapsManager.getEntityCapabilities(deliveryAddress);
-                if (entityCaps != null) {
-                    if (!entityCaps.containsFeature(nodeID + "+notify")) {
-                        Log.trace( "Recipient '{}': Not sending notification to address '{}' that does not have CAPS {}+notify", recipientJID, deliveryAddress, nodeID );
-                        continue;
+                if (applyNotifyFiltering) {
+                    EntityCapabilities entityCaps = entityCapsManager.getEntityCapabilities(deliveryAddress);
+                    if (entityCaps != null) {
+                        if (!entityCaps.containsFeature(nodeID + "+notify")) {
+                            Log.trace( "Recipient '{}': Not sending notification to address '{}' that does not have CAPS {}+notify", recipientJID, deliveryAddress, nodeID );
+                            continue;
+                        }
                     }
                 }
 
@@ -493,6 +646,20 @@ public class PEPService implements PubSubService, Cacheable {
     }
 
     /**
+     * Sends an event notification for the last published item of each leaf node under the root collection node to
+     * a subscriber that just created a new subscription. Unlike {@link #sendLastPublishedItems(JID, Set)}, this
+     * does not look up (and depend on) any other subscriptions that the recipient might have to this service: as
+     * this is invoked right after a single, new subscription has been created, the filtering decision (eg: XEP-0163
+     * '+notify' CAPS filtering, which applies only to presence-based subscriptions) can be based entirely on that
+     * one new subscription.
+     *
+     * @param newSubscription the subscription that was just created.
+     */
+    public void sendLastPublishedItems(NodeSubscription newSubscription) {
+        sendLastPublishedItems(newSubscription.getJID(), Collections.singletonList(newSubscription), null);
+    }
+
+    /**
      * Sends an event notification for the last published item of each leaf node under the
      * root collection node to the recipient JID. If the recipient is not the owner of this service,
      * has no subscription to the root collection node, has not yet been authorized, or is pending to be
@@ -518,6 +685,21 @@ public class PEPService implements PubSubService, Cacheable {
             return;
         }
 
+        sendLastPublishedItems(recipientJID, subscriptions, nodeIdFilter);
+    }
+
+    /**
+     * Sends an event notification for the last published item of each leaf node under the root collection node to
+     * the recipient JID, using the provided collection of subscriptions (of that recipient) to determine both which
+     * published items can be sent, as well as whether '+notify' CAPS filtering is to be applied. The collection of
+     * subscriptions is expected to be built (and, where relevant, be subject to filtering) by the caller, before any
+     * duplicate JIDs amongst the subscriptions get collapsed.
+     *
+     * @param recipientJID the recipient that is to receive the last published item notifications.
+     * @param subscriptions the subscriptions of the recipient to this service's root collection node (can be empty, when the recipient is the service owner).
+     * @param nodeIdFilter An optional filter of nodes to process (only IDs that are included in the filter are processed).
+     */
+    private void sendLastPublishedItems(JID recipientJID, Collection<NodeSubscription> subscriptions, Set<String> nodeIdFilter) {
         // Send the last published item of each leaf node to the recipient.
         for (Node leafNode : rootCollectionNode.getNodes()) {
             if ( nodeIdFilter != null && !nodeIdFilter.contains( leafNode.getUniqueIdentifier().getNodeId() ) ) {
@@ -556,13 +738,20 @@ public class PEPService implements PubSubService, Cacheable {
                 // Because of the 'subscriptions is empty' check above, recipient _must_ be an owner.
                 this.sendNotification(leafNode, notification, recipientJID);
             } else {
-                // Send the event notification to the subscriber
-                final HashSet<JID> notifiedJids = new HashSet<>(); // XEP-0060 section 6.1.6: When the pubsub service generates event notifications, it SHOULD send only one event notification to an entity that has multiple subscriptions.
+                // Group the subscriptions by JID (XEP-0060 section 6.1.6: only one event notification should be
+                // sent to an entity that has multiple subscriptions), determining per group of subscriptions for
+                // the same JID whether '+notify' CAPS filtering is to be applied, before the JIDs get collapsed.
+                final Map<JID, List<NodeSubscription>> subscriptionsByJid = new LinkedHashMap<>();
                 for (final NodeSubscription subscription : subscriptions) {
-                    final JID notifiedJid = subscription.getJID();
-                    if (notifiedJids.add(notifiedJid)) {
-                        this.sendNotification(subscription.getNode(), notification, notifiedJid);
-                    }
+                    subscriptionsByJid.computeIfAbsent(subscription.getJID(), k -> new ArrayList<>()).add(subscription);
+                }
+                for (final Map.Entry<JID, List<NodeSubscription>> entry : subscriptionsByJid.entrySet()) {
+                    final JID notifiedJid = entry.getKey();
+                    // Determine, from the subscriptions themselves, whether '+notify' CAPS filtering is to be
+                    // applied, rather than re-deriving the answer by looking up (other) subscriptions of the root
+                    // node for the same JID.
+                    final boolean applyNotifyFiltering = entry.getValue().stream().allMatch(NodeSubscription::isPresenceBased);
+                    this.sendNotification(entry.getValue().get(0).getNode(), notification, notifiedJid, applyNotifyFiltering);
                 }
             }
         }

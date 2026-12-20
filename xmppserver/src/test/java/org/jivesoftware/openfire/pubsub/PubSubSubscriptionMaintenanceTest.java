@@ -21,7 +21,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
-import java.lang.reflect.Method;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -38,14 +37,19 @@ import static org.mockito.Mockito.mockStatic;
 /**
  * Tests cleanup paging against an HSQLDB database.
  *
- * @author Copilot
+ * @author Daryl Herzmann
  */
 class PubSubSubscriptionMaintenanceTest
 {
+    /**
+     * Verifies that cleanup on HSQLDB pages past the first page, keeps one subscription per node, and leaves excluded
+     * services alone.
+     */
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     void cleansMultiplePagesOnHsqldbWithoutDeletingSurvivorsOrExcludedServices(final boolean excludeService) throws Exception
     {
+        // Setup test fixture.
         final String url = "jdbc:hsqldb:mem:" + UUID.randomUUID();
         final String service = "s".repeat(100);
         final String firstNode = "n".repeat(99) + "a";
@@ -100,11 +104,11 @@ class PubSubSubscriptionMaintenanceTest
                         return invocation.callRealMethod();
                 }
             })) {
-                final Method cleanup = PubSubSubscriptionMaintenance.class.getDeclaredMethod("runCleanup");
-                cleanup.setAccessible(true);
-                cleanup.invoke(maintenance);
+                // Execute system under test.
+                maintenance.runCleanup();
             }
 
+            // Verify result.
             final PubSubSubscriptionMaintenance.Progress progress = maintenance.getProgress();
             assertEquals(PubSubSubscriptionMaintenance.Phase.COMPLETED, progress.getPhase(),
                 "Cleanup must complete on HSQLDB: " + progress.getError());
@@ -133,17 +137,23 @@ class PubSubSubscriptionMaintenanceTest
         }
     }
 
+    /**
+     * Verifies that databases other than HSQLDB keep the paging predicates without casts.
+     */
     @Test
-    void preservesPagingPredicatesForOtherDatabases() throws Exception
+    void preservesPagingPredicatesForOtherDatabases()
     {
+        // Setup test fixture.
         final PubSubSubscriptionMaintenance maintenance = new PubSubSubscriptionMaintenance(List.of());
-        final Method buildPageSql = PubSubSubscriptionMaintenance.class.getDeclaredMethod("buildPageSql", boolean.class, boolean.class);
-        buildPageSql.setAccessible(true);
         try (MockedStatic<DbConnectionManager> db = mockStatic(DbConnectionManager.class)) {
             db.when(DbConnectionManager::getDatabaseType).thenReturn(DbConnectionManager.DatabaseType.postgresql);
             db.when(DbConnectionManager::getResultSetLimitKeyword).thenReturn(DbConnectionManager.ResultSetLimitKeyword.LIMIT);
-            final String tupleSql = (String) buildPageSql.invoke(maintenance, false, true);
-            final String portableSql = (String) buildPageSql.invoke(maintenance, false, false);
+
+            // Execute system under test.
+            final String tupleSql = maintenance.buildPageSql(false, true);
+            final String portableSql = maintenance.buildPageSql(false, false);
+
+            // Verify result.
             assertTrue(tupleSql.contains("(serviceID, nodeID, id) > (?, ?, ?)"),
                 "Other tuple-capable databases must retain the uncast predicate");
             assertTrue(portableSql.contains("serviceID > ? OR (serviceID = ? AND nodeID > ?)"),

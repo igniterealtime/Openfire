@@ -16,6 +16,7 @@
 
 package org.jivesoftware.openfire.pubsub;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.jivesoftware.database.DbConnectionManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -252,8 +253,11 @@ public class PubSubSubscriptionMaintenance
         "((serviceID, nodeID, id) > (?, ?, ?))";
 
     /**
-     * HSQLDB needs explicit types for parameters in a row-value comparison. These lengths match the primary key columns.
+     * HSQLDB variant of {@link #PAGE_KEY_AFTER_ROWVALUE}, with each parameter cast to the type of its primary-key column.
+     * Parameters, in order: serviceID, nodeID, id.
      */
+    // OF-3527: HSQLDB refuses to prepare a row-value comparison with untyped parameters. MySQL does not accept VARCHAR
+    // as a cast target, so the casts cannot go into the shared form.
     private static final String PAGE_KEY_AFTER_ROWVALUE_HSQLDB =
         "((serviceID, nodeID, id) > (CAST(? AS VARCHAR(100)), CAST(? AS VARCHAR(100)), CAST(? AS VARCHAR(100))))";
 
@@ -480,7 +484,8 @@ public class PubSubSubscriptionMaintenance
      * The background cleanup routine. Collects the ids to remove, then deletes them in bounded, individually-committed
      * batches, updating progress throughout.
      */
-    private void runCleanup()
+    @VisibleForTesting
+    void runCleanup()
     {
         Log.info("Starting cleanup of redundant pubsub subscription rows.");
         try {
@@ -598,6 +603,7 @@ public class PubSubSubscriptionMaintenance
             con = DbConnectionManager.getConnection();
 
             // OF-3338: HSQLDB 2.7.4 seems to suffer from an optimizer/index traversal bug that is circumvented by using tuple-comparison.
+            // OF-3527: on HSQLDB, that tuple comparison needs typed parameters (see PAGE_KEY_AFTER_ROWVALUE_HSQLDB).
             final boolean useRowValue = DbConnectionManager.isRowValueComparisonSupported();
             final String sql = buildPageSql(first, useRowValue);
 
@@ -651,7 +657,8 @@ public class PubSubSubscriptionMaintenance
      * @return the SQL for one page.
      */
     @Nonnull
-    private String buildPageSql(final boolean first, final boolean useRowValue)
+    @VisibleForTesting
+    String buildPageSql(final boolean first, final boolean useRowValue)
     {
         final StringBuilder where = new StringBuilder();
         final String exclusion = serviceExclusionClause("WHERE", "serviceID");

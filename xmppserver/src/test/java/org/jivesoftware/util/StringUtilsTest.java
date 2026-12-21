@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,6 +17,7 @@ package org.jivesoftware.util;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.xmpp.packet.JID;
 
 import java.time.Duration;
 import java.util.Arrays;
@@ -152,5 +153,16 @@ public class StringUtilsTest {
     @Test
     public void escapedSpacesDoNotBreakUpTokens() {
         assertEquals(List.of("three four"), StringUtils.shellSplit("three\\ four"));
+    }
+
+    @Test
+    public void isAddressOfComparesNormalizedAddresses() {
+        final JID room = new JID("room@conference.example.org");
+        assertTrue(StringUtils.isAddressOf("room@conference.example.org", room), "The address of the room should match.");
+        assertTrue(StringUtils.isAddressOf("Room@Conference.Example.org", room), "A different spelling of the address of the room should match.");
+        assertFalse(StringUtils.isAddressOf("room@conference.example.org/alice", room), "The address of an occupant should not match.");
+        assertFalse(StringUtils.isAddressOf("alice@example.org", room), "The address of another entity should not match.");
+        assertFalse(StringUtils.isAddressOf("invalid@@jid", room), "An invalid address should not match.");
+        assertFalse(StringUtils.isAddressOf(null, room), "A missing address should not match.");
     }
 }

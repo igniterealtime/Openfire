@@ -211,7 +211,9 @@ public class IQAdminHandler {
                     for (MUCOccupant role : room.getModerators()) {
                         metaData = result.addElement("item", "http://jabber.org/protocol/muc#admin");
                         metaData.addAttribute("role", "moderator");
-                        metaData.addAttribute("jid", role.getUserAddress().toString());
+                        if (!role.isFmucAddressWithheld()) { // An FMUC node withheld this occupant's address (XEP-0289).
+                            metaData.addAttribute("jid", role.getUserAddress().toString());
+                        }
                         metaData.addAttribute("nick", role.getNickname());
                         metaData.addAttribute("affiliation", role.getAffiliation().toString());
                     }
@@ -223,7 +225,9 @@ public class IQAdminHandler {
                     for (MUCOccupant role : room.getParticipants()) {
                         metaData = result.addElement("item", "http://jabber.org/protocol/muc#admin");
                         metaData.addAttribute("role", "participant");
-                        metaData.addAttribute("jid", role.getUserAddress().toString());
+                        if (!role.isFmucAddressWithheld()) { // An FMUC node withheld this occupant's address (XEP-0289).
+                            metaData.addAttribute("jid", role.getUserAddress().toString());
+                        }
                         metaData.addAttribute("nick", role.getNickname());
                         metaData.addAttribute("affiliation", role.getAffiliation().toString());
                     }
@@ -306,6 +310,12 @@ public class IQAdminHandler {
                     }
 
                     for (JID jid : jids) {
+                        // The role of an occupant known through another node of a federated room (XEP-0289) is
+                        // governed by that node: a request to change it is refused (R40). A kick is sent to that node,
+                        // which decides whether its user leaves it, or refused when it cannot be sent (R88).
+                        if (!hasAffiliation && !"none".equals(target) && room.isKnownOnlyThroughFmuc(jid)) {
+                            throw new NotAllowedException();
+                        }
                         switch (target) {
                             case "moderator":
                                 // Add the user as a moderator of the room based on the full JID

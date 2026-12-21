@@ -1,0 +1,74 @@
+/*
+ * Copyright (C) 2026 Ignite Realtime Foundation. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jivesoftware.openfire.muc.spi;
+
+import org.xmpp.packet.JID;
+
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * What the coordinator of a group chat service keeps for one room on this server only, beside the room's federation
+ * state: when an end notice was last sent to each room that is not
+ * federated with it, whether two warnings were logged, and what was last written of its high-water mark. None of it is federation state: it is not shared, and
+ * losing it costs at most a repeated notice or log line.
+ *
+ * The FMUC handlers that the coordinator builds for the room, one for each call, all use the same instance.
+ *
+ * @author Matthew Vivian
+ */
+final class FMUCRoomLocalState
+{
+    /**
+     * Until when no further end notice is sent to each room, after one was sent in answer to a stanza or a ping from a
+     * room with which this room is not federated (R48, R60). Only permitted rooms and the outbound peer are answered, so this holds few entries.
+     * Used while holding the lock of the room.
+     */
+    final Map<JID, Instant> strayEndNoticeUntil = new HashMap<>();
+
+    /**
+     * Whether it has been logged that the room does not federate because its stored outbound mode is primary-replica.
+     */
+    volatile boolean primaryReplicaLogged;
+
+    /**
+     * Whether it has been logged, since clustering last started to keep the room from federating, that it does (R81).
+     * Cleared whenever the room is seen not to be kept off by clustering, so that the warning is logged once each time
+     * this takes effect.
+     */
+    volatile boolean clusteringWarned;
+
+    /**
+     * Whether it has been logged that the room has federation on and permits no room to join it (R3). Cleared whenever
+     * the room is seen to have a permitted room, or to have federation off, so that the warning is logged once each
+     * time the room starts in that state.
+     */
+    volatile boolean noPermittedRoomsWarned;
+
+    /**
+     * The phase of the federation with the outbound peer when the room's high-water mark was last considered for
+     * writing, or null when there was no such federation. The mark is written only when this phase changes (R64).
+     * Used while holding the lock of the room.
+     */
+    FMUCFederation.Phase highWaterMarkPhase;
+
+    /**
+     * The high-water mark that was last written for the room, or read back after a restart, or null when none is
+     * known. Used while holding the lock of the room.
+     */
+    Instant storedHighWaterMark;
+}

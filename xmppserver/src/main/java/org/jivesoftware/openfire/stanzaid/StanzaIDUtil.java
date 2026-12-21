@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019-2022 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2019-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ package org.jivesoftware.openfire.stanzaid;
 import org.dom4j.Element;
 import org.dom4j.QName;
 import org.jivesoftware.util.JiveGlobals;
+import org.jivesoftware.util.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.*;
@@ -89,7 +90,8 @@ public class StanzaIDUtil
         while (existingElementIterator.hasNext()) {
             final Element element = existingElementIterator.next();
 
-            if (self.toString().equals( element.attributeValue( "by" ) ) ) {
+            // Look up by QName, as a plain string would also match an attribute in another namespace.
+            if (StringUtils.isAddressOf( element.attributeValue( QName.get( "by" ) ), self ) ) {
                 existingElementIterator.remove();
                 removed++;
             }
@@ -141,7 +143,7 @@ public class StanzaIDUtil
 
         for ( final Element sid : sids )
         {
-            if ( by.equals( sid.attributeValue( "by" ) ) )
+            if ( by.equals( sid.attributeValue( QName.get( "by" ) ) ) )
             {
                 final String result = sid.attributeValue( "id" );
                 if ( result != null && !result.isEmpty() )

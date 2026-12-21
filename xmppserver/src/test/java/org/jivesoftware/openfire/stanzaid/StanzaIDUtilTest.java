@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2019-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -205,5 +205,48 @@ public class StanzaIDUtilTest
 
         // Verify results.
         assertEquals( expected, result );
+    }
+
+    /**
+     * Test if {@link StanzaIDUtil#ensureUniqueAndStableStanzaID(Packet, JID)} overwrites a stanza-id
+     * element when its 'by' value is a different spelling of the same address, and does not fail on
+     * an invalid one.
+     */
+    @Test
+    public void testOverwriteStanzaIDElementNormalizedAddress() throws Exception
+    {
+        // Setup fixture.
+        final Packet input = new Message();
+        final JID self = new JID( "room@conference.example.org" );
+        input.getElement().addElement( "stanza-id", "urn:xmpp:sid:0" ).addAttribute( "by", "Room@Conference.Example.org" ).addAttribute( "id", "forged" );
+        input.getElement().addElement( "stanza-id", "urn:xmpp:sid:0" ).addAttribute( QName.get( "by", "p", "urn:example:other" ), "someoneelse" ).addAttribute( QName.get( "by" ), self.toString() ).addAttribute( "id", "forged" );
+        input.getElement().addElement( "stanza-id", "urn:xmpp:sid:0" ).addAttribute( "by", "invalid@@jid" ).addAttribute( "id", "other" );
+
+        // Execute system under test.
+        final Packet result = StanzaIDUtil.ensureUniqueAndStableStanzaID( input, self );
+
+        // Verify results.
+        final List<Element> elements = result.getElement().elements( QName.get( "stanza-id", "urn:xmpp:sid:0" ) );
+        assertEquals( List.of( "invalid@@jid", self.toString() ), elements.stream().map( element -> element.attributeValue( "by" ) ).toList(), "Stanza IDs claiming to be from the room (in any spelling of its address) should be replaced by a single new one, while others should be retained." );
+    }
+
+    /**
+     * Test if {@link StanzaIDUtil#findFirstUniqueAndStableStanzaID(Packet, String)} ignores a 'by' attribute in another
+     * namespace, which {@link StanzaIDUtil#ensureUniqueAndStableStanzaID(Packet, JID)} does not remove.
+     */
+    @Test
+    public void testParseIgnoresByAttributeInOtherNamespace() throws Exception
+    {
+        // Setup fixture.
+        final Packet input = new Message();
+        final JID self = new JID( "room@conference.example.org" );
+        input.getElement().addElement( "stanza-id", "urn:xmpp:sid:0" ).addAttribute( QName.get( "by", "p", "urn:example:other" ), self.toString() ).addAttribute( QName.get( "by" ), "someoneelse" ).addAttribute( "id", "forged" );
+
+        // Execute system under test.
+        final String result = StanzaIDUtil.findFirstUniqueAndStableStanzaID( StanzaIDUtil.ensureUniqueAndStableStanzaID( input, self ), self.toString() );
+
+        // Verify results.
+        assertNotNull( result, "The stanza ID added by the room should be found." );
+        assertNotEquals( "forged", result, "A stanza ID whose 'by' attribute is in another namespace should not be taken for one of the room." );
     }
 }

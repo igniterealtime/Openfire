@@ -85,6 +85,35 @@ public class StanzaIDUtilTest
     }
 
     /**
+     * Test if {@link StanzaIDUtil#ensureUniqueAndStableStanzaID(Packet, JID)} overwrites all stanza-id
+     * elements when many are present with the same 'by' value.
+     */
+    @Test
+    public void testOverwriteManyStanzaIDElements() throws Exception
+    {
+        // Setup fixture.
+        final Packet input = new Message();
+        final JID self = new JID( "foobar" );
+        final String notExpected = "de305d54-75b4-431b-adb2-eb6b9e546013";
+        for ( int i = 0; i < 5000; i++ )
+        {
+            final Element toOverwrite = input.getElement().addElement( "stanza-id", "urn:xmpp:sid:0" );
+            toOverwrite.addAttribute( "by", self.toString() );
+            toOverwrite.addAttribute( "id", notExpected );
+        }
+
+        // Execute system under test.
+        final Packet result = StanzaIDUtil.ensureUniqueAndStableStanzaID( input, self );
+
+        // Verify results.
+        assertNotNull( result );
+        final List<Element> elements = result.getElement().elements( QName.get( "stanza-id", "urn:xmpp:sid:0" ) );
+        assertEquals( 1, elements.size() );
+        assertNotEquals( notExpected, elements.get( 0 ).attributeValue( "id" ) );
+        assertEquals( self.toString(), elements.get( 0 ).attributeValue( "by" ) );
+    }
+
+    /**
      * Test if {@link StanzaIDUtil#ensureUniqueAndStableStanzaID(Packet, JID)} does not overwrites
      * a stanza-id element when another is present with a different 'by' value.
      */

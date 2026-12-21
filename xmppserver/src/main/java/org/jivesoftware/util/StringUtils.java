@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -22,7 +22,10 @@ import org.dom4j.io.OutputFormat;
 import org.dom4j.io.XMLWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xmpp.packet.JID;
 
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import javax.mail.internet.AddressException;
 import javax.mail.internet.InternetAddress;
 import javax.xml.bind.DatatypeConverter;
@@ -1113,6 +1116,25 @@ public final class StringUtils {
         if (nullableString != null) {
             return nullableString.toLowerCase().contains(value.toLowerCase());
         } else {
+            return false;
+        }
+    }
+
+    /**
+     * Checks if an address is the address of the provided entity. The address is compared after normalization, so that
+     * a different spelling of the same address also matches.
+     *
+     * @param address the address to check, possibly null or invalid
+     * @param entity  the entity to match against
+     * @return {@code true} if the address is the address of the entity, otherwise {@code false}
+     */
+    public static boolean isAddressOf(@Nullable final String address, @Nonnull final JID entity) {
+        if (address == null) {
+            return false;
+        }
+        try {
+            return entity.equals(new JID(address));
+        } catch (final IllegalArgumentException e) {
             return false;
         }
     }

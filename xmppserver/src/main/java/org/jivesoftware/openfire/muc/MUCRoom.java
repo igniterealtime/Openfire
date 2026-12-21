@@ -2627,6 +2627,40 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Removes the delayed delivery information (XEP-0203) from a stanza sent by an occupant that claims to be from this
+     * room, as only the room itself may add it.
+     *
+     * @param stanza The stanza sent by an occupant, which is modified.
+     */
+    void removeDelaysClaimingToBeFromRoom(@Nonnull final Packet stanza)
+    {
+        // Element#elements returns a new list: Collection#removeIf on it does not remove the elements from the stanza.
+        final Element stanzaEl = stanza.getElement();
+        stanzaEl.elements(QName.get("delay", "urn:xmpp:delay")).stream()
+            .filter(delay -> isRoomAddress(delay.attributeValue("from")))
+            .forEach(stanzaEl::remove);
+    }
+
+    /**
+     * Checks if an address is the address of this room. The address is compared after normalization, so that
+     * variations (such as in the case of the domain) also match.
+     *
+     * @param address The address to check, possibly null or invalid.
+     * @return true if the address is the address of this room, otherwise false.
+     */
+    private boolean isRoomAddress(@Nullable final String address)
+    {
+        if (address == null) {
+            return false;
+        }
+        try {
+            return getJID().equals(new JID(address));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
      * Changes the room's subject if the occupant has enough permissions. The occupant must be
      * a moderator or the room must be configured so that anyone can change its subject, otherwise
      * a forbidden exception will be thrown.
@@ -2640,8 +2674,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             Role.moderator == actor.getRole()) {
 
             // Don't let the client dictate a timestamp as if it was set by the server.
-            final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
-            clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
+            removeDelaysClaimingToBeFromRoom(packet);
 
             // Unsure that the subject's change author is the actor.
             packet.setFrom(actor.getOccupantJID());

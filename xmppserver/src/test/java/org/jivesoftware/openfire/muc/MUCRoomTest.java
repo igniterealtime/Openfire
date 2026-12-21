@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
+import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.group.ConcurrentGroupList;
 import org.jivesoftware.openfire.group.ConcurrentGroupMap;
@@ -269,6 +270,38 @@ public class MUCRoomTest {
         verify(addressee).send(toAddressee.capture());
         assertTrue(hasStatusCode(toSubject.getValue(), "110"), "The occupant that is the subject of the presence update should receive it as self-presence (status code 110).");
         assertFalse(hasStatusCode(toAddressee.getValue(), "110"), "An occupant that is addressed in the 'to' of the presence, but is not its subject, should not receive it as self-presence (status code 110).");
+    }
+
+    /**
+     * Verifies that delayed delivery information provided by an occupant that claims to be from the room is removed,
+     * while delayed delivery information from other entities is retained.
+     *
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3131">OF-3131</a>
+     */
+    @Test
+    public void testRemoveDelaysClaimingToBeFromRoom() throws Exception
+    {
+        // Setup test fixture.
+        final MUCRoom room = new MUCRoom();
+        populateField(room, "mucService", mockService);
+        populateField(room, "name", "room");
+
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setSubject("Fire burn and cauldron bubble");
+        message.addChildElement("delay", "urn:xmpp:delay").addAttribute("from", "room@conference.example.org").addAttribute("stamp", "2002-10-13T23:58:37Z");
+        message.getElement().addElement(QName.get("delay", "urn:xmpp:delay")).addAttribute("from", "Room@Conference.Example.org").addAttribute("stamp", "2002-10-14T00:00:00Z");
+        message.getElement().addElement(QName.get("delay", "urn:xmpp:delay")).addAttribute("from", "room@conference.example.org/alice").addAttribute("stamp", "2002-10-13T23:58:37Z");
+        message.getElement().addElement(QName.get("delay", "urn:xmpp:delay")).addAttribute("from", "invalid@@jid").addAttribute("stamp", "2002-10-13T23:58:37Z");
+        message.getElement().addElement(QName.get("delay", "urn:xmpp:delay")).addAttribute("from", "alice@example.org").addAttribute("stamp", "2002-10-13T23:58:37Z");
+
+        // Execute system under test.
+        room.removeDelaysClaimingToBeFromRoom(message);
+
+        // Verify result.
+        final List<Element> delays = message.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
+        assertEquals(List.of("room@conference.example.org/alice", "invalid@@jid", "alice@example.org"), delays.stream().map(delay -> delay.attributeValue("from")).toList(), "All delayed delivery information that claims to be from the room (in any spelling of its address) should be removed, while that from other entities should be retained.");
+        assertEquals("Fire burn and cauldron bubble", message.getSubject(), "The subject should be retained.");
     }
 
     /**

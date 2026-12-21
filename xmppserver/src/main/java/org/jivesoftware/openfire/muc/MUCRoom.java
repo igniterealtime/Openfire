@@ -1497,6 +1497,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
         // Send the message to all occupants
+        removeRoomOnlyElements(message);
         message.setFrom(sender.getOccupantJID());
         if (canAnyoneDiscoverJID) {
             addRealJidToMessage(message, sender);
@@ -1556,6 +1557,11 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
 
         // OF-2163: Prevent modifying the original stanza (that can be used by unrelated code, after this method returns) by making a defensive copy.
         final Packet stanza = packet.createCopy();
+        if (stanza instanceof Message) {
+            removeRoomOnlyElements((Message) stanza);
+            // Mark the message as a private message in the context of a room (XEP-0045, section 7.5).
+            ((Message) stanza).addChildElement("x", "http://jabber.org/protocol/muc#user");
+        }
         if (canAnyoneDiscoverJID && stanza instanceof Message) {
             addRealJidToMessage((Message)stanza, sender);
         }
@@ -1879,6 +1885,30 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             mucService.logConversation(this, message, senderAddress);
         }
         mucService.messageBroadcastedTo(occupants.size());
+    }
+
+    /**
+     * Removes the elements from a message sent by an occupant that only the room itself may add.
+     *
+     * The real JID of the author of a message is conveyed in a 'muc#user' element (as in archives of non-anonymous rooms,
+     * see XEP-0313) or in an 'ofrom' address (XEP-0033, see {@link #addRealJidToMessage(Message, MUCOccupant)}). If the
+     * room relayed these elements as provided by the sender, an occupant could claim to be someone else.
+     *
+     * @param message The message sent by an occupant, which is modified.
+     */
+    static void removeRoomOnlyElements(@Nonnull final Message message)
+    {
+        final Element messageEl = message.getElement();
+        messageEl.elements(QName.get("x", "http://jabber.org/protocol/muc#user"))
+            .forEach(messageEl::remove);
+        for (final Element addresses : messageEl.elements(QName.get("addresses", "http://jabber.org/protocol/address"))) {
+            addresses.elements(QName.get("address", "http://jabber.org/protocol/address")).stream()
+                .filter(address -> "ofrom".equals(address.attributeValue(QName.get("type")))) // A plain string would also match an attribute in another namespace.
+                .forEach(addresses::remove);
+            if (addresses.elements().isEmpty()) {
+                messageEl.remove(addresses);
+            }
+        }
     }
 
     /**
@@ -2642,6 +2672,8 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             // Don't let the client dictate a timestamp as if it was set by the server.
             final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
             clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
+
+            removeRoomOnlyElements(packet);
 
             // Unsure that the subject's change author is the actor.
             packet.setFrom(actor.getOccupantJID());

@@ -16,6 +16,7 @@
 package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
+import org.dom4j.QName;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.group.ConcurrentGroupList;
 import org.jivesoftware.openfire.group.ConcurrentGroupMap;
@@ -56,6 +57,9 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 public class MUCRoomTest {
 
+    private static final String MUC_USER_NAMESPACE = "http://jabber.org/protocol/muc#user";
+    private static final String ADDRESS_NAMESPACE = "http://jabber.org/protocol/address";
+
     @Mock
     private XMPPServer xmppServer;
 
@@ -68,7 +72,7 @@ public class MUCRoomTest {
     @BeforeEach
     public void setup() throws Exception {
         lenient().doReturn("conference").when(mockService).getServiceName();
-        doReturn("conference.example.org").when(mockService).getServiceDomain();
+        lenient().doReturn("conference.example.org").when(mockService).getServiceDomain();
 
         lenient().when(mockMUCManager.getMultiUserChatService(anyString())).thenReturn(mockService);
         //when(mockMUCManager.getMultiUserChatService((JID)any())).thenReturn(mockService);
@@ -269,6 +273,112 @@ public class MUCRoomTest {
         verify(addressee).send(toAddressee.capture());
         assertTrue(hasStatusCode(toSubject.getValue(), "110"), "The occupant that is the subject of the presence update should receive it as self-presence (status code 110).");
         assertFalse(hasStatusCode(toAddressee.getValue(), "110"), "An occupant that is addressed in the 'to' of the presence, but is not its subject, should not receive it as self-presence (status code 110).");
+    }
+
+    /**
+     * Verifies that elements that convey the real JID of the author of a message, which only the room may add, are
+     * removed from a message sent by an occupant, while other elements are retained.
+     */
+    @Test
+    public void testRemoveRoomOnlyElements() throws Exception
+    {
+        // Setup test fixture.
+        final Message message = new Message();
+        message.setType(Message.Type.groupchat);
+        message.setBody("Good morrow");
+        message.addChildElement("x", MUC_USER_NAMESPACE)
+            .addElement("item").addAttribute("jid", "victim@example.org").addAttribute("affiliation", "owner");
+        message.getElement().addElement(QName.get("x", MUC_USER_NAMESPACE))
+            .addElement("item").addAttribute("jid", "other-victim@example.org");
+        final Element addresses = message.addChildElement("addresses", ADDRESS_NAMESPACE);
+        addresses.addElement("address").addAttribute("type", "ofrom").addAttribute("jid", "victim@example.org/desktop");
+        final Element otherAddresses = message.addChildElement("addresses", ADDRESS_NAMESPACE);
+        otherAddresses.addElement("address").addAttribute("type", "ofrom").addAttribute("jid", "victim@example.org/mobile");
+        otherAddresses.addElement("address").addAttribute(QName.get("type", "p", "urn:example:other"), "replyto").addAttribute(QName.get("type"), "ofrom").addAttribute("jid", "victim@example.org/tablet");
+        otherAddresses.addElement("address").addAttribute("type", "replyto").addAttribute("jid", "replies@example.org");
+        message.addChildElement("active", "http://jabber.org/protocol/chatstates");
+
+        // Execute system under test.
+        MUCRoom.removeRoomOnlyElements(message);
+
+        // Verify result.
+        assertTrue(message.getElement().elements(QName.get("x", MUC_USER_NAMESPACE)).isEmpty(), "All muc#user elements provided by the sender should be removed.");
+        final List<Element> remainingAddresses = message.getElement().elements(QName.get("addresses", ADDRESS_NAMESPACE));
+        assertEquals(1, remainingAddresses.size(), "An addresses element that only contained 'ofrom' addresses should be removed.");
+        assertEquals(1, remainingAddresses.get(0).elements().size(), "Only the 'ofrom' addresses should be removed.");
+        assertEquals("replyto", remainingAddresses.get(0).element("address").attributeValue("type"), "Addresses of other types should be retained.");
+        assertEquals("Good morrow", message.getBody(), "The body should be retained.");
+        assertNotNull(message.getChildElement("active", "http://jabber.org/protocol/chatstates"), "Other extension elements should be retained.");
+    }
+
+    /**
+     * Verifies that a 'muc#user' element provided by the sender of a private message is replaced by an empty one, which
+     * marks the message as a private message in the context of a room (XEP-0045, section 7.5), and that the only 'ofrom'
+     * address in a non-anonymous room is the one added by the room.
+     */
+    @Test
+    public void testPrivateMessageRoomOnlyElementsReplaced() throws Exception
+    {
+        // Setup test fixture.
+        final MUCOccupant sender = mockOccupant("alice", Role.participant);
+        final MUCOccupant recipient = mockOccupant("bob", Role.participant);
+        final MUCRoom room = createRoom(sender, recipient);
+        populateField(room, "canSendPrivateMessage", "anyone");
+        populateField(room, "canAnyoneDiscoverJID", true);
+
+        final Message message = new Message();
+        message.setType(Message.Type.chat);
+        message.setFrom(sender.getUserAddress());
+        message.setTo(recipient.getOccupantJID());
+        message.setBody("Good morrow");
+        addRealJidClaims(message);
+
+        // Execute system under test.
+        room.sendPrivatePacket(message, sender);
+
+        // Verify result.
+        final ArgumentCaptor<Message> sent = ArgumentCaptor.forClass(Message.class);
+        verify(recipient).send(sent.capture());
+        final List<Element> mucUserElements = sent.getValue().getElement().elements(QName.get("x", MUC_USER_NAMESPACE));
+        assertEquals(1, mucUserElements.size(), "A private message should contain exactly one muc#user element.");
+        assertTrue(mucUserElements.get(0).elements().isEmpty(), "The muc#user element of a private message should not contain anything provided by the sender.");
+        assertEquals(List.of(sender.getUserAddress().toString()), getOriginalFromAddresses(sent.getValue()), "The only 'ofrom' address should be the real JID of the sender, as added by the room.");
+        assertEquals("Good morrow", sent.getValue().getBody(), "The body should be retained.");
+    }
+
+    private MUCOccupant mockOccupant(final String nickname, final Role role) {
+        final MUCOccupant occupant = mock(MUCOccupant.class);
+        lenient().when(occupant.getNickname()).thenReturn(nickname);
+        lenient().when(occupant.getRole()).thenReturn(role);
+        lenient().when(occupant.getOccupantJID()).thenReturn(new JID("room", "conference.example.org", nickname));
+        lenient().when(occupant.getUserAddress()).thenReturn(new JID(nickname, "example.org", "desktop"));
+        return occupant;
+    }
+
+    private MUCRoom createRoom(final MUCOccupant... occupants) throws Exception {
+        final MUCRoom room = new MUCRoom();
+        populateField(room, "mucService", mockService);
+        populateField(room, "name", "room");
+        populateField(room, "occupants", new CopyOnWriteArrayList<>(List.of(occupants)));
+        return room;
+    }
+
+    /**
+     * Adds a 'muc#user' element and an 'ofrom' address that claim another real JID, as an occupant could.
+     */
+    private static void addRealJidClaims(final Message message) {
+        message.addChildElement("x", MUC_USER_NAMESPACE)
+            .addElement("item").addAttribute("jid", "victim@example.org").addAttribute("affiliation", "owner");
+        message.addChildElement("addresses", ADDRESS_NAMESPACE)
+            .addElement("address").addAttribute("type", "ofrom").addAttribute("jid", "victim@example.org/desktop");
+    }
+
+    private static List<String> getOriginalFromAddresses(final Message message) {
+        return message.getElement().elements(QName.get("addresses", ADDRESS_NAMESPACE)).stream()
+            .flatMap(addresses -> addresses.elements(QName.get("address", ADDRESS_NAMESPACE)).stream())
+            .filter(address -> "ofrom".equals(address.attributeValue("type")))
+            .map(address -> address.attributeValue("jid"))
+            .toList();
     }
 
     /**

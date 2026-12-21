@@ -582,6 +582,11 @@
                           url="muc-default-settings.jsp"
                           description="${sidebar.muc-defaultsettings.descr}"/>
 
+                    <!-- Service Federation (FMUC) Settings -->
+                    <item id="muc-service-federation" name="${sidebar.muc-service-federation}"
+                          url="muc-service-federation.jsp"
+                          description="${sidebar.muc-service-federation.descr}"/>
+
                     <!-- Service Other Settings -->
                     <item id="muc-tasks" name="${sidebar.muc-tasks}"
                           url="muc-tasks.jsp"

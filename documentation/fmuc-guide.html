@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Openfire: Federated Rooms (FMUC) Guide</title>
+    <link href="style.css" rel="stylesheet" type="text/css">
+</head>
+<body>
+
+<article>
+
+    <header>
+        <img src="images/header_logo.gif" alt="Openfire Logo" />
+        <h1>Federated Rooms (FMUC) Guide</h1>
+    </header>
+
+    <nav>
+        <a href="index.html">&laquo; Back to documentation index</a>
+    </nav>
+
+    <section id="intro">
+
+        <h2>Introduction</h2>
+
+        <p>Federated MUC (FMUC, <a href="https://xmpp.org/extensions/xep-0289.html">XEP-0289</a>) links a group chat room on one Openfire server to a room on another, so that the people in both rooms see one conversation. Messages, presence changes, subject changes and kicks cross the link, and each room shows the other's occupants. The design suits links that are slow or that fail from time to time: a failed link is noticed, and repaired when it returns, without anyone having to rejoin.</p>
+
+        <p>FMUC is off by default. While it is off, for the server or for a room, the room sends nothing to another server, keeps no federation state and behaves like any other room. To use it, switch it on for the server, then set up each pair of rooms on the two servers, as <a href="#switching-on">Switching it on</a> describes.</p>
+
+        <p>What to know before starting:</p>
+
+        <ul>
+            <li><a href="#both-servers">Both servers must run FMUC</a>.</li>
+            <li>A room joins at most one other room (its outbound peer) and can be joined by any number of rooms that you permit. Rooms form a tree: a room in the middle of a chain is joined by one room and joins another. Federations must not form a loop.</li>
+            <li>Only the mode in which both rooms accept messages (primary-primary) is supported.</li>
+            <li>FMUC is not yet supported in a cluster. While clustering is enabled (<code>clustering.enabled</code> in <code>openfire.xml</code>, which is set when you switch clustering on), every room behaves as if FMUC were off, also before the clustering plugin has started clustering and after a node leaves a cluster. The service's Federation Settings page and the Federation page of each room say so. Switching clustering on or off takes effect at once, also when clustering then fails to start. Federations that exist when clustering takes effect are ended; when a server joins a cluster they are ended before its rooms are merged with the cluster's, so the occupants of the other cluster nodes stay in each room. The room settings apply again when clustering is switched off. A single server with <code>clustering.enabled</code> set and no clustering plugin installed keeps FMUC off too: switch clustering off on that server if it is not meant to be clustered.</li>
+        </ul>
+
+    </section>
+
+    <section id="switching-on">
+
+        <h2>Switching it on</h2>
+
+        <ol>
+            <li>On each server, set the system property <code>xmpp.muc.room.fmuc.enabled</code> to <code>true</code> (Server &gt; Server Manager &gt; System Properties). It takes effect at once, without a restart.</li>
+            <li>On the server whose room is to join the other, open the room's Federation page (Group Chat &gt; Room Summary, select the room, then Federation). Tick the box that allows federation for the room, enter the bare address of the room to federate with (for example <code>team@conference.example.org</code>) and save.</li>
+            <li>On the other server, open the Federation page of the room that is to be joined. Tick the box, and list the address of the joining room under Rooms that may join this room, one bare room address on each line.</li>
+        </ol>
+
+        <p>The joining room asks to join when its first local user arrives, and not before. A room with no users sends nothing.</p>
+
+        <p>A room accepts a join only from a room on its list. An unset or empty list permits no room, so a room that has federation ticked and an empty list cannot be joined by anyone. A room cannot be on its own list, cannot be its own outbound peer, and cannot be both the room to federate with and on the list.</p>
+
+        <p>A room that is set to join a room that has already joined it ends that federation first, and the page names this as the reason.</p>
+
+        <p>When the page cannot save, it shows the form again as entered, with the errors, so that nothing has to be typed again; nothing of the form is applied. If applying or storing the settings fails, the room returns to the settings it had.</p>
+
+        <p>The Federation page warns when the settings keep a room from federating, and each warning says what to change: federation ticked with neither a room to join nor a room permitted; a room to join or a permitted list but the box not ticked; a room whose stored mode is primary-replica (save the page once to set primary-primary); FMUC off for the server. The room's maximum number of occupants counts only the people who join the room on this server; the occupants who arrive through a federation are shown beside it, and the room can list more than its maximum.</p>
+
+    </section>
+
+    <section id="what-crosses">
+
+        <h2>What a federation does</h2>
+
+        <p>When a joining room first joins, the joined room sends its occupants, its history and its subject. From then on each room tells the other what its own occupants do: join, leave, change presence or nickname, speak, change the subject. Private messages between a local and a remote occupant are carried too. Each room keeps its own history, and the two histories are merged by the original time of each message. A time that a user's client puts on a message or subject change is removed before it is passed on, so a message is dated by the room that accepted it. A subject that a room adopts when it joins is passed on to the rooms that joined it, so every room in a chain shows the same subject.</p>
+
+        <p>A user can be in a room more than once. Several clients of one user share one nickname. A user can also be in the room both directly and through a federated room; the two are separate occupants and cannot share a nickname.</p>
+
+        <p>Whether a room shows its occupants' real addresses (its whois setting) also decides whether it gives them to the federated rooms. When the setting changes, the room announces its occupants to the federated rooms again, so that they withdraw or show the addresses at once.</p>
+
+        <p>A user who joins either room is admitted at once, whatever the state of the federation. If the link is down, the room carries on as an ordinary room and the other side catches up when the link returns.</p>
+
+        <p>Each message is delivered once. A room remembers the identity of the last messages it accepted (1,000 by default, or as many as its history keeps when more; see <a href="#limits">Limits</a>), so a message that arrives live, again in history and again after a repair is shown a single time.</p>
+
+        <p>By default a room admits any number of occupants through one peer; a limit can be set (see <a href="#limits">Limits</a>), and a join answer that lists more than it fails and is tried again later. The history in a join answer is limited to what the room keeps (the room's history setting, 25 messages by default; for a room that keeps all its history, 1,000 by default).</p>
+
+    </section>
+
+    <section id="both-servers">
+
+        <h2>Both servers must run FMUC</h2>
+
+        <p>A server that does not implement FMUC takes a join request for an ordinary join to a room. If the room to join is on such a server, the joining room recognises the first answer that carries no FMUC information, leaves that room, removes any of its occupants still listed from an earlier federation, logs one warning, shows the cause on its Federation page and does not ask again until its federation settings are saved. Switch FMUC on at the other server, or clear the room to federate with.</p>
+
+        <p>A server that implements only the published XEP can be a peer, but it cannot be repaired after a failure, because the XEP defines no way to rejoin. The tests record this.</p>
+
+    </section>
+
+    <section id="federation-page">
+
+        <h2>The Federation page and its status table</h2>
+
+        <p>Below the settings, the Federation page lists the federations of the room that are established or being established, one row for each peer room:</p>
+
+        <table class="general">
+            <tr><th>Column</th><th>Meaning</th></tr>
+            <tr><td>Remote room</td><td>The peer room's address.</td></tr>
+            <tr><td>Direction</td><td>This room joins it, or it joins this room.</td></tr>
+            <tr><td>State</td><td>Joining (waiting for the answer to a join request), Federated, Waiting (this room joins the peer, the federation is not working and a retry is scheduled) or Interrupted (the peer joins this room, the federation is not working and the room waits to be joined again).</td></tr>
+            <tr><td>Last heard from</td><td>How long ago anything arrived from the peer.</td></tr>
+            <tr><td>Reason for the last change</td><td>Why the federation changed state: for example that a probe was not answered, that the link timeout passed, that the join request was refused or answered with an error (such as 'forbidden' from a room the occupant may not enter), that the peer room was taken off a permitted list, that this room was configured to join a room that had joined it, or that the peer server does not implement FMUC.</td></tr>
+            <tr><td>Next attempt</td><td>When a waiting room next tries.</td></tr>
+            <tr><td>Occupants through it</td><td>How many occupants of this room are known through that peer.</td></tr>
+        </table>
+
+        <p>Stop this federation ends it at once and removes the peer's occupants. A joining room that still has users joins again after a retry interval. To keep a room out, take it off the list of rooms that may join.</p>
+
+    </section>
+
+    <section id="settings">
+
+        <h2>Settings</h2>
+
+        <p>Settings exist at four levels. Each applies at once, without a restart.</p>
+
+        <h3 id="settings-server">Server-wide: system properties</h3>
+
+        <p>Set in Server &gt; Server Manager &gt; System Properties. Each timing is in seconds, from 1 second to 1 day (the resumption hold may also be 0). A value outside that range is held to it. The longest retry interval is never shorter than the first.</p>
+
+        <table class="general">
+            <tr><th>Property</th><th>Default</th><th>Meaning</th></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.enabled</code></td><td>false</td><td>Turns FMUC on for the server.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.join.timeout</code></td><td>30 seconds</td><td>How long a joining room waits while nothing arrives of the answer to its join request. Each stanza of the answer starts the time again, so a long answer over a slow link is not given up while it keeps moving.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.retry.initial</code></td><td>5 seconds</td><td>How long a joining room waits before trying again after a failure. The interval doubles after each further failure.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.retry.max</code></td><td>1 minute</td><td>The longest interval between two attempts.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.confirm-delay</code></td><td>5 seconds</td><td>How long after sending something a room asks the other room to confirm that it arrived.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.probe-interval</code></td><td>5 minutes</td><td>How long a room may receive nothing from a peer before it asks whether the link still works.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.probe-timeout</code></td><td>30 seconds</td><td>How long a room waits for the answer to that question while nothing else arrives from the peer, before it regards the link as failed. The time counts from the last sign that the link carries traffic, not from the question.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.timeout</code></td><td>10 seconds</td><td>How long the peer's occupants stay listed after a failure or an end notice. When it passes without the federation being re-established, they are shown as leaving.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.resumption-hold</code></td><td>0 (no hold)</td><td>With Stream Management between the servers, how long at most the join, probe and link timeouts wait while the connection to the peer's server can still be resumed. See <a href="#tuning">Tuning</a>.</td></tr>
+        </table>
+
+        <h3 id="settings-service">Per group chat service and per peer server</h3>
+
+        <p>The Federation Settings page of a group chat service (Group Chat &gt; Service Summary, select the service, then Federation Settings) gives each timing in the table above except <code>enabled</code> a default for the service and, optionally, an override for each peer server. A blank value takes the next level up. For a peer, the value in effect is the override for that peer, else the service's default, else the system property; the page shows it greyed in an empty field.</p>
+
+        <p>The page checks the retry intervals against the values in effect: it refuses a form under which the longest retry interval would be shorter than the first, whether both are entered or one comes from the level above. A peer's form is checked against the service's defaults and the system properties; the service's form against the system properties and against every peer that overrides a retry interval.</p>
+
+        <p>A peer is named by its domain. A setting for a server's domain (<code>example.org</code>) also applies to its group chat services (<code>conference.example.org</code>), unless that service has settings of its own. Use overrides where one link differs from the rest, for example one slow link among fast ones.</p>
+
+        <p>Peers that have settings of their own are listed in a table with one row for each: its domain, whether kicks from its rooms are carried out, and a short line naming the timings it overrides (for example "probe timeout 60 s, retry max 5 min", or "defaults" when only the kick setting is set). Edit opens that peer's settings in the form below the table, which also adds a peer; Remove deletes the peer's settings after a confirmation.</p>
+
+        <h3 id="settings-presence">Presence extensions left out</h3>
+
+        <p>On the same page, a list of presence extensions (empty by default) that federated rooms remove from every presence they send to a peer. The list is server-wide: it applies to every group chat service of this server, and the page labels it so. It is the system property <code>xmpp.muc.room.fmuc.relay.presence.strip</code>, stored with one value for each entry, so the list has no limit on its length. Enter a namespace to remove every element in it, or <code>{namespace}name</code> to remove one element, separated by commas. On a narrow link this saves the bytes of, for example, entity capabilities (<code>http://jabber.org/protocol/caps</code>) and the avatar hash (<code>{vcard-temp:x:update}x</code>) that the other side's clients can do without. The room's own elements and FMUC's are never removed, and messages are not affected.</p>
+
+        <h3 id="settings-kicks">Kicks from federated rooms</h3>
+
+        <p>Whether a room carries out a kick that a federated room announces for one of its users. On by default. It can be set for the service, for a peer server and for one room (on the room's Federation page); the room's setting wins over the peer's, and the peer's over the service's. See <a href="#kicks">Kicks across servers</a>.</p>
+
+        <h3 id="settings-room">Per room</h3>
+
+        <p>On the room's Federation page: federation on or off, the room to federate with, the rooms that may join, and the room's setting for kicks.</p>
+
+        <h3 id="limits">Limits</h3>
+
+        <p>These system properties limit what another server can make this server hold, keep or log. Each applies at once. For a number, 0 means no limit; for a duration, a negative value means no limit. The defaults are a judgement, not derived from measured capacity: set them to suit the deployment, its rooms, its peers and its links. No limit removes the protection that the limit gives.</p>
+
+        <table class="general">
+            <tr><th>Property</th><th>Default</th><th>What it protects against</th></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.max-occupants-per-node</code></td><td>0 (no limit)</td><td>A permitted room announcing more occupants than this server can hold. It limits the occupants admitted through one room, and the occupants that the answer to a join request may announce (one more fails the join). The room's own maximum number of occupants does not apply to remote occupants.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.join.max-held</code></td><td>100</td><td>An answer that never ends: the live messages and presences a room holds back while it waits for the answer to its join request. One more fails the join, which is tried again later.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.join.max-history</code></td><td>1000</td><td>An answer with more history than this server can hold. It is how many history messages a room that keeps all its history asks for, and keeps from an answer. A room whose history keeps a number of messages asks for that number.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.remembered-messages</code></td><td>1000</td><td>The memory of a busy room growing without end. It is how many messages a room remembers so that one that arrives again is not shown twice; a room whose history keeps more remembers as many as its history keeps. It is also how many private messages a room remembers as relayed, so that an error returned for one reaches its sender.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.window-size</code></td><td>8</td><td>A repair filling a slow link and delaying live messages. 0 sends repairs unpaced. See <a href="#tuning-slow">Slow links</a>.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.link.queue-bound</code></td><td>10000</td><td>A server that confirms nothing making the queue of stanzas for it grow without end. See <a href="#tuning-queue">The queue for each peer server</a>.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.max-servers-remembered</code></td><td>1000</td><td>Many servers making this server remember them: when each was last warned about in the log, and when repair traffic last moved on the link to each. Each record keeps this many.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.log.warn-interval</code></td><td>1 minute</td><td>A server filling the log: the shortest time between two warnings about refused stanzas from one domain. Each is logged in full at DEBUG regardless. A negative value logs every one at WARN.</td></tr>
+            <tr><td><code>xmpp.muc.room.fmuc.max-clock-ahead</code></td><td>1 minute</td><td>A room fixing the subject by dating a change in the future. A subject change dated further ahead of this server's clock is refused. See <a href="#history">History, clocks and the cut-off</a>.</td></tr>
+        </table>
+
+    </section>
+
+    <section id="failure">
+
+        <h2 id="link-fails">When a link fails, and how it recovers</h2>
+
+        <p>Each room checks the link with a probe (an XMPP ping to the peer room). It probes when it has sent something and wants confirmation (after the confirmation delay), when nothing has been received for the probe interval, and at once when a server-to-server connection to the peer's server closes. A failure is any of these: a probe that goes unanswered for the probe timeout while nothing else arrives; a stanza returned as an error because the peer server cannot be reached; a stanza refused because the queue for that server is full; or the end of the outgoing connection while something sent over it is unconfirmed.</p>
+
+        <p>When a link fails:</p>
+
+        <ol>
+            <li>The federation is interrupted. Nothing more is sent to the peer, local users carry on talking, and what they say stays in the room's history. The peer's occupants stay listed for the link timeout.</li>
+            <li>After the retry interval the joining room probes the peer (it does not repeat a large join request into a link that may only be slow). When the probe is answered, or anything arrives, it sends a join request that asks for the history since the last time it heard from the peer, less a minute.</li>
+            <li>The joined room replies as for a first join. Each room compares what it is told with what it already shows, so occupants see only real changes: someone who was present throughout is not shown leaving and returning.</li>
+            <li>The joining room then sends the other room what it missed, and the rooms' histories merge.</li>
+        </ol>
+
+        <p>If the link timeout passes first, each side shows the other's occupants as leaving (status code 333) and shows them again when a join completes. The joining room keeps retrying for as long as it has users.</p>
+
+        <p>When a probe goes unanswered the room also closes the outgoing server-to-server connection to the peer, so the rejoin goes over a new connection, not one that has stopped moving after an outage. That connection carries everything the group chat service sends to that domain, and Openfire reuses it for other rooms and traffic between the two servers. Those users see a broken connection and a new one opens on demand. A stanza already written to the stalled connection and not delivered is lost with it, whether or not Stream Management is enabled; the rejoin brings across what the room's history holds.</p>
+
+        <p>If the peer room no longer exists, it answers the probe in a way that the joining room reads as the end of the federation.</p>
+
+        <p>The warnings the server logs at WARN level for FMUC are limited, for dropped stanzas to one a minute for each sending domain by default (<code>xmpp.muc.room.fmuc.log.warn-interval</code>), and for causes such as a peer without FMUC to one each. The Federation page shows the reason for the last change of each federation.</p>
+
+    </section>
+
+    <section id="tuning">
+
+        <h2>Tuning</h2>
+
+        <p>The defaults suit links that carry traffic at the speed of an ordinary internet connection and are lost for seconds, not minutes. Each item below says what a change gains and what it costs. Settings can be changed for one peer without changing the rest.</p>
+
+        <h3 id="tuning-retry">Retry intervals and the delay after an outage</h3>
+
+        <p><code>xmpp.muc.room.fmuc.retry.initial</code> (default 5 seconds) and <code>xmpp.muc.room.fmuc.retry.max</code> (default 1 minute) set how soon a joining room tries again once a link has failed. The interval doubles from the first value up to the maximum, so during a long outage it reaches the maximum, and nothing is tried until that interval ends, however soon the link returns.</p>
+
+        <p>Measured: five busy room pairs (49 remote occupants each) over a simulated 64 kbit/s link with 150 ms latency and 0.5% loss, after an outage of 30 seconds. The link was back and every room had to wait for its next retry. The median message sent during the repair waited 12.7 seconds of its 43.3 seconds in total for the federation to be tried again (with the retry interval grown to 20 seconds during the outage). The same message waited 27.7 seconds behind the join answers to the rooms ahead of it, because the repairs of all rooms between two servers are sent one after another.</p>
+
+        <p>A shorter maximum finds the link sooner after a long outage. It costs one probe for each room in each interval while the link is down, and each probe makes Openfire try to connect to the unreachable server. That cost was not measured. A longer maximum does the opposite. Change them where users should not wait long after a link returns, or where an unreachable peer is expensive to try.</p>
+
+        <h3 id="tuning-hold">Stream Management and the resumption hold</h3>
+
+        <p>If both servers enable Stream Management on server-to-server connections (see <a href="network-configuration-guide.html#s2s-stream-management">Stream Management on server-to-server connections</a> in the Network Configuration Guide), a connection that breaks is kept for resumption and what is sent meanwhile waits in it. By default (a hold of 0) FMUC does not wait for that: its deadlines run as without Stream Management, so a break that lasts longer than the probe timeout and the link timeout is treated as a failure, even if Stream Management later resumes the connection without loss. Occupants then see the other side leave and return, and the rooms repair as above.</p>
+
+        <p>Setting <code>xmpp.muc.room.fmuc.link.resumption-hold</code> to a number of seconds makes a room hold its join, probe and link timeouts while the connection can still be resumed, for at most that long. If the connection is resumed, nothing is repaired: no one is shown leaving, and the messages queued during the break arrive in the order sent. If the hold passes, or the connection ends without resuming, the deadlines count from then.</p>
+
+        <p>Measured, in the same test as above after an outage of 30 seconds:</p>
+
+        <table class="general">
+            <tr><th>Configuration</th><th>Median wait of a live message sent during the repair</th></tr>
+            <tr><td>Without Stream Management</td><td>43 seconds</td></tr>
+            <tr><td>Stream Management, hold of 0</td><td>43 seconds</td></tr>
+            <tr><td>Stream Management, hold of 60 seconds</td><td>about 16 seconds (median across 75 messages in three runs; the three runs' medians were 13.5, 13.5 and 21.8 seconds)</td></tr>
+        </table>
+
+        <p>With the hold no federation failed, no occupant was shown leaving, and nothing was lost or shown twice. The remaining time was the wait for Openfire's next attempt to resume the connection (its attempts are 1, 2, 4, 8, then up to 30 seconds apart), the resumption over the slow link, and what Stream Management had queued ahead of the message.</p>
+
+        <p>Choose a hold when:</p>
+
+        <ul>
+            <li>both servers can use Stream Management on server-to-server connections and the peer supports resumption; a peer that implements only the published XEP gains nothing;</li>
+            <li>breaks are expected to be short, and the hold can be a little longer than the longest break you expect. A break longer than the hold, or longer than Openfire's detach timeout (two minutes by default), falls back to the repair and its delay.</li>
+        </ul>
+
+        <p>What it costs: a peer that has stopped or crashed is found out up to the hold later, so its occupants are shown leaving up to that much later. Leave the hold at 0 where a crashed peer should be noticed quickly, or where breaks are rare. The hold can be set for one peer on the Federation Settings page.</p>
+
+        <h3 id="tuning-slow">Slow links: the repair window and the probe timeout</h3>
+
+        <p>A repair (a join answer or catch-up) is sent eight stanzas at a time by default. After each window the sending server pings the peer's service and sends no more repair stanzas to that server until the ping is answered, or the probe timeout passes. This stops a long repair filling the connection and delaying live messages and probes. Over a 2.4 kbit/s link, eight stanzas take about 18 to 19.5 seconds to cross, against the probe timeout of 30 seconds. That leaves about 11 seconds of margin. Other traffic on the link at about a third of its capacity, together with one lost segment near the end of a window, can use that margin up. The federation is then declared failed and repaired, which costs more traffic on the same link.</p>
+
+        <p>On a link slower than that, or one that is shared, raise <code>xmpp.muc.room.fmuc.link.probe-timeout</code> for that peer server on the Federation Settings page. A longer probe timeout costs a slower discovery of a link that is silently dead: the room waits that long, with nothing arriving, before it declares failure. Exchanges that keep moving are never timed out, so a slow but working link is not given up. The join timeout counts from the last stanza of the answer in the same way, so a long answer over a narrow link does not need a longer join timeout so long as it keeps arriving.</p>
+
+        <p>The window size (eight stanzas by default) is <code>xmpp.muc.room.fmuc.link.window-size</code>; see <a href="#limits">Limits</a>. Presence extensions that a narrow link need not carry <a href="#settings-presence">can be left out</a>.</p>
+
+        <h3 id="tuning-resumption-answer">Very slow links: the wait for a resumption answer</h3>
+
+        <p>When Stream Management resumes a server-to-server connection, the server that asks to resume waits for the answer for <code>xmpp.server.session.stream-management-negotiation-timeout</code> (default 5 seconds; the value is in milliseconds, 5000). The same wait applies to the request to enable Stream Management on a new connection. If the answer has not arrived by then, the attempt is given up and the server tries again later.</p>
+
+        <p>Measured over a 2.4 kbit/s link, with both servers setting up connections to each other at once: the answer took longer than 5 seconds to arrive, so every attempt to resume was given up, the detached connections were kept until the detach timeout ended them, and the rooms recovered only once new connections were set up, about 2.5 minutes after the link returned. With the wait raised, the connection resumed and recovery took about 75 seconds.</p>
+
+        <p>On links this slow, raise it together with the outgoing session set-up timeout, <code>xmpp.server.session.initialise-timeout</code> (default 10 seconds), on both servers; the measurement above used 60 seconds for both. A longer wait costs a slower retry when the peer server is unreachable or does not answer, since each attempt waits that long before the next one.</p>
+
+        <h3 id="tuning-order">Live messages wait behind a repair</h3>
+
+        <p>While a room is being repaired, its own live messages to that peer room wait until its repair has crossed. This is deliberate: one sender's messages always arrive in the order they were sent. A message sent during the outage, one sent after the link returns and one sent after the rejoin are never allowed to overtake one another; an instruction followed by its cancellation, shown in the other order, would mislead the readers. Live traffic is sent ahead of other rooms' repairs, but a room that is being repaired has no live traffic to send until its own repair completes. This is where the 43 seconds above is spent.</p>
+
+        <p>Messages from two people on different servers have no shared order: each server shows its own users' messages at once and the other's when they arrive, so two messages sent within one link latency of each other can appear in a different order on each side. During a repair that window widens to the length of the repair. The rooms' histories converge, by original time.</p>
+
+        <h3 id="tuning-queue">The queue for each peer server</h3>
+
+        <p>Everything a group chat service sends to one peer server goes through a queue that holds at most 10,000 stanzas by default (<code>xmpp.muc.room.fmuc.link.queue-bound</code>; see <a href="#limits">Limits</a>). The bound is a count, not a size. When the queue is full a stanza is refused and the federation fails. The rooms then repair by joining, as above, and the cause on the Federation page is that too many stanzas waited to be sent to the other server. If this happens, the link is too slow for the traffic.</p>
+
+        <h3 id="tuning-link-timeout">The link timeout</h3>
+
+        <p>With the default of 10 seconds, a break that outlasts 10 seconds shows the peer's occupants leaving and returning (each side sees status code 333 for the other's users). A longer <code>xmpp.muc.room.fmuc.link.timeout</code> keeps occupants listed through longer breaks, at the cost of showing people who have left as still present for that long, and of holding the room's view of the peer open that much longer. With a resumption hold set, the link timeout is held while the connection can be resumed.</p>
+
+    </section>
+
+    <section id="history">
+
+        <h2>History, clocks and the cut-off</h2>
+
+        <p>Keep the clocks of the servers synchronised (for example with NTP). A join request asks for history since the last time stamp received from the peer, which is the peer's own time handed back, so no two clocks are compared there. The cut-off described below does compare them: it measures the time stamp a peer puts on a message against the time at which this room accepted messages, so a clock that is wrong moves the cut-off by the same amount.</p>
+
+        <p>The cut-off works like this. A room remembers the identity of the last messages it accepted (1,000 by default). Older messages have been forgotten, so to avoid showing one twice when a peer's history brings it back, the room also keeps one time: the latest original time of a message it may have delivered and no longer recognises. Because a peer dates its history by its own clock, that time is the time at which the room accepted the newest forgotten message plus <code>xmpp.muc.room.fmuc.max-clock-ahead</code> (one minute by default). A history message from a peer that is not later than that time is not taken. A peer whose clock runs further ahead than that setting allows can still bring a forgotten message back as new.</p>
+
+        <p>The cost: a message that the room never held, and that is older than that time, is not taken either. It is not delivered as a delayed message to the occupants present and does not appear in the room's conversation log. This arises only for messages older than everything the room's history still holds, or when the room has accepted more messages since than it remembers, so such a message would not have stayed in the room's history in any case. Live messages are not affected.</p>
+
+        <p>Also not recovered after a failure: messages older than the room's history holds (25 messages by default; increase the room's history setting where long breaks are expected), messages without a body, what a server that crashed had accepted and not yet sent, and a subject set on the joining side while the federation was down (the joined room's subject replaces it at the join).</p>
+
+    </section>
+
+    <section id="trust">
+
+        <h2>Who is trusted with a room</h2>
+
+        <p>Members-only, password and ban lists apply to the users who join a room on this server. Remote occupants do not pass through them: the room trusts the peer room that you have permitted, and admits the occupants that room announces. List only rooms that you trust.</p>
+
+        <p>A permitted room is also trusted with how many occupants it announces: by default there is no limit on the occupants admitted through one room. The administrators of the two servers set their rooms up between themselves. A limit can be set; see <a href="#limits">Limits</a>.</p>
+
+        <p>A permitted peer:</p>
+
+        <ul>
+            <li>learns the real addresses of the room's occupants, including in a semi-anonymous room;</li>
+            <li>can announce any role for its own occupants (this is shown but gives no permission on this server: a remote occupant cannot kick, grant roles, change affiliations, configure or destroy the room);</li>
+            <li>can remove local occupants by kicks, as set out below, unless the kick setting is off;</li>
+            <li>can attribute history to the nickname of a local user who has left and holds no reservation;</li>
+            <li>can refuse a local occupant's announcement for a nickname it says collides, within a short window after the announcement;</li>
+            <li>can hold a nickname that is free and not reserved: a user who joins this room, or changes nickname in it, is told that a nickname is taken while an occupant of a federated room has it, whoever that occupant is. Reserve a nickname for a member to keep it for them.</li>
+        </ul>
+
+        <p>A federated room decides whether the real address of each of its occupants is shown. Where it withheld one, this server does not show it to anyone: the room's occupants and its other users see only the nickname, and the admin console's room occupants and room cache pages show "withheld", to the administrator too. An owner or admin cannot ban, or change the affiliation of, such an occupant by nickname (the request is refused), and the room's affiliation lists do not tie a listed address to that occupant's nickname or role.</p>
+
+        <p>Each room's own maximum number of occupants counts only local users. By default any number of occupants are admitted through one peer (see <a href="#limits">Limits</a>).</p>
+
+    </section>
+
+    <section id="kicks">
+
+        <h2>Kicks across servers</h2>
+
+        <ul>
+            <li>A moderator in a federated room can kick a user of this server. This room carries the kick out only if kicks from federated rooms are allowed for it (on by default; the room's setting, else the peer server's, else the service's), the kicker is a moderator of the room on the other server, and the kicker's announced affiliation is not lower than the user's.</li>
+            <li>A local owner or admin is never kicked from another server, whatever the setting. The room tells that person, and the kick has no effect.</li>
+            <li>When a kick is not carried out, the user is told by the room, and the moderator is told by a message from their own room.</li>
+            <li>A local moderator who kicks a remote occupant has the kick sent to the occupant's room, which decides by its own settings. Only a moderator's kick is sent. The remote occupant is not removed at once: each of the user's clients leaves when their room announces that client's leave. The moderator's request is answered with success only once every kicked client has left, and with an error if the other room refuses, does not announce the leave within the link timeout, the client is removed for another reason (such as a lost link), or federation stops first, also when clustering is switched on. A kick is all or nothing: when one of the occupants it names is in a room that cannot be reached, the whole kick is refused and nothing is sent.</li>
+            <li>The admin console cannot kick an occupant who is in the room through a federated room: the occupants page shows "In another room" in place of the kick link. Kick them as a moderator instead, or remove them on their own server.</li>
+            <li>A user can be in a room twice, directly and through a federated room, under two nicknames. A kick by nickname acts on the occupant under that nickname only. A kick by full address acts on the occupant with that address, the one that joined directly when there is one. A moderator's kick by bare address has a kick sent for each of the user's occupants in federated rooms and removes the user's direct sessions; when one of those rooms cannot be reached, or refuses at once, the whole kick is refused and the user stays. A kick that the server makes itself, with no moderator, removes the direct sessions only.</li>
+            <li>In a chain of three rooms, the middle room passes a kick on to the room that the user is in, and passes its refusal back, so the moderator is told at once. It refuses a kick at once when that room cannot be reached, or when the user has left or changed nickname.</li>
+        </ul>
+
+    </section>
+
+    <section id="limitations">
+
+        <h2>Known limitations</h2>
+
+        <ul>
+            <li><strong>Not yet supported in a cluster.</strong> FMUC stays off while clustering is enabled, and the admin console says why.</li>
+            <li><strong>Both servers must run FMUC.</strong> See <a href="#both-servers">Both servers must run FMUC</a>.</li>
+            <li><strong>Live messages wait during a repair.</strong> See <a href="#tuning-order">Live messages wait behind a repair</a>.</li>
+            <li><strong>Little margin for a repair on a very slow link.</strong> See <a href="#tuning-slow">Slow links</a>.</li>
+            <li><strong>A stalled connection is closed for everything on it.</strong> See <a href="#link-fails">When a link fails</a>.</li>
+            <li><strong>Stanzas are not resent across a restart of the peer server.</strong> Neither Stream Management nor FMUC resends them; what was missed is recovered from room history, as far as the history holds it.</li>
+            <li><strong>A permitted room is trusted with the room.</strong> See <a href="#trust">Who is trusted with a room</a>.</li>
+            <li><strong>Only primary-primary mode, only Openfire to Openfire.</strong> Chains of three rooms are tested; larger trees are expected to work but are not tested. Only a direct loop between two rooms is detected.</li>
+            <li><strong>Messages not recovered after a failure.</strong> See <a href="#history">History, clocks and the cut-off</a>.</li>
+        </ul>
+
+    </section>
+
+    <footer>
+        <p>
+            An active support community for Openfire is available at
+            <a href="https://discourse.igniterealtime.org">https://discourse.igniterealtime.org</a>.
+        </p>
+    </footer>
+
+</article>
+
+</body>
+</html>

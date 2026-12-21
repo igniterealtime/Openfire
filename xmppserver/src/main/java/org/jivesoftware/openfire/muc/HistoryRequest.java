@@ -17,6 +17,7 @@
 package org.jivesoftware.openfire.muc;
 
 import java.text.ParseException;
+import java.time.Instant;
 import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedList;
@@ -160,7 +161,6 @@ public class HistoryRequest {
             }
             int accumulatedChars = 0;
             int accumulatedStanzas = 0;
-            Element delayInformation;
             LinkedList<Message> historyToSend = new LinkedList<>();
             ListIterator<Message> iterator = roomHistory.getReverseMessageHistory();
             while (iterator.hasPrevious()) {
@@ -184,10 +184,10 @@ public class HistoryRequest {
                 }
 
                 if (getSeconds() > -1 || getSince() != null) {
-                    delayInformation = message.getChildElement("delay", "urn:xmpp:delay");
                     try {
-                        // Get the date when the historic message was sent
-                        Date delayedDate = xmppDateTime.parseString(delayInformation.attributeValue("stamp"));
+                        // The time by which the history is ordered, so that the scan stops where the order says it may.
+                        final Instant orderedAt = HistoryStrategy.MessageComparator.orderingTime(message);
+                        final Date delayedDate = orderedAt == null ? null : Date.from(orderedAt);
                         if (getSince() != null && delayedDate != null && delayedDate.before(getSince())) {
                             // Stop collecting history since we have exceded a limit
                             break;

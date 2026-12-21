@@ -161,4 +161,31 @@ public class MUCOccupantTest
         assertEquals(expected, result.getFrom(), "After a nickname change, the stored presence should be from the new room address of the occupant.");
         assertEquals(expected, result.getTo(), "After a nickname change, the stored presence should be addressed to the new room address of the occupant.");
     }
+
+    /**
+     * Verifies that hats (XEP-0317) that an occupant claims in its presence are removed, both when joining and when
+     * updating its presence.
+     */
+    @Test
+    public void testHatsInPresenceRemoved() throws Exception
+    {
+        // Setup test fixture.
+        final JID userAddress = new JID("unittest@example.org/desktop");
+        final Presence join = new Presence();
+        join.setFrom(userAddress);
+        join.addChildElement("hats", "urn:xmpp:hats:0").addElement("hat").addAttribute("title", "Admin");
+        final Presence update = join.createCopy();
+        update.setStatus("Double, double toil and trouble");
+
+        // Execute system under test.
+        final MUCOccupant occupant = new MUCOccupant(mockRoom, "alice", Role.participant, Affiliation.none, userAddress, join);
+        final Presence joined = occupant.getPresence().createCopy();
+        occupant.setPresence(update);
+        final Presence updated = occupant.getPresence();
+
+        // Verify result.
+        assertNull(joined.getChildElement("hats", "urn:xmpp:hats:0"), "Hats claimed when joining should be removed.");
+        assertNull(updated.getChildElement("hats", "urn:xmpp:hats:0"), "Hats claimed in a presence update should be removed.");
+        assertEquals("Double, double toil and trouble", updated.getStatus(), "Other presence information should be retained.");
+    }
 }

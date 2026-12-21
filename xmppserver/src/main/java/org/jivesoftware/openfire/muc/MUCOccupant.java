@@ -227,6 +227,10 @@ public class MUCOccupant implements Cacheable, Externalizable {
         presenceEl.elements(QName.get("x", "http://jabber.org/protocol/muc"))
             .forEach(presenceEl::remove);
 
+        // Only the room itself may add hats (XEP-0317), an occupant could otherwise claim any.
+        presenceEl.elements(QName.get("hats", "urn:xmpp:hats:0"))
+            .forEach(presenceEl::remove);
+
         synchronized (this) {
             if (newPresence.getTo() != null && !newPresence.getTo().equals(getOccupantJID())) {
                 Log.trace("Replacing 'to' address '{}' of the presence of occupant '{}' (user '{}') with the occupant's own address.", newPresence.getTo(), getOccupantJID(), userJid);

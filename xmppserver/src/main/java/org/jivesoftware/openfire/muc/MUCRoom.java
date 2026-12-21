@@ -57,6 +57,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * A chat room on the chat server manages its users, and enforces its own security rules.
@@ -1497,6 +1498,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             throw new ForbiddenException();
         }
         // Send the message to all occupants
+        removeDelaysClaimingToBeFromRoom(message);
         removeRoomOnlyElements(message);
         message.setFrom(sender.getOccupantJID());
         if (canAnyoneDiscoverJID) {
@@ -1558,6 +1560,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
         // OF-2163: Prevent modifying the original stanza (that can be used by unrelated code, after this method returns) by making a defensive copy.
         final Packet stanza = packet.createCopy();
         if (stanza instanceof Message) {
+            removeDelaysClaimingToBeFromRoom(stanza);
             removeRoomOnlyElements((Message) stanza);
             // Mark the message as a private message in the context of a room (XEP-0045, section 7.5).
             ((Message) stanza).addChildElement("x", "http://jabber.org/protocol/muc#user");
@@ -2657,6 +2660,22 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
     }
 
     /**
+     * Removes the delayed delivery information (XEP-0203 and XEP-0091) from a stanza sent by an occupant that claims to
+     * be from this room, as only the room itself may add it.
+     *
+     * @param stanza The stanza sent by an occupant, which is modified.
+     */
+    void removeDelaysClaimingToBeFromRoom(@Nonnull final Packet stanza)
+    {
+        // Collection#removeIf on the list returned by Element#elements does not remove the elements from the stanza.
+        final Element stanzaEl = stanza.getElement();
+        Stream.of(QName.get("delay", "urn:xmpp:delay"), QName.get("x", "jabber:x:delay"))
+            .flatMap(name -> stanzaEl.elements(name).stream())
+            .filter(delay -> StringUtils.isAddressOf(delay.attributeValue(QName.get("from")), getJID())) // A plain string would also match an attribute in another namespace.
+            .forEach(stanzaEl::remove);
+    }
+
+    /**
      * Changes the room's subject if the occupant has enough permissions. The occupant must be
      * a moderator or the room must be configured so that anyone can change its subject, otherwise
      * a forbidden exception will be thrown.
@@ -2670,8 +2689,7 @@ public class MUCRoom implements GroupEventListener, UserEventListener, Externali
             Role.moderator == actor.getRole()) {
 
             // Don't let the client dictate a timestamp as if it was set by the server.
-            final List<Element> clientProvidedDelayElements = packet.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
-            clientProvidedDelayElements.removeIf(clientProvidedDelayElement -> this.getJID().toBareJID().equals(clientProvidedDelayElement.attributeValue("from")));
+            removeDelaysClaimingToBeFromRoom(packet);
 
             removeRoomOnlyElements(packet);
 

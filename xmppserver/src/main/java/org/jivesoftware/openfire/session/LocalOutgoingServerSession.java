@@ -260,7 +260,7 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
                 log.debug( "Authentication successful (domain was already authenticated in the pre-existing session)." );
                 diagnosticLog.add("DEBUG: Authentication successful (domain was already authenticated in the pre-existing session).");
                 //inform all listeners as well.
-                ServerSessionEventDispatcher.dispatchEvent(existing, ServerSessionEventDispatcher.EventType.session_created);
+                ServerSessionEventDispatcher.dispatchLifecycleEvent(existing, ServerSessionEventDispatcher.EventType.session_created);
                 return DomainAuthResult.success(diagnosticLog);
             }
             // OF-3470: each domain pair gets a connection of its own. An existing connection is not used to authenticate
@@ -291,7 +291,7 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
                     log.debug("Authentication successful.");
                     diagnosticLog.add("DEBUG: Authentication successful.");
                     //inform all listeners as well.
-                    ServerSessionEventDispatcher.dispatchEvent(session, ServerSessionEventDispatcher.EventType.session_created);
+                    ServerSessionEventDispatcher.dispatchLifecycleEvent(session, ServerSessionEventDispatcher.EventType.session_created);
                     return DomainAuthResult.success(diagnosticLog);
                 } else {
                     log.warn("Unable to authenticate: Fail to create new session.");

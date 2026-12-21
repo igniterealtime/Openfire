@@ -35,6 +35,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.stream.Collectors;
 
@@ -92,9 +93,11 @@ public class LocalMUCRoomManager
     private long localNonPersistentRoomCount = 0;
 
     /**
-     * A cluster-local copy of rooms, used to (re)populating #ROOM_CACHE upon cluster join or leave.
+     * A cluster-local copy of rooms, used to (re)populating #ROOM_CACHE upon cluster join or leave. Rooms are added
+     * and removed under the lock of each room, so this map is read and iterated by threads that hold another room's
+     * lock or none: it is concurrent.
      */
-    private final Map<String, MUCRoom> localRooms = new HashMap<>();
+    private final Map<String, MUCRoom> localRooms = new ConcurrentHashMap<>();
 
     /**
      * Creates a new instance, specific for the provided MUC service.

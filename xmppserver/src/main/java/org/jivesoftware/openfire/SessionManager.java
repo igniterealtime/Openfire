@@ -1523,7 +1523,15 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         if (session == null) {
             return false;
         }
-        final ClientSession current = routingTable.getClientRoute(session.getAddress());
+        // Resource binding holds this lock while it replaces a session, so the answer reflects a replacement in progress.
+        final ClientSession current;
+        final Lock lock = routingTable.getClientRouteLock(session.getAddress());
+        lock.lock();
+        try {
+            current = routingTable.getClientRoute(session.getAddress());
+        } finally {
+            lock.unlock();
+        }
 
         // Not decided by object identity: the route can lead to a session on another cluster node (OF-3543).
         return current != null && isSameSession(session, current);

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,11 +20,19 @@ import org.dom4j.DocumentException;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.io.StringReader;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -111,5 +119,92 @@ public class SAXReaderUtilTest
         assertNotNull(result);
         assertNotNull(result.getCause());
         assertEquals(DocumentException.class, result.getCause().getClass());
+    }
+
+    /**
+     * Verifies that documents that are parsed for code with a context class loader of its own, as plugins have, are
+     * parsed on threads that do not use that class loader, also when the pool creates new threads for them.
+     */
+    @Test
+    public void testParserThreadsDoNotUseContextClassLoaderOfCaller() throws Exception
+    {
+        // Setup test fixture.
+        final int parseCount = 5; // More parses than threads are likely idle, so that the pool creates new threads.
+        final CountDownLatch allReading = new CountDownLatch(parseCount);
+        final CountDownLatch release = new CountDownLatch(1);
+        final List<Future<Document>> results = new ArrayList<>();
+
+        try (final URLClassLoader callerClassLoader = new URLClassLoader(new URL[0], SAXReaderUtilTest.class.getClassLoader())) {
+            final Thread caller = new Thread(() -> {
+                for (int i = 0; i < parseCount; i++) {
+                    results.add(SAXReaderUtil.readDocumentAsync(new BlockingInputStream(allReading, release)));
+                }
+            });
+            caller.setContextClassLoader(callerClassLoader);
+
+            try {
+                // Execute system under test.
+                caller.start();
+                caller.join(5000);
+
+                // Verify result.
+                assertFalse(caller.isAlive(), "Asking for the documents to be parsed should finish in time.");
+                assertTrue(allReading.await(1, TimeUnit.MINUTES), "All documents should be parsed at the same time.");
+                for (final Thread thread : Thread.getAllStackTraces().keySet()) {
+                    if (thread.getName().startsWith("saxReaderUtil-")) {
+                        assertNotSame(callerClassLoader, thread.getContextClassLoader(), "Thread " + thread.getName() + " should not use the context class loader of the code that asked for parsing.");
+                    }
+                }
+            } finally {
+                release.countDown();
+            }
+            for (final Future<Document> result : results) {
+                assertNotNull(result.get(1, TimeUnit.MINUTES), "Each document should be parsed once its data is available.");
+            }
+        }
+    }
+
+    /**
+     * An input stream that provides a small XML document, but only after it has been released.
+     */
+    private static class BlockingInputStream extends InputStream
+    {
+        private final CountDownLatch reading;
+        private final CountDownLatch release;
+        private final InputStream data = new ByteArrayInputStream("<a/>".getBytes(StandardCharsets.UTF_8));
+        private boolean counted = false;
+
+        /**
+         * Creates a stream that counts down a latch when it is first read, and then waits for another latch.
+         *
+         * @param reading Counted down when the stream is first read.
+         * @param release Waited for before any data is provided.
+         */
+        BlockingInputStream(final CountDownLatch reading, final CountDownLatch release)
+        {
+            this.reading = reading;
+            this.release = release;
+        }
+
+        /**
+         * Provides the next byte of the document, after waiting for the stream to be released.
+         */
+        @Override
+        public int read() throws IOException
+        {
+            if (!counted) {
+                counted = true;
+                reading.countDown();
+                try {
+                    if (!release.await(1, TimeUnit.MINUTES)) {
+                        throw new IOException("The stream was not released in time.");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted while waiting for the stream to be released.", e);
+                }
+            }
+            return data.read();
+        }
     }
 }

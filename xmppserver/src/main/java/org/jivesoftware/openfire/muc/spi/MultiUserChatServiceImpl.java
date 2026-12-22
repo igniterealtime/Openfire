@@ -2522,7 +2522,7 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
     }
 
     @Override
-    public void addUsersAllowedToCreate(final Collection<JID> userJIDs) {
+    public synchronized void addUsersAllowedToCreate(final Collection<JID> userJIDs) {
         boolean listChanged = false;
 
         for(final JID userJID: userJIDs) {

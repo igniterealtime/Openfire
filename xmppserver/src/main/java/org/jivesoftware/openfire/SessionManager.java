@@ -1021,12 +1021,26 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      * the session unavailable means that the session is not eligible for receiving messages from
      * other clients.
      *
+     * <p>The route is left unchanged when another session has replaced this one for its address.
+     *
      * @param session the session that received an unavailable presence.
      */
     public void sessionUnavailable(LocalClientSession session) {
         if (routingTable != null && !session.getAddress().toBareJID().trim().isEmpty()) {
-            // Update route to unavailable session (anonymous or not)
-            routingTable.addClientRoute(session.getAddress(), session); // Note that _adding_ the route is not a typo, as previously assumed. See OF-2210 and OF-2012.
+            // Ownership is checked and the route updated under one lock, so that a replaced session cannot take back the route of the session that replaced it.
+            final Lock lock = routingTable.getClientRouteLock(session.getAddress());
+            lock.lock();
+            try {
+                final ClientSession current = routingTable.getClientRoute(session.getAddress());
+                if (current != null && !isSameSession(session, current)) {
+                    Log.debug("Not updating the route of '{}' for session {} that became unavailable, as {} has replaced it.", session.getAddress(), session.getStreamID(), describeSession(current));
+                    return;
+                }
+                // Update route to unavailable session (anonymous or not)
+                routingTable.addClientRoute(session.getAddress(), session); // Note that _adding_ the route is not a typo, as previously assumed. See OF-2210 and OF-2012.
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -1511,10 +1525,8 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         }
         final ClientSession current = routingTable.getClientRoute(session.getAddress());
 
-        // Ownership is verified by comparing StreamID, replacing an earlier implementation that depended on object
-        // identity. Object identity would in fact be correct (as paths that use it are local-first even in a cluster,
-        // so it returns the very same local instance). The StreamID comparison is defensive hardening.
-        return current != null && Objects.equals(session.getStreamID(), current.getStreamID());
+        // Not decided by object identity: the route can lead to a session on another cluster node (OF-3543).
+        return current != null && isSameSession(session, current);
     }
 
     /**
@@ -1566,30 +1578,43 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         // route or mark it offline.
         // Ownership is captured before removal (the route still exists at this point). Bookkeeping (session_destroyed
         // dispatch) is still performed for stale sessions below, so they are not leaked.
-        final ClientSession current = (session == null) ? null : routingTable.getClientRoute(fullJID);
+        // Ownership is checked and the route removed under one lock: a session that replaces this one installs its route
+        // under that lock, and must not lose it to a check that was made before it did.
+        final ClientSession current;
         final boolean ownsRoute;
-        if (current != null && lookedUp && session instanceof RemoteSession) {
-            // OF-3517: never ask a looked-up remote session for its stream ID: a node that has left removes it again, endlessly.
-            final NodeID lookedUpNode = ((RemoteSession) session).getNodeID();
-            final NodeID routeNode = (current instanceof RemoteSession) ? ((RemoteSession) current).getNodeID() : null; // null: a local session
-            if (!lookedUpNode.equals(routeNode)) {
-                // OF-3318: the client has bound to this or another cluster node since. Leave that session and its route alone.
-                Log.debug("Not removing {}: it was looked up as a session on cluster node {}, but its route now points to a session on {}.", fullJID, lookedUpNode, routeNode == null ? "this cluster node" : routeNode);
-                return false;
+        final boolean removed;
+        final Lock routeLock = routingTable.getClientRouteLock(fullJID);
+        routeLock.lock();
+        try {
+            current = (session == null) ? null : routingTable.getClientRoute(fullJID);
+            if (current != null && lookedUp && session instanceof RemoteSession) {
+                // OF-3517: never ask a looked-up remote session for its stream ID: a node that has left removes it again, endlessly.
+                final NodeID lookedUpNode = ((RemoteSession) session).getNodeID();
+                final NodeID routeNode = (current instanceof RemoteSession) ? ((RemoteSession) current).getNodeID() : null; // null: a local session
+                if (!lookedUpNode.equals(routeNode)) {
+                    // OF-3318: the client has bound to this or another cluster node since. Leave that session and its route alone.
+                    Log.debug("Not removing {}: it was looked up as a session on cluster node {}, but its route now points to a session on {}.", fullJID, lookedUpNode, routeNode == null ? "this cluster node" : routeNode);
+                    return false;
+                }
+                if (CacheFactory.getClusterNodeInfo(routeNode.toByteArray()) != null) {
+                    // OF-3517: both reads name the same node when the client bound there before this call. Only a departed node's route is removed here.
+                    Log.debug("Not removing {}: its route points to a session on cluster node {}, which is still part of the cluster.", fullJID, routeNode);
+                    return false;
+                }
+                ownsRoute = true;
+            } else {
+                ownsRoute = current != null && isSameSession(session, current);
             }
-            if (CacheFactory.getClusterNodeInfo(routeNode.toByteArray()) != null) {
-                // OF-3517: both reads name the same node when the client bound there before this call. Only a departed node's route is removed here.
-                Log.debug("Not removing {}: its route points to a session on cluster node {}, which is still part of the cluster.", fullJID, routeNode);
-                return false;
-            }
-            ownsRoute = true;
-        } else {
-            ownsRoute = current != null && Objects.equals(session.getStreamID(), current.getStreamID());
+
+            // Remove route to the removed session (anonymous or not), but only when this session owns it.
+            removed = ownsRoute && routingTable.removeClientRoute(fullJID);
+        } finally {
+            routeLock.unlock();
         }
         final boolean replacedByOther = current != null && !ownsRoute; // a route exists, owned by a different session
-
-        // Remove route to the removed session (anonymous or not), but only when this session owns it.
-        boolean removed = ownsRoute && routingTable.removeClientRoute(fullJID);
+        if (replacedByOther) {
+            Log.debug("Not removing the route of '{}' for closing session {}, as {} has replaced it.", fullJID, session.getStreamID(), describeSession(current));
+        }
 
         if (removed) {
             // Fire session event.
@@ -1632,6 +1657,36 @@ public class SessionManager extends BasicModule implements ClusterEventListener
             return true;
         }
         return false;
+    }
+
+    /**
+     * Checks whether two client sessions are the same session.
+     *
+     * <p>A session that is hosted by this cluster node is never the same as a session that is hosted by another one. That
+     * case is answered without a call to another cluster node.</p>
+     *
+     * @param session a client session.
+     * @param other another client session.
+     * @return true when both are the same session.
+     */
+    private static boolean isSameSession(@Nonnull final ClientSession session, @Nonnull final ClientSession other) {
+        if ((session instanceof RemoteSession) != (other instanceof RemoteSession)) {
+            return false;
+        }
+        return Objects.equals(session.getStreamID(), other.getStreamID());
+    }
+
+    /**
+     * Describes a client session for a log entry, without a call to another cluster node for a session that it hosts.
+     *
+     * @param session a client session.
+     * @return a short description of the session.
+     */
+    @Nonnull
+    private static String describeSession(@Nonnull final ClientSession session) {
+        return session instanceof RemoteSession remoteSession
+            ? "a session on cluster node " + remoteSession.getNodeID()
+            : "session " + session.getStreamID();
     }
 
     public int getConflictKickLimit() {

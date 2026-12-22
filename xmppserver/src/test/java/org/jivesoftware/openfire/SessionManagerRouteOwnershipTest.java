@@ -20,8 +20,10 @@ import org.jivesoftware.openfire.cluster.NodeID;
 import org.jivesoftware.openfire.event.SessionEventDispatcher;
 import org.jivesoftware.openfire.event.SessionEventListener;
 import org.jivesoftware.openfire.session.ClientSession;
+import org.jivesoftware.openfire.session.LocalClientSession;
 import org.jivesoftware.openfire.session.RemoteClientSession;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
+import org.jivesoftware.openfire.streammanagement.AnsweringStreamManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +36,12 @@ import org.xmpp.packet.JID;
 import org.xmpp.packet.Presence;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -57,6 +64,7 @@ public class SessionManagerRouteOwnershipTest
 
     private SessionManager sessionManager;
     private RoutingTable routingTable;
+    private ReentrantLock routeLock;
     private PacketRouter packetRouter;
 
     @BeforeAll
@@ -71,6 +79,8 @@ public class SessionManagerRouteOwnershipTest
     {
         routingTable = mock(RoutingTable.class, withSettings().strictness(Strictness.LENIENT));
         packetRouter = mock(PacketRouter.class, withSettings().strictness(Strictness.LENIENT));
+        routeLock = new ReentrantLock();
+        when(routingTable.getClientRouteLock(any(JID.class))).thenReturn(routeLock);
 
         // Wire the two collaborators SessionManager.initialize(...) pulls from the server, on top of the standard mock
         // server provided by the test fixtures.
@@ -169,6 +179,166 @@ public class SessionManagerRouteOwnershipTest
 
         // Verify result: the owner's own route IS removed.
         verify(routingTable).removeClientRoute(FULL_JID);
+    }
+
+    /**
+     * A session that replaces the one being torn down installs its route under the route lock. A teardown that waited
+     * for that lock must not then remove the route of the replacement.
+     */
+    @Test
+    public void teardownWaitingForRouteLock_doesNotRemoveRouteOfReplacement() throws Exception
+    {
+        // Setup test fixture.
+        final ClientSession stale = session("stalestreamid");
+        final ClientSession replacement = session("replacementstreamid");
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(stale);
+        when(routingTable.removeClientRoute(FULL_JID)).thenReturn(true);
+        final ExecutorService executor = Executors.newSingleThreadExecutor();
+        routeLock.lock(); // Held as resource binding holds it while it replaces the stale session.
+        try {
+            // Execute system under test.
+            final Future<?> teardown = executor.submit(() -> sessionManager.removeSession(stale, FULL_JID, false, false));
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!routeLock.hasQueuedThreads() && !teardown.isDone() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(routeLock.hasQueuedThreads(), "Expected the teardown to wait for the route lock that resource binding holds, so that the test checks the situation it means to check.");
+            when(routingTable.getClientRoute(FULL_JID)).thenReturn(replacement); // The replacement installs its route.
+            routeLock.unlock();
+            teardown.get(5, TimeUnit.SECONDS);
+        } finally {
+            if (routeLock.isHeldByCurrentThread()) {
+                routeLock.unlock();
+            }
+            executor.shutdownNow();
+        }
+
+        // Verify result.
+        verify(routingTable, never().description("The teardown of a replaced session must not remove the route that its replacement installed while the teardown waited for the route lock.")).removeClientRoute(FULL_JID);
+    }
+
+    /**
+     * A session that has been replaced for its full JID must not take the route back when it becomes unavailable (which
+     * happens when its own unavailable presence is processed during its teardown).
+     */
+    @Test
+    public void replacedSessionBecomingUnavailable_doesNotTakeRouteBack()
+    {
+        // Setup test fixture.
+        final ClientSession replacement = session("replacementstreamid");
+        final LocalClientSession replaced = localSession("replacedstreamid");
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(replacement);
+
+        // Execute system under test.
+        sessionManager.sessionUnavailable(replaced);
+
+        // Verify result.
+        verify(routingTable, never().description("A replaced session that becomes unavailable must not overwrite the route of the session that replaced it.")).addClientRoute(any(JID.class), any(LocalClientSession.class));
+    }
+
+    /**
+     * Guard against a no-op regression: the session that owns the route still updates it when it becomes unavailable.
+     */
+    @Test
+    public void owningSessionBecomingUnavailable_stillUpdatesRoute()
+    {
+        // Setup test fixture.
+        final LocalClientSession owner = localSession("ownerstreamid");
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(owner);
+
+        // Execute system under test.
+        sessionManager.sessionUnavailable(owner);
+
+        // Verify result.
+        verify(routingTable, times(1).description("The session that owns the route must update it when it becomes unavailable.")).addClientRoute(FULL_JID, owner);
+    }
+
+    /**
+     * A session on this node that was replaced by a session on another cluster node must leave the route alone, without
+     * asking that other node for the stream ID of its session while the route lock is held.
+     */
+    @Test
+    public void tearingDownLocalSessionReplacedOnOtherNode_doesNotAskOtherNode()
+    {
+        // Setup test fixture.
+        final LocalClientSession replaced = localSession("replacedstreamid");
+        when(replaced.getPresence()).thenReturn(new Presence());
+        final RemoteClientSession replacement = replacementOnOtherNode();
+
+        // Execute system under test.
+        sessionManager.removeSession(replaced, FULL_JID, false, false);
+
+        // Verify result.
+        verify(routingTable, never().description("The teardown of a session that was replaced on another cluster node must not remove the route of its replacement.")).removeClientRoute(any());
+        verify(replacement, never().description("Whether a session on this node owns the route must be decided without a call to another cluster node.")).getStreamID();
+    }
+
+    /**
+     * A session on this node that was replaced by a session on another cluster node must not take the route back when it
+     * becomes unavailable, and must establish that without asking that other node.
+     */
+    @Test
+    public void localSessionReplacedOnOtherNodeBecomingUnavailable_doesNotAskOtherNode()
+    {
+        // Setup test fixture.
+        final LocalClientSession replaced = localSession("replacedstreamid");
+        final RemoteClientSession replacement = replacementOnOtherNode();
+
+        // Execute system under test.
+        sessionManager.sessionUnavailable(replaced);
+
+        // Verify result.
+        verify(routingTable, never().description("A session that was replaced on another cluster node must not overwrite the route of its replacement when it becomes unavailable.")).addClientRoute(any(), any());
+        verify(replacement, never().description("Whether a session on this node that becomes unavailable owns the route must be decided without a call to another cluster node.")).getStreamID();
+    }
+
+    /**
+     * Ending a detached session, for an address of which the route leads to a session on another cluster node, must not
+     * tell contacts that the user went offline, and must establish that without asking that other node.
+     */
+    @Test
+    public void endingDetachedSessionReplacedOnOtherNode_doesNotAskOtherNode()
+    {
+        // Setup test fixture.
+        final LocalClientSession replaced = localSession("replacedstreamid");
+        when(replaced.getPresence()).thenReturn(new Presence());
+        final AnsweringStreamManager streamManager = mock(AnsweringStreamManager.class);
+        when(replaced.getStreamManager()).thenReturn(streamManager);
+        when(routingTable.hasClientRoute(FULL_JID)).thenReturn(true);
+        final RemoteClientSession replacement = replacementOnOtherNode();
+        sessionManager.addDetached(replaced);
+
+        // Execute system under test.
+        sessionManager.terminateDetached(replaced);
+
+        // Verify result.
+        verify(streamManager, times(1).description("The detached session must be ended, which handles the stanzas that its client did not acknowledge.")).onClose(any(), any());
+        verify(packetRouter, never().description("Contacts must not be told that the user went offline when a session that was replaced on another cluster node ends.")).route(any(Presence.class));
+        verify(routingTable, never().description("Ending a detached session that was replaced on another cluster node must not remove the route of its replacement.")).removeClientRoute(any());
+        verify(replacement, never().description("Whether a detached session owns the route must be decided without a call to another cluster node.")).getStreamID();
+    }
+
+    /**
+     * A lenient mock session on another cluster node, to which the route of the shared full JID leads.
+     */
+    private RemoteClientSession replacementOnOtherNode()
+    {
+        final RemoteClientSession replacement = mock(RemoteClientSession.class, withSettings().strictness(Strictness.LENIENT));
+        when(replacement.getAddress()).thenReturn(FULL_JID);
+        when(replacement.getNodeID()).thenReturn(NodeID.getInstance("other-node".getBytes(StandardCharsets.UTF_8)));
+        when(routingTable.getClientRoute(FULL_JID)).thenReturn(replacement);
+        return replacement;
+    }
+
+    /**
+     * A lenient mock local client session that reports the given stream ID and the shared full JID.
+     */
+    private LocalClientSession localSession(final String streamId)
+    {
+        final LocalClientSession session = mock(LocalClientSession.class, withSettings().strictness(Strictness.LENIENT));
+        when(session.getStreamID()).thenReturn(BasicStreamIDFactory.createStreamID(streamId));
+        when(session.getAddress()).thenReturn(FULL_JID);
+        return session;
     }
 
     /**

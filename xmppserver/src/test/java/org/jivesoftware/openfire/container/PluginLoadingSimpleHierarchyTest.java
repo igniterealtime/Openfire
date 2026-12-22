@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -82,7 +82,7 @@ public class PluginLoadingSimpleHierarchyTest
     public void setUp() throws IOException
     {
         // Speed up tests by reducing default timeouts.
-        PluginManager.PLUGIN_DIRECTORY_DESTROY_DELAY.setValue(Duration.ofMillis(500));
+        PluginManager.PLUGIN_DIRECTORY_DESTROY_DELAY.setValue(Duration.ofMillis(10));
         PluginManager.PLUGIN_DIRECTORY_DESTROY_TIMEOUT.setValue(Duration.ofMillis(5000));
 
         // Create a new, empty directory to be used as the base directory for the plugin manager.
@@ -445,6 +445,28 @@ public class PluginLoadingSimpleHierarchyTest
         assertTrue(pluginManager.isInstalled("node_a_b"), "Expected the 'plugins' directory to contain the child plugin jar file (but it does not).");
         assertTrue(pluginManager.isExtracted("node_a_b"), "Expected the 'plugins' directory to contain a subdirectory that matches the canonical name of the child plugin (but it does not).");
         assertTrue(pluginManager.isLoaded("node_a_b"), "An instance of the child plugin's class file is expected to have been created and registered with the plugin manager (but it has not).");
+    }
+
+    /**
+     * Verifies that deleting a plugin takes at least the configured delay for removing the plugin directory.
+     */
+    @Test
+    public void testDeletePluginObservesDirectoryDestroyDelay() throws Exception
+    {
+        // Setup test fixture.
+        final Duration delay = Duration.ofSeconds(1);
+        PluginManager.PLUGIN_DIRECTORY_DESTROY_DELAY.setValue(delay);
+        if (!installPlugin("node_a")) {
+            fail("Unable to execute test: the plugin (that is to be deleted as part of this test) could not be installed during the test fixture setup.");
+        }
+        final long start = System.nanoTime();
+
+        // Execute system under test.
+        pluginManager.deletePlugin("node_a");
+
+        // Verify result.
+        final Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+        assertTrue(elapsed.compareTo(delay) >= 0, "Expected deleting the plugin to take at least the configured delay of " + delay + " (but it took " + elapsed + ").");
     }
 
     /**

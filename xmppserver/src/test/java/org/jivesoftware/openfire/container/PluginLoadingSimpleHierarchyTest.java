@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package org.jivesoftware.openfire.container;
 
+import com.sun.management.HotSpotDiagnosticMXBean;
 import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.XMPPServer;
 import org.junit.jupiter.api.AfterEach;
@@ -28,16 +29,20 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Tests that verify the functionality of {@link PluginManager}, particularly in regard to loading and unloading of
@@ -448,6 +453,27 @@ public class PluginLoadingSimpleHierarchyTest
     }
 
     /**
+     * Verifies that the class loader of a plugin can be removed from memory as soon as the plugin has been deleted,
+     * without waiting for the JVM to start garbage collection by itself.
+     */
+    @Test
+    public void testDeletedPluginClassLoaderIsCollected() throws Exception
+    {
+        // Setup test fixture.
+        assumeFalse(isExplicitGarbageCollectionDeferred(), "This test requires the JVM to run a full garbage collection when asked to, which -XX:+DisableExplicitGC and -XX:+ExplicitGCInvokesConcurrent prevent.");
+        if (!installPlugin("node_a")) {
+            fail("Unable to execute test: the plugin (that is to be deleted as part of this test) could not be installed during the test fixture setup.");
+        }
+        final WeakReference<ClassLoader> classLoader = getClassLoaderReference("node_a");
+
+        // Execute system under test.
+        pluginManager.deletePlugin("node_a");
+
+        // Verify result.
+        assertNull(classLoader.get(), "Expected the class loader of the deleted plugin to have been removed from memory by garbage collection (but it was not).");
+    }
+
+    /**
      * Utility method to remove boilerplate code to install a plugin using PluginManager
      *
      * @param canonicalPluginName The name of the plugin that is to be installed. A jar file is expected to exist in <code>/testplugins/NAME.jar</code>
@@ -470,5 +496,40 @@ public class PluginLoadingSimpleHierarchyTest
     private Instant getLastInstallTime(final String canonicalPluginName) throws IOException
     {
         return lastInstallTimes.get(canonicalPluginName);
+    }
+
+    /**
+     * Returns a weak reference to the class loader of a loaded plugin. Only a weak reference is returned, so that the
+     * caller does not keep the class loader in memory.
+     *
+     * @param canonicalPluginName The name of the plugin that is expected to be loaded.
+     * @return a weak reference to the class loader of the plugin.
+     */
+    private WeakReference<ClassLoader> getClassLoaderReference(final String canonicalPluginName)
+    {
+        final Plugin plugin = pluginManager.getPluginByCanonicalName(canonicalPluginName).orElseThrow();
+        return new WeakReference<>(pluginManager.getPluginClassloader(plugin));
+    }
+
+    /**
+     * Checks if the JVM is configured to not run a full garbage collection when System.gc() is called, either by
+     * ignoring the call or by only starting a concurrent collection.
+     *
+     * @return true if System.gc() does not complete a full garbage collection before it returns.
+     */
+    private static boolean isExplicitGarbageCollectionDeferred()
+    {
+        final HotSpotDiagnosticMXBean hotSpot = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
+        if (hotSpot != null) {
+            try {
+                return Boolean.parseBoolean(hotSpot.getVMOption("DisableExplicitGC").getValue())
+                    || Boolean.parseBoolean(hotSpot.getVMOption("ExplicitGCInvokesConcurrent").getValue());
+            } catch (IllegalArgumentException e) {
+                // The JVM does not know these options. Fall back to the command line.
+            }
+        }
+        // Without the effective values, check the command line for the HotSpot spelling of the options.
+        final List<String> arguments = ManagementFactory.getRuntimeMXBean().getInputArguments();
+        return arguments.contains("-XX:+DisableExplicitGC") || arguments.contains("-XX:+ExplicitGCInvokesConcurrent");
     }
 }

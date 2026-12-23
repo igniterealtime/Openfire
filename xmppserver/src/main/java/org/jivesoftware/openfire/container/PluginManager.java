@@ -1120,9 +1120,30 @@ public class PluginManager
      * When the plugin that is unloaded is part of a hierarchy of parent/child plugins, all plugins in the hierarchy are
      * unloaded.
      *
+     * After a plugin is unloaded, this method asks the JVM to run garbage collection, so that the classes of the plugin
+     * can be removed from memory before a new version of the plugin is loaded.
+     *
      * @param canonicalName the canonical name of the plugin to unload.
      */
     synchronized void unloadPlugin( String canonicalName )
+    {
+        if (destroyPluginHierarchy(canonicalName)) {
+            // OF-3541: until the classes of the unloaded plugin are removed from memory, caches (like Hazelcast's) can
+            // hand them out to a new version of the plugin. Garbage collection can only remove them now that Openfire
+            // has released its references to the plugin (see destroyPluginHierarchy).
+            Log.debug( "Requesting garbage collection after unloading plugin '{}'.", canonicalName );
+            System.gc();
+        }
+    }
+
+    /**
+     * Unloads a plugin, and all other plugins in its hierarchy of parent/child plugins, as described in
+     * {@link #unloadPlugin(String)}.
+     *
+     * @param canonicalName the canonical name of the plugin to unload.
+     * @return true if a plugin was unloaded, false if no plugin of this name was loaded.
+     */
+    private boolean destroyPluginHierarchy( String canonicalName )
     {
         Log.debug( "Unloading plugin '{}'...", canonicalName );
 
@@ -1131,7 +1152,7 @@ public class PluginManager
 
         Plugin plugin = pluginsLoaded.get( canonicalName );
         if (plugin == null) {
-            return;
+            return false;
         }
 
         doInPluginHierarchy(canonicalName, plugin, this::doDestroyPlugin);
@@ -1151,6 +1172,7 @@ public class PluginManager
         doInPluginHierarchy(canonicalName, plugin, this::firePluginDestroyedEvent);
 
         Log.info( "Successfully unloaded plugin '{}'.", canonicalName );
+        return true;
     }
 
     /**

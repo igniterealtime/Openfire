@@ -18,7 +18,7 @@ package org.jivesoftware.util.cert;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.naming.NamingException;
+import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
 import javax.security.auth.x500.X500Principal;
@@ -44,7 +44,7 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
      * Only the most specific CommonName of the subject is used (RFC 2818, section 3.1), as that is the only one that
      * certificate path validation holds against the name constraints of the issuers. No identity is returned when
      * that CommonName is ambiguous, which is the case when the (multi-valued) RDN that holds it has more than one
-     * CommonName.
+     * CommonName, or when its value is not available as text.
      *
      * @param certificate the certificates to map
      * @return A List of names (that has at most one element).
@@ -66,25 +66,36 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
             // LdapName orders RDNs from least to most specific: iterate backwards, and stop at the first RDN that has
             // a CN. Any less specific CN is not an identity of the subject, and has not been validated.
             for (int i = rdns.size() - 1; i >= limit; i--) {
-                final List<String> commonNames = getCommonNames(rdns.get(i));
-                if (commonNames == null) {
+                final List<Object> commonNames = getCommonNames(rdns.get(i));
+                if (commonNames.isEmpty()) {
                     continue;
                 }
                 // The values of a multi-valued RDN are unordered: none of them is more specific than the others.
-                if (!commonNames.isEmpty() && commonNames.size() == 1) {
-                    names.add(commonNames.get(0));
+                if (commonNames.size() > 1) {
+                    Log.debug("Not using a CommonName as identity: the most specific RDN that has one, has {} of them. Certificate subject: '{}', serial number: {}", commonNames.size(), p, certificate.getSerialNumber());
+                } else if (commonNames.get(0) instanceof String commonName) {
+                    names.add(commonName);
+                } else {
+                    // OF-3512: Do not decode this value: path validation may not have checked it against name constraints.
+                    Log.debug("Not using a CommonName as identity: the most specific one is not available as text. Certificate subject: '{}', serial number: {}", p, certificate.getSerialNumber());
                 }
                 break;
             }
-        } catch (NamingException e) {
+        } catch (InvalidNameException e) {
             Log.warn("Unable to extract identify from certificate: {}", certificate, e);
         }
 
         return names;
     }
 
-    private static List<String> getCommonNames(final Rdn rdn) throws NamingException {
-        final List<String> commonNames = new ArrayList<>();
+    /**
+     * Returns the values of all CommonNames in an RDN.
+     *
+     * @param rdn the RDN to inspect
+     * @return the values: a String, or a byte array for a value that is not available as text. Empty if there are none.
+     */
+    private static List<Object> getCommonNames(final Rdn rdn) {
+        final List<Object> commonNames = new ArrayList<>();
         final String rdnValue = rdn.toString();
         int assertionStart = 0;
 
@@ -119,11 +130,11 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
             final String type = assertion.substring(0, equalsPosition);
             if ("CN".equalsIgnoreCase(type) || "2.5.4.3".equals(type)) {
                 final String value = assertion.substring(equalsPosition + 1);
-                commonNames.add(Rdn.unescapeValue(value).toString());
+                commonNames.add(Rdn.unescapeValue(value));
             }
         }
 
-        return commonNames.isEmpty() ? null : commonNames;
+        return commonNames;
     }
 
     /**

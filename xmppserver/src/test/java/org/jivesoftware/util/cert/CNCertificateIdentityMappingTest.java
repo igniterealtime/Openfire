@@ -15,7 +15,10 @@
  */
 package org.jivesoftware.util.cert;
 
+import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DERUTF8String;
+import org.bouncycastle.asn1.DERUniversalString;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
+import java.nio.charset.Charset;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
@@ -256,6 +260,59 @@ public class CNCertificateIdentityMappingTest
         assertEquals( List.of("MySubjectCommonName"), identities, "A single CN should be extracted alongside multiple OU values" );
     }
 
+    /**
+     * Asserts that no identity is extracted when the most specific common name uses an encoding that is not available as
+     * text, and that a less specific common name is not used instead.
+     */
+    @Test
+    public void testBinaryCommonName() throws Exception
+    {
+        // Setup test fixture.
+        final X509Certificate cert = generateCertificate( new X500NameBuilder()
+            .addRDN( BCStyle.CN, "less-specific" )
+            .addRDN( BCStyle.CN, universalString( "most-specific" ) )
+            .build() );
+
+        // Execute system under test.
+        final List<String> identities = new CNCertificateIdentityMapping().mapIdentity( cert );
+
+        // Verify result.
+        assertEquals( List.of(), identities, "No identity should be extracted when the most specific common name is not available as text." );
+    }
+
+    /**
+     * Asserts that a common name that is not available as text still makes the RDN that holds it ambiguous when that RDN
+     * has another common name.
+     */
+    @Test
+    public void testBinaryCommonNameInMultiValuedRDN() throws Exception
+    {
+        // Setup test fixture.
+        final X509Certificate cert = generateCertificate( new X500NameBuilder()
+            .addMultiValuedRDN(
+                new ASN1ObjectIdentifier[] { BCStyle.CN, BCStyle.CN },
+                new ASN1Encodable[] { universalString( "binary" ), new DERUTF8String( "text" ) }
+            )
+            .build() );
+
+        // Execute system under test.
+        final List<String> identities = new CNCertificateIdentityMapping().mapIdentity( cert );
+
+        // Verify result.
+        assertEquals( List.of(), identities, "No identity should be extracted from an RDN that has two common names, even if only one of them is available as text." );
+    }
+
+    /**
+     * Creates a value in an encoding that Java does not convert to text when it is part of a subject name.
+     */
+    private static DERUniversalString universalString( final String value )
+    {
+        return new DERUniversalString( value.getBytes( Charset.forName( "UTF-32BE" ) ) );
+    }
+
+    /**
+     * Generates a certificate for the provided subject.
+     */
     private static X509Certificate generateCertificate( final X500Name subject ) throws Exception
     {
         final X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(

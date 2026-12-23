@@ -41,10 +41,10 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
     /**
      * Maps certificate CommonName as identity credentials
      *
-     * Only the most specific CommonName of the subject is used (RFC 2818, section 3.1), as that is the only one that
-     * certificate path validation holds against the name constraints of the issuers. No identity is returned when
-     * that CommonName is ambiguous, which is the case when the (multi-valued) RDN that holds it has more than one
-     * CommonName, or when its value is not available as text.
+     * Only the most specific CommonName of the subject is used (RFC 2818, section 3.1).
+     *
+     * No identity is returned when the value of that CommonName is not available as text, or when it is ambiguous: when
+     * the (multi-valued) RDN that holds it has more than one CommonName.
      *
      * @param certificate the certificates to map
      * @return A List of names (that has at most one element).
@@ -64,7 +64,7 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
             final int limit = Math.max(0, rdns.size() - 1024);
 
             // LdapName orders RDNs from least to most specific: iterate backwards, and stop at the first RDN that has
-            // a CN. Any less specific CN is not an identity of the subject, and has not been validated.
+            // a CN. Any less specific CN is not an identity of the subject, and may not have been validated.
             for (int i = rdns.size() - 1; i >= limit; i--) {
                 final List<Object> commonNames = getCommonNames(rdns.get(i));
                 if (commonNames.isEmpty()) {
@@ -128,7 +128,7 @@ public class CNCertificateIdentityMapping implements CertificateIdentityMapping 
             }
 
             final String type = assertion.substring(0, equalsPosition);
-            if ("CN".equalsIgnoreCase(type) || "2.5.4.3".equals(type)) {
+            if ("CN".equalsIgnoreCase(type)) {
                 final String value = assertion.substring(equalsPosition + 1);
                 commonNames.add(Rdn.unescapeValue(value));
             }

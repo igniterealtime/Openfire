@@ -178,8 +178,7 @@ public class CNCertificateIdentityMappingTest
 
     /**
      * Asserts that of a subject that has more than one common name, only the most specific one (the last one, in the
-     * order in which the subject is encoded) is extracted. That is the only one that is held against the name
-     * constraints of the issuers when the certificate path is validated.
+     * order in which the subject is encoded) is extracted.
      */
     @Test
     public void testMultipleCommonNames() throws Exception
@@ -196,7 +195,7 @@ public class CNCertificateIdentityMappingTest
         final List<String> identities = new CNCertificateIdentityMapping().mapIdentity( cert );
 
         // Verify result
-        assertEquals( List.of("attacker"), identities );
+        assertEquals( List.of("attacker"), identities, "Only the most specific common name should be extracted from a subject that has more than one." );
     }
 
     /**
@@ -236,7 +235,7 @@ public class CNCertificateIdentityMappingTest
         final List<String> identities = new CNCertificateIdentityMapping().mapIdentity( cert );
 
         // Verify result
-        assertEquals( List.of("MySubjectCommonName"), identities );
+        assertEquals( List.of("MySubjectCommonName"), identities, "The common name should be extracted from an RDN in which it is the only common name." );
     }
 
     /**
@@ -258,6 +257,47 @@ public class CNCertificateIdentityMappingTest
 
         // Verify result
         assertEquals( List.of("MySubjectCommonName"), identities, "A single CN should be extracted alongside multiple OU values" );
+    }
+
+    /**
+     * Asserts that a common name is extracted unchanged when it has characters that are escaped in a subject name, and
+     * that these characters cannot be used to add another common name.
+     */
+    @Test
+    public void testEscapedCharactersInCommonName() throws Exception
+    {
+        // Setup test fixture.
+        final String commonName = "attacker+CN=victim\\+CN=other\\";
+        final X509Certificate cert = generateCertificate( new X500NameBuilder()
+            .addRDN( BCStyle.CN, new DERUTF8String( commonName ) )
+            .build() );
+
+        // Execute system under test.
+        final List<String> identities = new CNCertificateIdentityMapping().mapIdentity( cert );
+
+        // Verify result.
+        assertEquals( List.of( commonName ), identities, "Escaped characters should be part of the common name, and not separate it into more than one." );
+    }
+
+    /**
+     * Asserts that escaped characters in another attribute of a multi-valued RDN cannot be used to add a common name.
+     */
+    @Test
+    public void testEscapedCharactersInOtherAttributeOfMultiValuedRDN() throws Exception
+    {
+        // Setup test fixture.
+        final X509Certificate cert = generateCertificate( new X500NameBuilder()
+            .addMultiValuedRDN(
+                new ASN1ObjectIdentifier[] { BCStyle.C, BCStyle.CN }, // Java sorts these by type: 'C' puts the escaped backslash right before the separator.
+                new ASN1Encodable[] { new DERUTF8String( "GB+CN=victim\\+CN=other\\" ), new DERUTF8String( "attacker" ) }
+            )
+            .build() );
+
+        // Execute system under test.
+        final List<String> identities = new CNCertificateIdentityMapping().mapIdentity( cert );
+
+        // Verify result.
+        assertEquals( List.of( "attacker" ), identities, "Only the actual common name should be extracted, and not text in another attribute that looks like one." );
     }
 
     /**

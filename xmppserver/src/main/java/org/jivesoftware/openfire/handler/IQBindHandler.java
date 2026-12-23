@@ -117,6 +117,8 @@ public class IQBindHandler extends IQHandler {
                         } finally {
                             // OF-3442: Only now that the client has the result can it receive the stanzas of a detached session that the bind replaced.
                             sessionManager.handleStanzasOfReplacedDetachedSession(session);
+                            // OF-3543: Only now that the route is this session's does a detached session on another node, which the client tried to resume, end without presence for this address.
+                            sessionManager.terminateDeferredDetachedSessions(session);
                         }
                     }
                     else

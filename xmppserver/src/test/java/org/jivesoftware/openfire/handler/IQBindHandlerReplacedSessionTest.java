@@ -90,6 +90,7 @@ public class IQBindHandlerReplacedSessionTest
         final List<String> events = new CopyOnWriteArrayList<>();
         doAnswer(invocation -> { if (invocation.getArgument(0) instanceof IQ iq && iq.getType() == IQ.Type.result && "bind-1".equals(iq.getID())) { events.add("bind result"); } return null; }).when(session).process(any());
         doAnswer(invocation -> { events.add("hand over"); return null; }).when(sessionManager).handleStanzasOfReplacedDetachedSession(session);
+        doAnswer(invocation -> { events.add("end deferred"); return null; }).when(sessionManager).terminateDeferredDetachedSessions(session);
         final IQ request = new IQ(IQ.Type.set, "bind-1");
         request.setFrom(FULL_JID);
         request.setChildElement("bind", "urn:ietf:params:xml:ns:xmpp-bind").addElement("resource").setText(FULL_JID.getResource());
@@ -98,7 +99,7 @@ public class IQBindHandlerReplacedSessionTest
         handler.handleIQ(request);
 
         // Verify result.
-        assertEquals(List.of("bind result", "hand over"), events, "The stanzas of a replaced session must be handed over once, after the result of the bind was delivered.");
+        assertEquals(List.of("bind result", "hand over", "end deferred"), events, "The stanzas of a replaced session must be handed over once, after the result of the bind was delivered, after which a detached session that the client tried to resume on another cluster node is ended.");
     }
 
     /**
@@ -148,5 +149,6 @@ public class IQBindHandlerReplacedSessionTest
 
         // Verify result.
         verify(sessionManager, never().description("A refused bind must not hand over the stanzas of a replaced session.")).handleStanzasOfReplacedDetachedSession(any());
+        verify(sessionManager, never().description("A refused bind must not end a detached session that the client tried to resume on another cluster node, as the client may bind that resource next.")).terminateDeferredDetachedSessions(any());
     }
 }

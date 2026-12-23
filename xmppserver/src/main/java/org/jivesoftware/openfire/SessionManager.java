@@ -150,6 +150,12 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      */
     private static final String REPLACED_DETACHED_SESSION = "openfire.bind.replaced-detached-session";
 
+    /**
+     * Key of the session data that holds the address of a detached session on another cluster node that the client of
+     * a session tried to resume, and that is to be ended once that session has bound a resource or has closed.
+     */
+    private static final String DEFERRED_DETACHED_TERMINATION = "openfire.resume.deferred-detached-termination";
+
     private XMPPServer server;
     private PacketRouter router;
     private String serverName;
@@ -285,6 +291,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     private final Set<LocalSession> detachedSessions = ConcurrentHashMap.newKeySet();
 
     /**
+     * The detached client sessions of {@link #detachedSessions} by their full address.
+     */
+    private final Map<JID, LocalClientSession> detachedClientSessionsByAddress = new ConcurrentHashMap<>();
+
+    /**
      * Local session manager responsible for keeping sessions connected to this JVM that are not
      * present in the routing table.
      */
@@ -353,6 +364,10 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      */
     public void addDetached(LocalSession localSession) {
         Log.trace( "Marking session '{}' ({}) as detached.", localSession.getAddress(), localSession.getStreamID() );
+        // Indexed before it is registered: a removal in between then finds it in both, or in neither.
+        if (localSession instanceof LocalClientSession clientSession && clientSession.getAddress() != null) {
+            detachedClientSessionsByAddress.put(clientSession.getAddress(), clientSession);
+        }
         this.detachedSessions.add(localSession);
     }
 
@@ -517,7 +532,8 @@ public class SessionManager extends BasicModule implements ClusterEventListener
             }
         } else {
             // This could be the start of data state inconsistency. See OF-3044.
-            Log.warn("Not removing detached session '{}' ({}) that appears to have been replaced by another session.", session.getAddress(), session.getStreamID());
+            // OF-3543: Expected when the client bound the same resource anew, possibly on another cluster node, after its attempt to resume was refused.
+            Log.debug("Not removing detached session '{}' ({}) that appears to have been replaced by another session.", session.getAddress(), session.getStreamID());
             // TODO investigate if the session should be removed (see OF-3320).
             // OF-3442: The route is owned by the session that replaced this one, so this session's unacknowledged stanzas can be handled.
             session.getStreamManager().onClose(router, serverAddress);
@@ -534,9 +550,26 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     public synchronized boolean removeDetached(LocalSession localSession) {
         if (this.detachedSessions.remove(localSession)) {
             Log.trace( "Removing detached session '{}' ({}).", localSession.getAddress(), localSession.getStreamID() );
+            if (localSession instanceof LocalClientSession clientSession && clientSession.getAddress() != null) {
+                detachedClientSessionsByAddress.remove(clientSession.getAddress(), clientSession);
+            }
             return true;
         }
         return false;
+    }
+
+    /**
+     * Returns the detached client session of this cluster node that has the provided full address, if there is one.
+     * Unlike a lookup in the routing table, this finds such a session also when another session, possibly on another
+     * cluster node, has taken the route for that address.
+     *
+     * @param address a full address.
+     * @return the detached client session with that address, or null when this cluster node has none.
+     */
+    @Nullable
+    public LocalClientSession getDetachedClientSession(@Nonnull final JID address)
+    {
+        return detachedClientSessionsByAddress.get(address);
     }
 
     /**
@@ -1873,6 +1906,41 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     }
 
     /**
+     * Arranges for any detached session for the provided address on other cluster nodes to be ended once the provided
+     * session has bound a resource, or has closed without binding one. Use this when the client of the provided session
+     * tried to resume such a session on this cluster node, which is not possible.
+     *
+     * <p>When the client binds the same resource, the detached session has been replaced by the time that it is ended,
+     * so that it ends without sending presence on behalf of the new session. In other cases, its unavailable presence is
+     * sent as usual.
+     *
+     * @param session the session of the client that tried to resume a session.
+     * @param address the full address of the session that the client tried to resume.
+     * @see #terminateDeferredDetachedSessions(LocalClientSession)
+     */
+    public void deferTerminationOfDetachedSessions(@Nonnull final LocalClientSession session, @Nonnull final JID address)
+    {
+        Log.debug("Ending any detached session of '{}' on other cluster nodes once session {} has bound a resource or has closed.", address, session.getStreamID());
+        session.setSessionData(DEFERRED_DETACHED_TERMINATION, address);
+    }
+
+    /**
+     * Asks the other cluster nodes to end any detached session for the address that was provided to
+     * {@link #deferTerminationOfDetachedSessions(LocalClientSession, JID)} for the provided session, if any. This does
+     * not wait for them to do so. Invoke this after a resource was bound to the session, or when it closes.
+     *
+     * @param session the session for which ending detached sessions on other cluster nodes may have been deferred.
+     */
+    public void terminateDeferredDetachedSessions(@Nonnull final LocalClientSession session)
+    {
+        if (!(session.removeSessionData(DEFERRED_DETACHED_TERMINATION) instanceof JID address)) {
+            return;
+        }
+        Log.debug("Asking other cluster nodes to end any detached session of '{}', as session {} has bound '{}' or is closing.", address, session.getStreamID(), session.getAddress());
+        CacheFactory.doClusterTask(new ClientSessionTask(address, RemoteSessionTask.Operation.removeDetached));
+    }
+
+    /**
      * Returns true if the specified address belongs to a preauthenticated session. Preauthenticated
      * sessions are only available to the local cluster node when running inside a cluster.
      *
@@ -1935,6 +2003,8 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         {
             final LocalClientSession session = (LocalClientSession) handback;
             Log.trace("onConnectionClosing invoked for session with address {} and streamID {}: isDetached={}, resume={}, currentConnection={}.", session.getAddress(), session.getStreamID(), session.isDetached(), session.getStreamManager().getResume(), session.getConnection());
+            // OF-3543: A session that closes without binding a resource can no longer replace the session that its client tried to resume.
+            terminateDeferredDetachedSessions(session);
 
             // A close notification can arrive for a connection that has since been superseded by a resumed session
             // (XEP-0198, traditional or inline SASL2): the old connection is closed deliberately as part of the

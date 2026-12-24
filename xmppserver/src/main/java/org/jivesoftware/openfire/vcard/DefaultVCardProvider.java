@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2021 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -108,13 +108,28 @@ public class DefaultVCardProvider implements VCardProvider {
                     pstmt.setString(2, vCardElement.asXML());
                     pstmt.executeUpdate();
                 }
+                if (DbConnectionManager.isTransactionsSupported()) {
+                    con.commit();
+                }
                 abortTransaction = false;
             }
             catch (SQLException e) {
-                Log.error("Error creating vCard for username: " + username, e);
+                throw new IllegalStateException("Error creating vCard for username: " + username, e);
             }
             finally {
-                DbConnectionManager.closeTransactionConnection(con, abortTransaction);
+                if (abortTransaction) {
+                    DbConnectionManager.closeTransactionConnection(con, true);
+                } else {
+                    try {
+                        if (DbConnectionManager.isTransactionsSupported()) {
+                            con.setAutoCommit(true);
+                        }
+                    } catch (SQLException e) {
+                        Log.error("Error resetting database connection after creating vCard for username: " + username, e);
+                    } finally {
+                        DbConnectionManager.closeConnection(con);
+                    }
+                }
             }
         }
         return vCardElement;

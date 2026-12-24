@@ -18,6 +18,7 @@ package org.jivesoftware.openfire.vcard;
 
 import com.google.common.collect.Interner;
 import com.google.common.collect.Interners;
+import org.dom4j.DocumentException;
 import org.dom4j.Element;
 import org.jivesoftware.database.DbConnectionManager;
 import org.jivesoftware.openfire.XMPPServer;
@@ -33,6 +34,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Default implementation of the VCardProvider interface, which reads and writes data
@@ -159,7 +161,10 @@ public class DefaultVCardProvider implements VCardProvider {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("Interrupted while loading vCard of username: " + username, e);
-                } catch (Exception e) {
+                } catch (ExecutionException e) {
+                    if (!(e.getCause() instanceof DocumentException)) {
+                        throw new IllegalStateException("Error loading vCard of username: " + username, e);
+                    }
                     Log.error("Error loading vCard of username: " + username, e);
                     return new VCardLoadResult(VCardLoadStatus.UNPARSABLE, null);
                 }

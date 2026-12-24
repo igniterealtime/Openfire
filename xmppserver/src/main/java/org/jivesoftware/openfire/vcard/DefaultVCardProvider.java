@@ -156,6 +156,9 @@ public class DefaultVCardProvider implements VCardProvider {
                     return element == null
                         ? new VCardLoadResult(VCardLoadStatus.UNPARSABLE, null)
                         : new VCardLoadResult(VCardLoadStatus.LOADED, element);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted while loading vCard of username: " + username, e);
                 } catch (Exception e) {
                     Log.error("Error loading vCard of username: " + username, e);
                     return new VCardLoadResult(VCardLoadStatus.UNPARSABLE, null);

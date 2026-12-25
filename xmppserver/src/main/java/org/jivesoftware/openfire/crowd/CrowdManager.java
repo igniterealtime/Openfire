@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2012 Issa Gorissen <issa-gorissen@usa.net>, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2012 Issa Gorissen <issa-gorissen@usa.net>, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -213,7 +213,16 @@ public class CrowdManager {
                     final Users users = JAXB.unmarshal(response.getEntity().getContent(), Users.class);
                     if (users != null && users.user != null) {
                         for (final User user : users.user) {
-                            user.name = JID.escapeNode(user.name);
+                            try {
+                                final String escaped = JID.escapeNode(user.name);
+                                // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                                JID.nodeprep(escaped);
+                                user.name = escaped;
+                            } catch (IllegalArgumentException e) {
+                                // OF-3402: Skip a user that cannot be escaped, instead of failing the entire listing.
+                                LOG.warn("Ignoring Crowd user '{}', as its username cannot be used in an XMPP address: {}", user.name, e.getMessage());
+                                continue;
+                            }
                             results.add(user);
                         }
 
@@ -404,7 +413,15 @@ public class CrowdManager {
 
                     if (users != null && users.user != null) {
                         for (final User user : users.user) {
-                            results.add(JID.escapeNode(user.name));
+                            try {
+                                final String escaped = JID.escapeNode(user.name);
+                                // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                                JID.nodeprep(escaped);
+                                results.add(escaped);
+                            } catch (IllegalArgumentException e) {
+                                // OF-3402: Skip a member that cannot be escaped, instead of failing to load the group.
+                                LOG.warn("Ignoring member '{}' of Crowd group '{}', as its username cannot be used in an XMPP address: {}", user.name, groupName, e.getMessage());
+                            }
                         }
 
                         if (users.user.size() != maxResults) {

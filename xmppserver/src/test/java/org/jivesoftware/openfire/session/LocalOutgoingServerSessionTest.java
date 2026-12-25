@@ -21,6 +21,10 @@ import org.jivesoftware.openfire.ConnectionManager;
 import org.jivesoftware.openfire.RoutingTable;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.event.RecordingServerSessionEventListener;
+import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
+import org.jivesoftware.openfire.server.RemoteServerManager;
+import org.mockito.MockedStatic;
 import org.jivesoftware.openfire.keystore.*;
 import org.jivesoftware.openfire.net.DNSUtil;
 import org.jivesoftware.openfire.net.SrvRecord;
@@ -446,6 +450,57 @@ public class LocalOutgoingServerSessionTest
         assertEquals(AttemptRecorder.Outcome.REUSED_SESSION, recorder.getOutcome(), "an attempt that made no connection must be recorded as reusing a session");
         final AttemptMilestones recorded = recorder.snapshot();
         assertTrue(recorded.getDns().isEmpty() && recorded.getTcp().isEmpty() && recorded.getStream().isEmpty() && recorded.getTls().isEmpty() && recorded.getCertificate().isEmpty() && recorded.getAuthentication().isEmpty(), "no connection step took place, so none may be recorded, or the checklist would show passes this attempt did not earn");
+    }
+
+    @Test
+    public void testReusedSessionIsReportedAsCreated()
+    {
+        // Setup test fixture: an outgoing session that already authenticates this domain pair.
+        final DomainPair domainPair = new DomainPair(Fixtures.XMPP_DOMAIN, RemoteReceivingServerDummy.XMPP_DOMAIN);
+        final OutgoingServerSession existing = mock(OutgoingServerSession.class, withSettings().lenient());
+        doReturn(true).when(existing).checkOutgoingDomainPair(domainPair);
+        final SessionManager sessionManager = XMPPServer.getInstance().getSessionManager();
+        doReturn(existing).when(sessionManager).getOutgoingServerSession(domainPair);
+
+        try (final RecordingServerSessionEventListener listener = RecordingServerSessionEventListener.register()) {
+            // Execute system under test.
+            final DomainAuthResult result = LocalOutgoingServerSession.authenticateDomain(domainPair);
+
+            // Verify results.
+            assertTrue(result.isSuccess(), "an existing session for the domain pair must be used");
+            assertEquals(List.of(RecordingServerSessionEventListener.created(existing)), listener.events(), "the session that authenticates the domain pair must be reported to server session event listeners as created");
+        }
+    }
+
+    @Test
+    public void testNewSessionIsReportedAsCreated() throws Exception
+    {
+        // Setup test fixture: a remote server that accepts dialback without TLS.
+        JiveGlobals.setProperty("xmpp.domain", Fixtures.XMPP_DOMAIN);
+        JiveGlobals.setProperty("xmpp.server.session.initialise-timeout", Long.toString(10));
+        JiveGlobals.setProperty(ConnectionSettings.Server.TLS_POLICY, Connection.TLSPolicy.disabled.toString());
+        JiveGlobals.setProperty(ConnectionSettings.Server.DIALBACK_ENABLED, "true");
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setDisableDialback(false);
+        final DomainPair domainPair = new DomainPair(Fixtures.XMPP_DOMAIN, RemoteReceivingServerDummy.XMPP_DOMAIN);
+
+        try (final MockedStatic<RemoteServerManager> remoteServers = mockStatic(RemoteServerManager.class, CALLS_REAL_METHODS);
+             final RecordingServerSessionEventListener listener = RecordingServerSessionEventListener.register())
+        {
+            remoteServers.when(() -> RemoteServerManager.canAccess(RemoteReceivingServerDummy.XMPP_DOMAIN)).thenReturn(true);
+            remoteServers.when(() -> RemoteServerManager.getPortForServer(RemoteReceivingServerDummy.XMPP_DOMAIN)).thenReturn(remoteReceivingServerDummy.getPort());
+
+            // Execute system under test.
+            final DomainAuthResult result = LocalOutgoingServerSession.authenticateDomain(domainPair);
+
+            // Verify results.
+            assertTrue(result.isSuccess(), "a new session must be set up with the remote server");
+            final List<RecordingServerSessionEventListener.Event> events = listener.events();
+            assertEquals(1, events.size(), "the new session must be reported to server session event listeners once: " + events);
+            assertEquals(ServerSessionEventDispatcher.EventType.session_created, events.get(0).type(), "the new session must be reported as created");
+            assertInstanceOf(LocalOutgoingServerSession.class, events.get(0).session(), "the session reported must be the new outgoing session");
+            ((LocalOutgoingServerSession) events.get(0).session()).close();
+        }
     }
 
     @Test

@@ -104,7 +104,7 @@ public final class MUCRoomHistory implements Externalizable {
                     try {
                         List<MUCOccupant> occupants = getRoom().getOccupantsByNickname(message.getFrom().getResource());
                         if (!occupants.isEmpty()) {
-                            delayElement.addAttribute("from", occupants.get(0).getUserAddress().toString());
+                            delayElement.addAttribute("from", addressToRecord(occupants.get(0), message.getFrom()));
                         }
                     }
                     catch (UserNotFoundException e) {
@@ -128,7 +128,7 @@ public final class MUCRoomHistory implements Externalizable {
             try {
                 List<MUCOccupant> occupants = getRoom().getOccupantsByNickname(packet.getFrom().getResource());
                 if (!occupants.isEmpty()) {
-                    delayInformation.addAttribute("from", occupants.get(0).getUserAddress().toString());
+                    delayInformation.addAttribute("from", addressToRecord(occupants.get(0), packet.getFrom()));
                 }
             }
             catch (UserNotFoundException e) {
@@ -140,6 +140,20 @@ public final class MUCRoomHistory implements Externalizable {
             delayInformation.addAttribute("from", packet.getFrom().toString());
         }
         historyStrategy.addMessage(packetToAdd);
+    }
+
+    /**
+     * Returns the address that the history of a non-anonymous room records as the sender of a message: the real address
+     * of the occupant that sent it, unless that occupant is known through another node of a federated room (XEP-0289)
+     * that withheld its real address, in which case its address in this room. A room that withheld its occupants'
+     * addresses from its own users must not have them revealed by another.
+     *
+     * @param sender the occupant that sent the message.
+     * @param occupantAddress the address of the sender in this room.
+     * @return the address to record.
+     */
+    private static String addressToRecord(final MUCOccupant sender, final JID occupantAddress) {
+        return sender.isFmucAddressWithheld() ? occupantAddress.toString() : sender.getUserAddress().toString();
     }
 
     public Iterator<Message> getMessageHistory() {
@@ -175,6 +189,30 @@ public final class MUCRoomHistory implements Externalizable {
      */
     public void addOldMessages(@Nonnull final Message... oldMessages) {
         historyStrategy.addMessage(oldMessages);
+    }
+
+    /**
+     * Merges messages that were exchanged in the past, each of which states its original time in a delayed-delivery
+     * element (XEP-0203), into the history of the chat room, in order of that time. When the history keeps a limited
+     * number of messages, the oldest by original time are the ones that are dropped, which may be the merged messages
+     * themselves. Messages without a body are ignored.
+     *
+     * Used by FMUC (XEP-0289) for the history that another node sends. No other way of adding to the history is
+     * affected.
+     *
+     * @param messages The messages to merge.
+     */
+    void mergeMessages(@Nonnull final List<Message> messages) {
+        final List<Message> toMerge = new ArrayList<>();
+        for (final Message message : messages) {
+            if (message.getBody() == null || message.getBody().trim().isEmpty() || message.getChildElement("delay", "urn:xmpp:delay") == null) {
+                continue;
+            }
+            toMerge.add(message.createCopy());
+        }
+        if (!toMerge.isEmpty()) {
+            historyStrategy.mergeMessages(toMerge);
+        }
     }
 
     /**

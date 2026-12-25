@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -123,6 +123,9 @@ public class MessageRouter extends BasicModule {
                     }
                 }
                 if (isAcceptable) {
+                    // Evaluate carbons eligibility before routing, as delivery to a local recipient removes the
+                    // <private/> element (on which the eligibility depends) from the stanza.
+                    final boolean carbonsEligible = Forwarded.isEligibleForCarbonsDelivery(packet);
                     try {
                         // Deliver stanza to requested route
                         routingTable.routePacket(recipientJID, packet);
@@ -132,7 +135,7 @@ public class MessageRouter extends BasicModule {
                     }
 
                     // Sent carbon copies to other resources of the sender:
-                    if (session != null && Forwarded.isEligibleForCarbonsDelivery(packet)) {
+                    if (session != null && carbonsEligible) {
                         List<JID> routes = routingTable.getRoutes(packet.getFrom().asBareJID(), null);
                         for (JID route : routes) {
                             // The sending server SHOULD NOT send a forwarded copy to the sending full JID if it is a Carbons-enabled resource.

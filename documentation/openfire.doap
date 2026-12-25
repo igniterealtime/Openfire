@@ -613,5 +613,12 @@
                 <xmpp:note xml:lang='en'>Implements most features, except for much of the Destination Address Selection as defined in RFC 6724, Section 6.</xmpp:note>
             </xmpp:SupportedXep>
         </implements>
+        <implements>
+            <xmpp:SupportedXep>
+                <xmpp:xep rdf:resource="https://xmpp.org/extensions/xep-0520.html"/>
+                <xmpp:version>0.1.0</xmpp:version>
+                <xmpp:note xml:lang='en'>Provided by the 'Terms of Service' plugin</xmpp:note>
+            </xmpp:SupportedXep>
+        </implements>
     </Project>
 </rdf:RDF>

@@ -112,10 +112,10 @@ S: &lt;continue xmlns='urn:xmpp:sasl:2'&gt;
    &lt;/continue&gt;
 C: &lt;next xmlns='urn:xmpp:sasl:2' task='TOS-ACCEPT'/&gt;
 S: &lt;task-data xmlns='urn:xmpp:sasl:2'&gt;
-     &lt;terms xmlns='urn:xmpp:termsofservice:0' version='2026-01'&gt;https://example.org/tos/terms&lt;/terms&gt;
+     &lt;terms xmlns='urn:xmpp:tos:0' version='2026-01'&gt;https://example.org/tos/terms&lt;/terms&gt;
    &lt;/task-data&gt;
 C: &lt;task-data xmlns='urn:xmpp:sasl:2'&gt;
-     &lt;accept xmlns='urn:xmpp:termsofservice:0' version='2026-01'/&gt;
+     &lt;accept xmlns='urn:xmpp:tos:0' version='2026-01'/&gt;
    &lt;/task-data&gt;
 S: &lt;success xmlns='urn:xmpp:sasl:2'&gt;...&lt;/success&gt;</code></pre>
         </fieldset>
@@ -590,7 +590,8 @@ public Sasl2Task createTask(String taskName, Sasl2TaskContext context) {
         </p>
         <ul>
             <li>
-                A terms-of-service acceptance task (mandatory pattern): it offers <code>TOS-ACCEPT</code> to every
+                A terms-of-service acceptance task (mandatory pattern), as defined in
+                <a href="https://xmpp.org/extensions/xep-0520.html">XEP-0520: SASL2 Terms of Service Acceptance Task</a>: it offers <code>TOS-ACCEPT</code> to every
                 account whose recorded acceptance is not for the currently active document version, walks the client
                 through a <code>&lt;terms/&gt;</code> / <code>&lt;accept/&gt;</code> exchange, and records the
                 acceptance once the version presented in <code>begin(...)</code> matches the version accepted in

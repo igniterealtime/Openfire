@@ -16,6 +16,7 @@
 
 package org.jivesoftware.openfire.pep;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.dom4j.DocumentHelper;
 import org.dom4j.Element;
 import org.dom4j.QName;
@@ -119,7 +120,11 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
 
     /**
      * The number of threads to keep in the thread pool used to send PEP notifications, even if they are idle.
+     *
+     * @deprecated This setting has no effect. The pool runs up to {@link #EXECUTOR_MAX_POOL_SIZE} threads, each of
+     * which stops after it has been idle for {@link #EXECUTOR_POOL_KEEP_ALIVE}.
      */
+    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
     public static final SystemProperty<Integer> EXECUTOR_CORE_POOL_SIZE = SystemProperty.Builder.ofType(Integer.class)
         .setKey("xmpp.pep.threadpool.size.core")
         .setMinValue(0)
@@ -138,7 +143,8 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         .build();
 
     /**
-     * The number of threads in the thread pool used to send PEP notifications is greater than the core, this is the maximum time that excess idle threads will wait for new tasks before terminating.
+     * The maximum time that an idle thread in the thread pool used to send PEP notifications waits for a new task before
+     * it stops. When zero, threads do not stop.
      */
     public static final SystemProperty<Duration> EXECUTOR_POOL_KEEP_ALIVE = SystemProperty.Builder.ofType(Duration.class)
         .setKey("xmpp.pep.threadpool.keepalive")
@@ -243,15 +249,7 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
             // keep the amount of workers low! See comment that goes with the
             // field named 'executor'.
             Log.debug("Starting executor service...");
-            executor = new ThreadPoolExecutor(
-                EXECUTOR_CORE_POOL_SIZE.getValue(),
-                EXECUTOR_MAX_POOL_SIZE.getValue(),
-                EXECUTOR_POOL_KEEP_ALIVE.getValue().toSeconds(),
-                TimeUnit.SECONDS,
-                new SynchronousQueue<>(),
-                new NamedThreadFactory( "pep-worker-", null, null, null ) );
-
-            executor = (ThreadPoolExecutor) Executors.newScheduledThreadPool(2, new NamedThreadFactory( "pep-worker-", null, null, null ) );
+            executor = createExecutor();
 
             if (JMXManager.isEnabled()) {
                 final ThreadPoolExecutorDelegateMBean mBean = new ThreadPoolExecutorDelegate(executor);
@@ -260,6 +258,32 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
         }
     }
     
+    /**
+     * Creates the thread pool that sends PEP notifications, configured by {@link #EXECUTOR_MAX_POOL_SIZE} and
+     * {@link #EXECUTOR_POOL_KEEP_ALIVE}. Tasks that arrive while all threads are busy wait in a queue.
+     *
+     * @return A new thread pool.
+     */
+    @VisibleForTesting
+    static ThreadPoolExecutor createExecutor() {
+        final int maxThreads = EXECUTOR_MAX_POOL_SIZE.getValue();
+        final Duration keepAlive = EXECUTOR_POOL_KEEP_ALIVE.getValue();
+
+        // OF-3540: a pool with a queue only grows to its core size, so that size is the maximum.
+        final ThreadPoolExecutor result = new ThreadPoolExecutor(
+            maxThreads,
+            maxThreads,
+            keepAlive.toSeconds(),
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(),
+            new NamedThreadFactory( "pep-worker-", null, null, null ) );
+        if (keepAlive.toSeconds() > 0) {
+            result.allowCoreThreadTimeOut(true);
+        }
+        Log.debug("Created executor service with at most {} threads, and an idle time after which a thread stops of {} (zero for never).", maxThreads, keepAlive);
+        return result;
+    }
+
     /**
      * Shuts down the executor by dropping all tasks from the queue. This method
      * will allow the executor to finish operations on running tasks for a

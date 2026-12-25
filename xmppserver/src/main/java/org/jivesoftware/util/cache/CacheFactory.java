@@ -143,6 +143,7 @@ public class CacheFactory {
         cacheNames.put(SessionManager.COMPONENT_SESSION_CACHE_NAME, "componentsSessions");
         cacheNames.put(SessionManager.CM_CACHE_NAME, "connManagerSessions");
         cacheNames.put(SessionManager.C2S_INFO_CACHE_NAME, "c2sInfoSessions");
+        cacheNames.put(SessionManager.C2S_ADDRESS_LOCKS_CACHE_NAME, "c2sAddressLocks");
         cacheNames.put(SessionManager.DOMAIN_SESSIONS_CACHE_NAME, "sessionsHostname");
         cacheNames.put(SessionManager.ISS_CACHE_NAME, "incServerSessions");
         cacheNames.put("Secret Keys Cache", "secretKeys");

@@ -1,5 +1,6 @@
 package org.jivesoftware.util.cache.lock;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.jivesoftware.util.cache.Cache;
 
 import javax.annotation.Nonnull;
@@ -44,7 +45,15 @@ public class LocalLock implements Lock
     public void lockInterruptibly() throws InterruptedException
     {
         ReentrantLock lock = lookupLockForAcquire(key);
-        lock.lockInterruptibly();
+        boolean acquired = false;
+        try {
+            lock.lockInterruptibly();
+            acquired = true;
+        } finally {
+            if (!acquired) {
+                lookupLockForRelease(key); // Not acquired: undo the count of this attempt, or the lock is never forgotten.
+            }
+        }
     }
 
     @Nonnull
@@ -59,14 +68,38 @@ public class LocalLock implements Lock
     public boolean tryLock()
     {
         ReentrantLock lock = lookupLockForAcquire(key);
-        return lock.tryLock();
+        final boolean acquired = lock.tryLock();
+        if (!acquired) {
+            lookupLockForRelease(key); // Not acquired: undo the count of this attempt, or the lock is never forgotten.
+        }
+        return acquired;
     }
 
     @Override
     public boolean tryLock(long time, @Nonnull TimeUnit unit) throws InterruptedException
     {
         ReentrantLock lock = lookupLockForAcquire(key);
-        return lock.tryLock(time, unit);
+        boolean acquired = false;
+        try {
+            acquired = lock.tryLock(time, unit);
+            return acquired;
+        } finally {
+            if (!acquired) {
+                lookupLockForRelease(key); // Not acquired: undo the count of this attempt, or the lock is never forgotten.
+            }
+        }
+    }
+
+    /**
+     * Returns whether a lock for the provided key of the provided cache is held, or is being acquired.
+     *
+     * @param key the key of the lock.
+     * @param cache the cache of the lock.
+     * @return true if this class keeps track of such a lock.
+     */
+    @VisibleForTesting
+    static boolean isTracked(Object key, Cache cache) {
+        return locks.containsKey(CacheKey.createCacheKey(cache, key));
     }
 
     @SuppressWarnings( "LockAcquiredButNotSafelyReleased" )

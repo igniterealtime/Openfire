@@ -42,6 +42,7 @@ import org.slf4j.LoggerFactory;
 import org.xmpp.packet.*;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -379,7 +380,8 @@ public class RoutingTableImpl extends BasicModule implements RoutingTable, Clust
             ClientRoute clientRoute = getClientRouteForLocalUser(jid);
             if (clientRoute != null) {
                 // RFC-6121 section 8.5.3.1. Resource Matches
-                if (localClientRoutingTable.isLocalRoute(jid)) {
+                // A local session of a route that now leads to another cluster node was replaced there (OF-3543).
+                if (server.getNodeID().equals(clientRoute.getNodeID()) && localClientRoutingTable.isLocalRoute(jid)) {
                     if (packet instanceof Message) {
                         ccMessage(jid, (Message) packet);
                     }
@@ -823,6 +825,10 @@ public class RoutingTableImpl extends BasicModule implements RoutingTable, Clust
     public ClientSession getClientRoute(JID jid) {
         // Check if this session is hosted by this cluster node
         ClientSession session = localClientRoutingTable.getRoute(jid);
+        if (session instanceof LocalClientSession local && (local.isClosed() || local.getConnection() == null)) {
+            // A closed session, or one that is detached to be resumed, may have been replaced on another cluster node (OF-3543).
+            return getRouteOfDisconnectedLocalSession(jid, local);
+        }
         if (session == null) {
             // The session is not in this JVM so assume remote
             RemoteSessionLocator locator = server.getRemoteSessionLocator();
@@ -835,6 +841,43 @@ public class RoutingTableImpl extends BasicModule implements RoutingTable, Clust
             }
         }
         return session;
+    }
+
+    /**
+     * Returns the session that an address leads to, given that the session that the local routing table holds for it is
+     * closed, or has no connection, such as a session that is detached to be resumed (XEP-0198).
+     *
+     * <p>When a session on another cluster node replaces a session on this node, the route moves to the other node, but
+     * the entry of the replaced session stays in the local routing table of this node. Such a leftover entry is removed,
+     * and the session on the other node is returned. In all other cases, the session that the local routing table holds
+     * for the address is returned.</p>
+     *
+     * <p>The lock of the route is not obtained. A caller that needs an answer that cannot change while it acts on it
+     * must hold that lock ({@link #getClientRouteLock(JID)}) itself.</p>
+     *
+     * @param jid the full JID of the route.
+     * @param disconnected the session that the local routing table held for that address, which is closed or has no connection.
+     * @return the session that the address leads to, or null when there is none.
+     */
+    @Nullable
+    private ClientSession getRouteOfDisconnectedLocalSession(@Nonnull final JID jid, @Nonnull final LocalClientSession disconnected) {
+        final ClientRoute route = usersCache.get(jid.toFullJID());
+        final RemoteSessionLocator locator = server.getRemoteSessionLocator();
+        if (route == null || locator == null || server.getNodeID().equals(route.getNodeID())) {
+            // The route leads here, or the cluster cache does not hold it, such as while it is refilled during a cluster join.
+            return localClientRoutingTable.getRoute(jid);
+        }
+        // Removed only if the entry still is that session, so that a session added here in the meantime is kept.
+        if (localClientRoutingTable.removeRoute(new DomainPair("", jid.toFullJID()), disconnected)) {
+            Log.debug("Removed the local route of session {} for '{}' (closed: {}), as the route now leads to cluster node {}.", disconnected.getStreamID(), jid, disconnected.isClosed(), route.getNodeID());
+        } else {
+            // Without a local entry, another thread removed the leftover first: the route still leads to the other node.
+            final ClientSession added = localClientRoutingTable.getRoute(jid);
+            if (added != null) {
+                return added;
+            }
+        }
+        return locator.getClientSession(route.getNodeID().toByteArray(), jid);
     }
 
     @Override

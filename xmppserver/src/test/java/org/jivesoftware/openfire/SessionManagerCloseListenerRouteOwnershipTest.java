@@ -33,6 +33,7 @@ import org.xmpp.packet.Presence;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.mockito.Mockito.*;
 
@@ -55,6 +56,7 @@ public class SessionManagerCloseListenerRouteOwnershipTest
 
     private SessionManager sessionManager;
     private RoutingTable routingTable;
+    private ReentrantLock routeLock;
     private PacketRouter packetRouter;
 
     @BeforeAll
@@ -69,6 +71,8 @@ public class SessionManagerCloseListenerRouteOwnershipTest
     {
         routingTable = mock(RoutingTable.class, withSettings().strictness(Strictness.LENIENT));
         packetRouter = mock(PacketRouter.class, withSettings().strictness(Strictness.LENIENT));
+        routeLock = new ReentrantLock();
+        when(routingTable.getClientRouteLock(any(JID.class))).thenReturn(routeLock);
 
         final XMPPServer server = Fixtures.mockXMPPServer();
         doReturn(routingTable).when(server).getRoutingTable();

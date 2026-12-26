@@ -232,7 +232,8 @@ public class S2SAdviceTest
             { "tcp", "fail.refused" }, { "tcp", "fail.none_attempted" }, { "tls", "fail.refused" }, { "tls", "fail.timed_out" },
             { "tls", "fail.stalled" }, { "certificate", "fail.revoked" }, { "authentication", "fail.closed_after_external" },
             { "authentication", "fail.reused_stream_id" }, { "authentication", "fail.restarted_stream_no_id" }, { "ping", "fail.local_error" },
-            { "stream", "fail.closed" }, { "tls", "fail.closed" }, { "authentication", "fail.closed" } }) {
+            { "stream", "fail.closed" }, { "tls", "fail.closed" }, { "authentication", "fail.closed" },
+            { "tls", "fail.closed_after_handshake" } }) {
             final S2SCheck check = checkOf(S2SCheck.KEY_PREFIX + expected[0] + ".");
             final S2SAdvice.Advice advice = S2SAdvice.forResult(result(check, CheckStatus.FAIL, expected[1])).orElseThrow();
             assertEquals(expected[0] + "." + expected[1], advice.id(), "the result " + expected[0] + "." + expected[1] + " needs advice of its own");

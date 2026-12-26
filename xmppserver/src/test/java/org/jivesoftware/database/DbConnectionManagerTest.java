@@ -15,11 +15,20 @@
  */
 package org.jivesoftware.database;
 
+import org.mockito.MockedStatic;
 import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.sql.SQLException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 public class DbConnectionManagerTest {
 
@@ -69,6 +78,29 @@ public class DbConnectionManagerTest {
         assertTrue(DbConnectionManager.ResultSetLimitKeyword.TOP.isPrefix(), "TOP should be treated as a prefix-style keyword.");
         assertFalse(DbConnectionManager.ResultSetLimitKeyword.FETCH_FIRST.isPrefix(), "FETCH_FIRST should be treated as a suffix-style keyword.");
         assertFalse(DbConnectionManager.ResultSetLimitKeyword.LIMIT.isPrefix(), "LIMIT should be treated as a suffix-style keyword.");
+    }
+
+    /**
+     * Verifies that a connection is closed when transaction initialization fails.
+     */
+    @Test
+    public void closesConnectionWhenDisablingAutoCommitFails() throws Exception {
+        final Connection connection = mock(Connection.class);
+        final SQLException failure = new SQLException("Unable to disable auto-commit");
+        doThrow(failure).when(connection).setAutoCommit(false);
+
+        try (MockedStatic<DbConnectionManager> db = org.mockito.Mockito.mockStatic(DbConnectionManager.class)) {
+            db.when(DbConnectionManager::getConnection).thenReturn(connection);
+            db.when(DbConnectionManager::isTransactionsSupported).thenReturn(true);
+            db.when(DbConnectionManager::getTransactionConnection).thenCallRealMethod();
+            db.when(() -> DbConnectionManager.closeConnection(connection)).thenCallRealMethod();
+
+            final SQLException thrown = assertThrows(SQLException.class, DbConnectionManager::getTransactionConnection,
+                "A failure to disable auto-commit must be reported.");
+
+            assertSame(failure, thrown, "The auto-commit failure must be preserved.");
+            verify(connection).close();
+        }
     }
 }
 

@@ -22,6 +22,8 @@ import org.jivesoftware.openfire.mbean.ThreadPoolExecutorDelegate;
 import org.jivesoftware.openfire.mbean.ThreadPoolExecutorDelegateMBean;
 import org.jivesoftware.util.NamedThreadFactory;
 import org.jivesoftware.util.SystemProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.management.ObjectName;
 import java.time.Duration;
@@ -36,6 +38,8 @@ import java.util.concurrent.*;
  */
 public class ArchiveManager extends BasicModule
 {
+    private static final Logger Log = LoggerFactory.getLogger(ArchiveManager.class);
+
     /**
      * The number of threads to keep in the thread pool that writes messages to the database, even if they are idle.
      */
@@ -126,7 +130,16 @@ public class ArchiveManager extends BasicModule
 
         if ( executor != null )
         {
+            // The database is still available, but not for long.
+            tasks.values().forEach(Archiver::stop);
             executor.shutdown();
+            try {
+                if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
+                    Log.warn("Stopping, although not all data that is to be archived has been stored.");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             executor = null;
         }
     }

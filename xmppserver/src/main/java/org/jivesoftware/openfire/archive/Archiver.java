@@ -68,7 +68,7 @@ public abstract class Archiver<E> implements Runnable
     // Reference to the queue in which work is produced.
     final PriorityBlockingQueue<ArchiveCandidate<E>> queue = new PriorityBlockingQueue<>();
 
-    private boolean running = true;
+    private volatile boolean running = true;
 
     private Instant lastProcessed = null;
 
@@ -116,7 +116,8 @@ public abstract class Archiver<E> implements Runnable
 
         // This loop is designed to write data to be stored in the database without much delay, while at the same
         // time allowing for batching of work that's produced at roughly the same time (which improves performance).
-        while ( running )
+        // What was offered before this archiver was stopped is stored: it can be more than what fits in one batch.
+        while ( running || !queue.isEmpty() )
         {
             // The batch of work for this iteration.
             new ArrayList<>();

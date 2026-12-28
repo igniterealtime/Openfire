@@ -25,6 +25,7 @@ import org.dom4j.io.XMPPPacketReader;
 import org.jivesoftware.openfire.*;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
 import org.jivesoftware.openfire.multiplex.UnknownStanzaException;
+import org.jivesoftware.openfire.net.InboundStanzas;
 import org.jivesoftware.openfire.net.MXParser;
 import org.jivesoftware.openfire.net.SaslStreamFeatures;
 import org.jivesoftware.openfire.net.VirtualConnection;
@@ -550,34 +551,54 @@ public class HttpSession extends LocalClientSession {
      * threads try to run this method simultaneously, the first one will trigger
      * the pending packets to be sent, while the second one will simply return
      * (as there are no packets left to send).
+     *
+     * @return false if the packets will not be processed, as the server is stopping.
      */
-    protected void sendPendingPackets(final List<Element> packetsToSend) {
+    protected boolean sendPendingPackets(final List<Element> packetsToSend) {
         if (packetsToSend == null || packetsToSend.isEmpty()) {
-            return;
+            return true;
+        }
+
+        // To be left when all packets of the request have been processed.
+        if (!InboundStanzas.getInstance().enter()) {
+            return false;
         }
 
         // Schedule in-order.
-        synchronized (router) {
-            HttpBindManager.getInstance().getSessionManager().execute(this, () -> {
-                Log.trace("Stream {}: sending {} packet(s)", streamID, packetsToSend.size());
-                // The amount and size of the packets is controlled by the (possibly unauthenticated) client. To prevent it
-                // from also controlling the amount of data that is logged, only the first unknown packet of a request is
-                // logged, in a limited amount of detail (and without a stack trace, which is always the same).
-                int unknownPackets = 0;
-                for (Element packet : packetsToSend) {
+        boolean scheduled = false;
+        try {
+            synchronized (router) {
+                HttpBindManager.getInstance().getSessionManager().execute(this, () -> {
                     try {
-                        router.route(packet);
-                    } catch (UnknownStanzaException e) {
-                        if (unknownPackets++ == 0) {
-                            Log.warn("On session {} client provided unknown packet type: {}", getStreamID(), StringUtils.abbreviate(packet.asXML(), 256));
+                        Log.trace("Stream {}: sending {} packet(s)", streamID, packetsToSend.size());
+                        // The amount and size of the packets is controlled by the (possibly unauthenticated) client. To prevent it
+                        // from also controlling the amount of data that is logged, only the first unknown packet of a request is
+                        // logged, in a limited amount of detail (and without a stack trace, which is always the same).
+                        int unknownPackets = 0;
+                        for (Element packet : packetsToSend) {
+                            try {
+                                router.route(packet);
+                            } catch (UnknownStanzaException e) {
+                                if (unknownPackets++ == 0) {
+                                    Log.warn("On session {} client provided unknown packet type: {}", getStreamID(), StringUtils.abbreviate(packet.asXML(), 256));
+                                }
+                            }
                         }
+                        if (unknownPackets > 1) {
+                            Log.warn("On session {} client provided {} more unknown packet(s) in the same request.", getStreamID(), unknownPackets - 1);
+                        }
+                    } finally {
+                        InboundStanzas.getInstance().leave();
                     }
-                }
-                if (unknownPackets > 1) {
-                    Log.warn("On session {} client provided {} more unknown packet(s) in the same request.", getStreamID(), unknownPackets - 1);
-                }
-            });
+                });
+                scheduled = true;
+            }
+        } finally {
+            if (!scheduled) {
+                InboundStanzas.getInstance().leave();
+            }
         }
+        return true;
     }
 
     /**
@@ -725,7 +746,12 @@ public class HttpSession extends LocalClientSession {
                     Log.debug("Detected a queued connection (for session {}) with request ID ({}) that is exactly one higher than the last sequential request ID ({}). This inbound data on this connection will now be processed, after which the connection can be used to send outbound data back to the client.", streamid, queuedRequestID, lastSequentialRequestID);
                     // The data that was provided by the client can now be processed by the server.
                     // The below sends this data asynchronously.
-                    sendPendingPackets(queuedConnection.getInboundDataQueue());
+                    if (!sendPendingPackets(queuedConnection.getInboundDataQueue())) {
+                        Log.debug("Not processing the data of a request (for session {}) with request ID ({}), as the server is stopping.", streamid, queuedRequestID);
+                        iter.remove();
+                        queuedConnection.refuse();
+                        break;
+                    }
 
                     // Evaluate edge-cases.
                     if (queuedConnection.isTerminate()) {

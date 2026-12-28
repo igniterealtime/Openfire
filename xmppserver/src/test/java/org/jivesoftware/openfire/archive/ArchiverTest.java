@@ -70,6 +70,31 @@ public class ArchiverTest
     }
 
     /**
+     * Verifies that everything that was offered to an archiver before it was stopped is stored, also when that does not fit in
+     * one batch.
+     */
+    @Test
+    public void testStopStoresWhatWasOffered() throws Exception
+    {
+        // Setup fixture.
+        final DummyArchiver archiver = new DummyArchiver( "test", 2, Duration.ofMillis( 5000 ), Duration.ofMillis( 50 ) );
+        for ( int i = 1; i <= 7; i++ )
+        {
+            archiver.archive( i );
+        }
+
+        // Execute system under test.
+        archiver.stop();
+        final Thread thread = new Thread( archiver );
+        thread.start();
+        thread.join( 10000 );
+
+        // Verify result.
+        assertFalse( thread.isAlive() );
+        assertEquals( 7, archiver.store.size() );
+    }
+
+    /**
      * The archiver is expected to wait for a certain amount of time, before
      * writing data to the store (this is intended to allow the archiver to batch
      * work). This test verifies that the data is written to the storage only

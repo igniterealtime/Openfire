@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -313,6 +313,33 @@ public class PluginLoadingSimpleHierarchyTest
         assertFalse(pluginManager.isLoaded("node_a_b"), "An instance of the child plugin's class file is not expected to be registered with the plugin manager (but it is).");
         // TODO Do we care about the plugin being extracted? Maybe just remove this line? assertTrueOrFalse(pluginManager.isExtracted("node_a_b")");
         assertTrue(pluginManager.isInstalled("node_a_b"), "Expected the 'plugins' directory to contain the child plugin jar file (but it does not) even if it cannot be loaded (it should be present in case the parent plugin gets installed immediately afterwards).");
+    }
+
+    /**
+     * Verifies that deleting a parent plugin completes the unloading of its child plugin, which includes notifying
+     * listeners that the child plugin was destroyed, while the extracted directory of the child plugin is kept.
+     */
+    @Test
+    public void testDeleteParentDestroysChildPlugin() throws Exception
+    {
+        // Setup test fixture.
+        if (!installPlugin("node_a")) {
+            fail("Unable to execute test: the parent plugin (that is to be deleted as part of this test) could not be installed during the test fixture setup.");
+        }
+        if (!installPlugin("node_a_b")) {
+            fail("Unable to execute test: the child plugin (of which the parent is to be deleted as part of this test) could not be installed during the test fixture setup.");
+        }
+
+        final Path childMarker = tempPluginDirectory.resolve("node_a_b").resolve("marker.txt");
+        Files.createFile(childMarker);
+
+        // Execute system under test.
+        pluginManager.deletePlugin("node_a");
+
+        // Verify result.
+        assertTrue(Files.exists(childMarker), "Expected the extracted directory of the child plugin to have been kept, as only the directory of the deleted plugin is to be removed (but it was not kept).");
+        assertTrue(lastDestroyTimes.containsKey("node_a"), "Expected listeners to have been notified that the deleted parent plugin was destroyed (but they were not).");
+        assertTrue(lastDestroyTimes.containsKey("node_a_b"), "Expected listeners to have been notified that the child plugin of the deleted parent plugin was destroyed (but they were not).");
     }
 
     /**

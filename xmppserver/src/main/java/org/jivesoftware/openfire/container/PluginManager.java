@@ -1134,21 +1134,30 @@ public class PluginManager
             return;
         }
 
-        doInPluginHierarchy(canonicalName, plugin, this::doDestroyPlugin);
-        doInPluginHierarchy(canonicalName, plugin, this::doDestroyClassLoader);
+        // OF-3545: the plugins of the hierarchy are determined before they are removed from the registry below, which
+        // is what doInPluginHierarchy uses to find them.
+        final Map<String, Plugin> hierarchy = new LinkedHashMap<>();
+        doInPluginHierarchy(canonicalName, plugin, hierarchy::put);
+        Log.debug( "Unloading plugin '{}' unloads these plugins: {}", canonicalName, hierarchy.keySet() );
+
+        hierarchy.forEach(this::doDestroyPlugin);
+        hierarchy.forEach(this::doDestroyClassLoader);
 
         // Remove from the loaded-plugin registry immediately after the classloader is torn down, so that isLoaded()
         // reflects the logical state even if physical file deletion is slow (e.g. on Windows where the JVM holds file
         // locks until GC). See OF-3208
-        doInPluginHierarchy(canonicalName, plugin, (String name, Plugin plug) -> {
+        hierarchy.forEach((String name, Plugin plug) -> {
             pluginsLoaded.remove(name);
             childPluginMap.remove(plug);
             parentPluginMap.remove(plug);
         });
 
-        doInPluginHierarchy(canonicalName, plugin, this::doDestroyExtractedFiles);
-        doInPluginHierarchy(canonicalName, plugin, this::doDestroyCaches); // TODO document if/why this is done here (and not as part of doDestroyPlugin, for example).
-        doInPluginHierarchy(canonicalName, plugin, this::firePluginDestroyedEvent);
+        // OF-3545: only the directory of the requested plugin is removed. The other plugins of the hierarchy are loaded
+        // again from their existing directory, which the plugin monitor does not extract again when its deletion
+        // partly fails (e.g. on Windows).
+        doDestroyExtractedFiles(canonicalName, plugin);
+        hierarchy.forEach(this::doDestroyCaches); // TODO document if/why this is done here (and not as part of doDestroyPlugin, for example).
+        hierarchy.forEach(this::firePluginDestroyedEvent);
 
         Log.info( "Successfully unloaded plugin '{}'.", canonicalName );
     }

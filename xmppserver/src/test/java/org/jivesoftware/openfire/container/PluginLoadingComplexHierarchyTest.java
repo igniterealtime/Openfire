@@ -235,6 +235,28 @@ public class PluginLoadingComplexHierarchyTest
     }
 
     /**
+     * Verifies that deleting the plugin at the top of the hierarchy notifies listeners that every plugin in the
+     * hierarchy, including the children of its children, was destroyed.
+     */
+    @Test
+    public void testDelete_Node_A_NotifiesDestructionOfWholeHierarchy() throws Exception
+    {
+        // Setup test fixture.
+        final String[] hierarchy = { "node_a", "node_a_b", "node_a_c", "node_a_c_d", "node_a_c_e" };
+        for (final String pluginName : hierarchy) {
+            assertIsActive(pluginName); // Installed in setUp().
+        }
+
+        // Execute system under test.
+        pluginManager.deletePlugin("node_a");
+
+        // Verify result.
+        for (final String pluginName : hierarchy) {
+            assertTrue(lastDestroyTimes.containsKey(pluginName), "Expected listeners to have been notified that plugin '" + pluginName + "' was destroyed when 'node_a' was deleted (but they were not).");
+        }
+    }
+
+    /**
      * Verifies that a parent plugin can be deleted, which causes a child plugin to be unloaded too.
      *
      * Note that it is expected that the JAR file of the parent plugin is removed (as the parent is uninstalled) while

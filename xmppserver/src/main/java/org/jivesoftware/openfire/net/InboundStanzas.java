@@ -60,6 +60,13 @@ public final class InboundStanzas
     }
 
     /**
+     * @return true if no stanza is processed any more, as the server is stopping.
+     */
+    public synchronized boolean isRefused() {
+        return refused;
+    }
+
+    /**
      * Allows stanzas to be processed (again).
      */
     public synchronized void accept() {

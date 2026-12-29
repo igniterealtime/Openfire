@@ -56,7 +56,9 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.stream.Collectors;
 
 /**
  * A session represents a series of interactions with an XMPP client sending packets using the HTTP
@@ -565,39 +567,36 @@ public class HttpSession extends LocalClientSession {
         }
 
         // Schedule in-order.
-        boolean scheduled = false;
+        final CompletableFuture<Void> processing;
         try {
             synchronized (router) {
-                HttpBindManager.getInstance().getSessionManager().execute(this, () -> {
-                    try {
-                        Log.trace("Stream {}: sending {} packet(s)", streamID, packetsToSend.size());
-                        // The amount and size of the packets is controlled by the (possibly unauthenticated) client. To prevent it
-                        // from also controlling the amount of data that is logged, only the first unknown packet of a request is
-                        // logged, in a limited amount of detail (and without a stack trace, which is always the same).
-                        int unknownPackets = 0;
-                        for (Element packet : packetsToSend) {
-                            try {
-                                router.route(packet);
-                            } catch (UnknownStanzaException e) {
-                                if (unknownPackets++ == 0) {
-                                    Log.warn("On session {} client provided unknown packet type: {}", getStreamID(), StringUtils.abbreviate(packet.asXML(), 256));
-                                }
+                processing = HttpBindManager.getInstance().getSessionManager().execute(this, () -> {
+                    Log.trace("Stream {}: sending {} packet(s)", streamID, packetsToSend.size());
+                    // The amount and size of the packets is controlled by the (possibly unauthenticated) client. To prevent it
+                    // from also controlling the amount of data that is logged, only the first unknown packet of a request is
+                    // logged, in a limited amount of detail (and without a stack trace, which is always the same).
+                    int unknownPackets = 0;
+                    for (Element packet : packetsToSend) {
+                        try {
+                            router.route(packet);
+                        } catch (UnknownStanzaException e) {
+                            if (unknownPackets++ == 0) {
+                                Log.warn("On session {} client provided unknown packet type: {}", getStreamID(), StringUtils.abbreviate(packet.asXML(), 256));
                             }
                         }
-                        if (unknownPackets > 1) {
-                            Log.warn("On session {} client provided {} more unknown packet(s) in the same request.", getStreamID(), unknownPackets - 1);
-                        }
-                    } finally {
-                        InboundStanzas.getInstance().leave();
+                    }
+                    if (unknownPackets > 1) {
+                        Log.warn("On session {} client provided {} more unknown packet(s) in the same request.", getStreamID(), unknownPackets - 1);
                     }
                 });
-                scheduled = true;
             }
-        } finally {
-            if (!scheduled) {
-                InboundStanzas.getInstance().leave();
-            }
+        } catch (RuntimeException e) {
+            InboundStanzas.getInstance().leave();
+            throw e;
         }
+
+        // The packets are not processed when an earlier task of this session failed. That is not to be waited for either.
+        processing.whenComplete((r, e) -> InboundStanzas.getInstance().leave());
         return true;
     }
 
@@ -648,6 +647,10 @@ public class HttpSession extends LocalClientSession {
                     // If onTimeout does not result in a complete(), the container falls back to default behavior.
                     // This is why this body is to be delivered in a non-async fashion.
                     synchronized (connectionQueue) {
+                        if (refuseUnprocessedConnections().contains(connection)) {
+                            return;
+                        }
+
                         // Consume the connection that is timing out, by removing it from the queue and sending data to it.
                         connectionQueue.remove(connection);
                         deliver(connection, Collections.singletonList(new Deliverable("")), false);
@@ -748,9 +751,7 @@ public class HttpSession extends LocalClientSession {
                     // The below sends this data asynchronously.
                     if (!sendPendingPackets(queuedConnection.getInboundDataQueue())) {
                         Log.debug("Not processing the data of a request (for session {}) with request ID ({}), as the server is stopping.", streamid, queuedRequestID);
-                        iter.remove();
-                        queuedConnection.refuse();
-                        break;
+                        break; // This connection is refused below, with the ones that follow it.
                     }
 
                     // Evaluate edge-cases.
@@ -794,6 +795,8 @@ public class HttpSession extends LocalClientSession {
                 }
             }
 
+            refuseUnprocessedConnections();
+
             if (!mustClose) {
                 // If a connection became available for delivery and there's pending data to be delivered, deliver immediately.
                 // Request ID of the new connection 'fits in the window'
@@ -831,6 +834,28 @@ public class HttpSession extends LocalClientSession {
         if (mustClose) {
             close();
         }
+    }
+
+    /**
+     * When the server is stopping, refuses the connections of which the inbound data has not been processed: those that have a
+     * request ID higher than the last one in the 'gap-less' sequence. Their data will not be processed any more, which
+     * makes any response other than an error wrong.
+     *
+     * @return the connections that were refused. They are no longer in the queue.
+     */
+    @GuardedBy("connectionQueue")
+    private List<HttpConnection> refuseUnprocessedConnections()
+    {
+        if (!InboundStanzas.getInstance().isRefused()) {
+            return Collections.emptyList();
+        }
+
+        final List<HttpConnection> unprocessed = connectionQueue.stream()
+            .filter(connection -> connection.getRequestId() > lastSequentialRequestID)
+            .collect(Collectors.toList());
+        connectionQueue.removeAll(unprocessed);
+        unprocessed.forEach(HttpConnection::refuse);
+        return unprocessed;
     }
 
     @Override
@@ -1098,6 +1123,8 @@ public class HttpSession extends LocalClientSession {
                 // not eligible to receive data. These facts combines should rule out the need to flush pending elements to
                 // open connections in this method.
                 synchronized (connectionQueue) {
+                    refuseUnprocessedConnections();
+
                     boolean isFirst = true;
                     while (!connectionQueue.isEmpty()) {
                         final HttpConnection toClose = connectionQueue.poll();

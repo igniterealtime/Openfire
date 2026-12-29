@@ -20,16 +20,24 @@ import org.jivesoftware.Fixtures;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.net.InboundStanzas;
 import org.jivesoftware.openfire.spi.BasicStreamIDFactory;
+import org.jivesoftware.openfire.spi.ConnectionType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import javax.servlet.AsyncContext;
+import javax.servlet.AsyncEvent;
+import javax.servlet.AsyncListener;
+import javax.servlet.ServletOutputStream;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
+import java.net.InetAddress;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -39,6 +47,7 @@ import static org.mockito.Mockito.*;
  */
 public class HttpSessionStopTest
 {
+    private HttpSession.HttpVirtualConnection connection;
     private HttpSession session;
 
     @BeforeAll
@@ -53,8 +62,10 @@ public class HttpSessionStopTest
     {
         //noinspection deprecation
         XMPPServer.setInstance(Fixtures.mockXMPPServer());
-        session = new HttpSession(mock(HttpSession.HttpVirtualConnection.class), Fixtures.XMPP_DOMAIN, BasicStreamIDFactory.createStreamID("stopping"), 1,
+        connection = new HttpSession.HttpVirtualConnection(InetAddress.getLoopbackAddress(), null, ConnectionType.BOSH_C2S);
+        session = new HttpSession(connection, Fixtures.XMPP_DOMAIN, BasicStreamIDFactory.createStreamID("stopping"), 1,
             null, Locale.ENGLISH, Duration.ofSeconds(60), 1, false, Duration.ofSeconds(5), 2, Duration.ofSeconds(60), Duration.ofSeconds(30), 1, 6);
+        connection.init(session);
     }
 
     @AfterEach
@@ -69,15 +80,110 @@ public class HttpSessionStopTest
     @Test
     public void requestIsRefusedWhenTheServerStops() throws Exception
     {
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        final AsyncContext request = request(2);
+
+        verifyRefused(request);
+    }
+
+    /**
+     * The data of a request that arrived before the one with the preceding request ID is not processed either.
+     */
+    @Test
+    public void requestThatWaitsForTheRefusedOneIsRefused() throws Exception
+    {
+        final AsyncContext third = request(3);
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        final AsyncContext second = request(2);
+
+        verifyRefused(second);
+        verifyRefused(third);
+    }
+
+    @Test
+    public void requestThatFollowsTheRefusedOneIsRefused() throws Exception
+    {
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        final AsyncContext second = request(2);
+        final AsyncContext third = request(3);
+
+        verifyRefused(second);
+        verifyRefused(third);
+    }
+
+    /**
+     * The request with the preceding request ID never arrives.
+     */
+    @Test
+    public void requestThatStillWaitsIsRefusedWhenTheSessionIsClosed() throws Exception
+    {
+        final AsyncContext third = request(3);
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        connection.closeVirtualConnection(null);
+
+        verifyRefused(third);
+    }
+
+    @Test
+    public void requestThatStillWaitsIsRefusedWhenItTimesOut() throws Exception
+    {
+        final AsyncContext third = request(3);
+        final ArgumentCaptor<AsyncListener> listener = ArgumentCaptor.forClass(AsyncListener.class);
+        verify(third).addListener(listener.capture());
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        listener.getValue().onTimeout(new AsyncEvent(third));
+
+        verifyRefused(third);
+    }
+
+    /**
+     * When a task of a session fails, the ones that were scheduled after it are not executed. These are not to be waited for.
+     */
+    @Test
+    public void dataThatIsNotProcessedAfterAFailureIsNotWaitedFor() throws Exception
+    {
+        final HttpSessionManager manager = HttpBindManager.getInstance().getSessionManager();
+        manager.start();
+        try {
+            final CountDownLatch scheduled = new CountDownLatch(1);
+            manager.execute(session, () -> {
+                try {
+                    scheduled.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new IllegalStateException("Thrown by a test, on purpose.");
+            });
+            request(2);
+            scheduled.countDown();
+
+            assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+        } finally {
+            manager.stop();
+        }
+    }
+
+    private AsyncContext request(final long rid) throws Exception
+    {
         final HttpServletResponse response = mock(HttpServletResponse.class);
+        when(response.getOutputStream()).thenReturn(mock(ServletOutputStream.class));
         final AsyncContext context = mock(AsyncContext.class);
         when(context.getRequest()).thenReturn(mock(HttpServletRequest.class));
         when(context.getResponse()).thenReturn(response);
-        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
 
-        session.forwardRequest(HttpBindBody.from("<body xmlns='http://jabber.org/protocol/httpbind' rid='2' sid='stopping'>"
+        session.forwardRequest(HttpBindBody.from("<body xmlns='http://jabber.org/protocol/httpbind' rid='" + rid + "' sid='stopping'>"
             + "<message xmlns='jabber:client' to='jane@" + Fixtures.XMPP_DOMAIN + "'><body>hello</body></message></body>"), context);
+        return context;
+    }
 
+    private static void verifyRefused(final AsyncContext context) throws Exception
+    {
+        final HttpServletResponse response = (HttpServletResponse) context.getResponse();
         verify(response).setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
         verify(response, never()).getOutputStream();
         verify(context).complete();

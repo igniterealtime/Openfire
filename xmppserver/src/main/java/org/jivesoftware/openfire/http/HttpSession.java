@@ -494,6 +494,14 @@ public class HttpSession extends LocalClientSession {
                 throw new HttpBindException("Unexpected RID error.", BoshBindingError.itemNotFound);
             }
 
+            // When the server is stopping, a request of which the data has not been processed must not be answered for being a repeated one.
+            refuseUnprocessedConnections(lastSequentialRequestID);
+            if (InboundStanzas.getInstance().isRefused() && rid > lastSequentialRequestID && rid <= lastAnsweredRequestID) {
+                Log.debug("Not processing the data of a repeated request (for session {}) with request ID ({}), as the server is stopping.", streamid, rid);
+                connection.refuse();
+                return;
+            }
+
             // Check for retransmission.
             if (rid <= lastAnsweredRequestID) {
                 Log.debug("Request {} on session {} appears to be a request for redelivery, as the last answered RID is {}", rid, getStreamID(), lastAnsweredRequestID);
@@ -647,7 +655,7 @@ public class HttpSession extends LocalClientSession {
                     // If onTimeout does not result in a complete(), the container falls back to default behavior.
                     // This is why this body is to be delivered in a non-async fashion.
                     synchronized (connectionQueue) {
-                        if (refuseUnprocessedConnections().contains(connection)) {
+                        if (refuseUnprocessedConnections(lastSequentialRequestID).contains(connection)) {
                             return;
                         }
 
@@ -773,6 +781,7 @@ public class HttpSession extends LocalClientSession {
                             mustClose = true;
                         } else {
                             Log.debug("Connection (for session {}) with request ID ({}) is a request to pause (for {}).", getStreamID(), queuedRequestID, queuedConnection.getPause());
+                            refuseUnprocessedConnections(queuedRequestID); // Pausing answers all connections.
                             pause(queuedConnection.getPause());
                             queuedConnection.deliverBody(createEmptyBody(false, queuedRequestID), true);
                             setLastResponseEmpty(true);
@@ -795,7 +804,7 @@ public class HttpSession extends LocalClientSession {
                 }
             }
 
-            refuseUnprocessedConnections();
+            refuseUnprocessedConnections(lastSequentialRequestID);
 
             if (!mustClose) {
                 // If a connection became available for delivery and there's pending data to be delivered, deliver immediately.
@@ -805,7 +814,7 @@ public class HttpSession extends LocalClientSession {
                     // Note that the code leading up to here checks if the Request ID of the new connection 'fits in the window',
                     // which means that for polling sessions, the request ID must have been a sequential one, which in turn should
                     // guarantee that 'a new connection is now available for delivery').
-                    assert aConnectionAvailableForDelivery; // FIXME: OF-2451: the edge-cases evaluated above make this assertion not necessarily true.
+                    assert aConnectionAvailableForDelivery || InboundStanzas.getInstance().isRefused(); // FIXME: OF-2451: the edge-cases evaluated above make this assertion not necessarily true.
                 }
 
                 if (isPollingSession() || aConnectionAvailableForDelivery) {
@@ -841,17 +850,18 @@ public class HttpSession extends LocalClientSession {
      * request ID higher than the last one in the 'gap-less' sequence. Their data will not be processed any more, which
      * makes any response other than an error wrong.
      *
+     * @param lastProcessedRequestID The request ID of the last connection of which the inbound data has been processed.
      * @return the connections that were refused. They are no longer in the queue.
      */
     @GuardedBy("connectionQueue")
-    private List<HttpConnection> refuseUnprocessedConnections()
+    private List<HttpConnection> refuseUnprocessedConnections(final long lastProcessedRequestID)
     {
         if (!InboundStanzas.getInstance().isRefused()) {
             return Collections.emptyList();
         }
 
         final List<HttpConnection> unprocessed = connectionQueue.stream()
-            .filter(connection -> connection.getRequestId() > lastSequentialRequestID)
+            .filter(connection -> connection.getRequestId() > lastProcessedRequestID)
             .collect(Collectors.toList());
         connectionQueue.removeAll(unprocessed);
         unprocessed.forEach(HttpConnection::refuse);
@@ -1123,7 +1133,7 @@ public class HttpSession extends LocalClientSession {
                 // not eligible to receive data. These facts combines should rule out the need to flush pending elements to
                 // open connections in this method.
                 synchronized (connectionQueue) {
-                    refuseUnprocessedConnections();
+                    refuseUnprocessedConnections(lastSequentialRequestID);
 
                     boolean isFirst = true;
                     while (!connectionQueue.isEmpty()) {

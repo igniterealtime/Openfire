@@ -62,10 +62,7 @@ public class HttpSessionStopTest
     {
         //noinspection deprecation
         XMPPServer.setInstance(Fixtures.mockXMPPServer());
-        connection = new HttpSession.HttpVirtualConnection(InetAddress.getLoopbackAddress(), null, ConnectionType.BOSH_C2S);
-        session = new HttpSession(connection, Fixtures.XMPP_DOMAIN, BasicStreamIDFactory.createStreamID("stopping"), 1,
-            null, Locale.ENGLISH, Duration.ofSeconds(60), 1, false, Duration.ofSeconds(5), 2, Duration.ofSeconds(60), Duration.ofSeconds(30), 1, 6);
-        connection.init(session);
+        session = createSession(Duration.ofSeconds(60), 1);
     }
 
     @AfterEach
@@ -142,6 +139,66 @@ public class HttpSessionStopTest
     }
 
     /**
+     * A client sends a request again when it takes its earlier connection for lost.
+     */
+    @Test
+    public void requestThatStillWaitsIsRefusedWhenItIsSentAgain() throws Exception
+    {
+        final AsyncContext third = request(3);
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        final AsyncContext repeated = request(3);
+        final AsyncContext repeatedOnceMore = request(3);
+
+        verifyRefused(third);
+        verifyRefused(repeated);
+        verifyRefused(repeatedOnceMore);
+    }
+
+    @Test
+    public void requestThatTimedOutUnprocessedIsRefusedWhenItIsSentAgain() throws Exception
+    {
+        final AsyncContext third = request(3);
+        final ArgumentCaptor<AsyncListener> listener = ArgumentCaptor.forClass(AsyncListener.class);
+        verify(third).addListener(listener.capture());
+        listener.getValue().onTimeout(new AsyncEvent(third));
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        final AsyncContext repeated = request(3);
+
+        verifyRefused(repeated);
+    }
+
+    /**
+     * A request to pause has all connections answered.
+     */
+    @Test
+    public void requestThatStillWaitsIsRefusedWhenTheSessionIsPaused() throws Exception
+    {
+        final AsyncContext third = request(3);
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        try {
+            request("<body xmlns='http://jabber.org/protocol/httpbind' rid='2' sid='stopping' pause='10'/>");
+        } catch (HttpConnectionClosedException e) {
+            // The connection of the request to pause itself can have been closed too.
+        }
+
+        verifyRefused(third);
+    }
+
+    @Test
+    public void requestOfPollingSessionIsRefusedWhenTheServerStops() throws Exception
+    {
+        session = createSession(Duration.ZERO, 0);
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+
+        final AsyncContext request = request(2);
+
+        verifyRefused(request);
+    }
+
+    /**
      * When a task of a session fails, the ones that were scheduled after it are not executed. These are not to be waited for.
      */
     @Test
@@ -168,7 +225,22 @@ public class HttpSessionStopTest
         }
     }
 
+    private HttpSession createSession(final Duration wait, final int hold) throws Exception
+    {
+        connection = new HttpSession.HttpVirtualConnection(InetAddress.getLoopbackAddress(), null, ConnectionType.BOSH_C2S);
+        final HttpSession result = new HttpSession(connection, Fixtures.XMPP_DOMAIN, BasicStreamIDFactory.createStreamID("stopping"), 1,
+            null, Locale.ENGLISH, wait, hold, false, Duration.ofSeconds(5), 2, Duration.ofSeconds(60), Duration.ofSeconds(30), 1, 6);
+        connection.init(result);
+        return result;
+    }
+
     private AsyncContext request(final long rid) throws Exception
+    {
+        return request("<body xmlns='http://jabber.org/protocol/httpbind' rid='" + rid + "' sid='stopping'>"
+            + "<message xmlns='jabber:client' to='jane@" + Fixtures.XMPP_DOMAIN + "'><body>hello</body></message></body>");
+    }
+
+    private AsyncContext request(final String body) throws Exception
     {
         final HttpServletResponse response = mock(HttpServletResponse.class);
         when(response.getOutputStream()).thenReturn(mock(ServletOutputStream.class));
@@ -176,8 +248,7 @@ public class HttpSessionStopTest
         when(context.getRequest()).thenReturn(mock(HttpServletRequest.class));
         when(context.getResponse()).thenReturn(response);
 
-        session.forwardRequest(HttpBindBody.from("<body xmlns='http://jabber.org/protocol/httpbind' rid='" + rid + "' sid='stopping'>"
-            + "<message xmlns='jabber:client' to='jane@" + Fixtures.XMPP_DOMAIN + "'><body>hello</body></message></body>"), context);
+        session.forwardRequest(HttpBindBody.from(body), context);
         return context;
     }
 

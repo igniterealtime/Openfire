@@ -304,6 +304,92 @@ public class SaslStreamFeaturesTest
     }
 
     /**
+     * No channel-binding types are announced when the only offered mechanisms that use channel binding are FAST
+     * mechanisms, because XEP-0440 clients abort when types are announced without a SCRAM-*-PLUS mechanism.
+     */
+    @Test
+    public void appendSASLFeatures_announcesNoChannelBindingTypes_whenOnlyOfferedFastMechanismsUseThem()
+    {
+        try (final MockedStatic<ChannelBindingProviderManager> managers = mockStatic(ChannelBindingProviderManager.class))
+        {
+            // Setup test fixture.
+            final ChannelBindingProviderManager manager = mock(ChannelBindingProviderManager.class);
+            managers.when(ChannelBindingProviderManager::getInstance).thenReturn(manager);
+            when(manager.getSupportedChannelBindingTypes()).thenReturn(Set.of("tls-exporter"));
+            when(manager.supportsChannelBinding("tls-exporter")).thenReturn(true);
+
+            FastTokenManager.ENABLE_FAST.setValue(true);
+            SASLAuthentication.ENABLE_SASL2.setValue(true);
+            SaslMechanismCatalog.setEnabledMechanisms(Collections.singletonList("PLAIN"));
+
+            final Connection connection = mock(Connection.class);
+            when(connection.isEncrypted()).thenReturn(true);
+            when(connection.getSupportedChannelBindingTypes()).thenReturn(Set.of("tls-exporter"));
+
+            final StreamID streamID = new BasicStreamIDFactory().createStreamID();
+            final LocalClientSession session = new LocalClientSession(Fixtures.XMPP_DOMAIN, connection, streamID, Locale.ENGLISH);
+
+            // Execute system under test.
+            final List<Element> features = new ArrayList<>();
+            SaslStreamFeatures.appendSASLFeatures(session, features);
+
+            // Verify result.
+            assertTrue(FastSessionState.getAdvertisedMechanisms(session).orElseThrow().stream().anyMatch(mechanism -> mechanism.endsWith("-EXPR")),
+                "Test setup issue: expected a channel-binding FAST mechanism to be offered, so that it not causing an announcement is what this test observes.");
+            assertFalse(features.stream().anyMatch(e -> "sasl-channel-binding".equals(e.getName())),
+                "No channel-binding types may be announced when no standard (SCRAM-*-PLUS) mechanism uses them, as XEP-0440 clients then abort authentication.");
+            assertEquals(Set.of(), SASLAuthentication.getAdvertisedChannelBindingTypes(session).orElseThrow(),
+                "No channel-binding types may be recorded as advertised when none were, or the XEP-0474 hash the server computes will not match the one the peer computes.");
+        }
+    }
+
+    /**
+     * Channel-binding types are still announced when a SCRAM-*-PLUS mechanism is offered next to FAST mechanisms
+     * that use channel binding: those FAST mechanisms must not suppress the announcement that SCRAM-*-PLUS needs.
+     */
+    @Test
+    public void appendSASLFeatures_announcesChannelBindingTypes_whenScramPlusIsOfferedNextToChannelBindingFastMechanisms()
+    {
+        try (final MockedStatic<AuthFactory> authFactory = mockStatic(AuthFactory.class);
+             final MockedStatic<ChannelBindingProviderManager> managers = mockStatic(ChannelBindingProviderManager.class))
+        {
+            // Setup test fixture.
+            final ChannelBindingProviderManager manager = mock(ChannelBindingProviderManager.class);
+            managers.when(ChannelBindingProviderManager::getInstance).thenReturn(manager);
+            when(manager.getSupportedChannelBindingTypes()).thenReturn(Set.of("tls-server-end-point", "tls-exporter"));
+            when(manager.supportsChannelBinding("tls-exporter")).thenReturn(true);
+
+            FastTokenManager.ENABLE_FAST.setValue(true);
+            SASLAuthentication.ENABLE_SASL2.setValue(true);
+            SaslMechanismCatalog.setEnabledMechanisms(List.of("SCRAM-SHA-1", "SCRAM-SHA-1-PLUS"));
+            authFactory.when(AuthFactory::supportsScram).thenReturn(true);
+            authFactory.when(() -> AuthFactory.getScramMechanisms(any())).thenReturn(Set.of("SCRAM-SHA-1"));
+            authFactory.when(AuthFactory::getFallbackScramMechanisms).thenReturn(Set.of("SCRAM-SHA-1"));
+
+            final Connection connection = mock(Connection.class);
+            when(connection.isEncrypted()).thenReturn(true);
+            when(connection.getSupportedChannelBindingTypes()).thenReturn(Set.of("tls-server-end-point", "tls-exporter"));
+
+            final StreamID streamID = new BasicStreamIDFactory().createStreamID();
+            final LocalClientSession session = new LocalClientSession(Fixtures.XMPP_DOMAIN, connection, streamID, Locale.ENGLISH);
+
+            // Execute system under test.
+            final List<Element> features = new ArrayList<>();
+            SaslStreamFeatures.appendSASLFeatures(session, features);
+
+            // Verify result.
+            assertTrue(FastSessionState.getAdvertisedMechanisms(session).orElseThrow().stream().anyMatch(mechanism -> mechanism.endsWith("-EXPR")),
+                "Test setup issue: expected a channel-binding FAST mechanism to be offered next to SCRAM-SHA-1-PLUS.");
+            assertTrue(advertisedMechanismsIn(features).contains("SCRAM-SHA-1-PLUS"),
+                "Test setup issue: expected SCRAM-SHA-1-PLUS to be offered to this session.");
+            assertEquals(Set.of("tls-server-end-point", "tls-exporter"), advertisedChannelBindingTypesIn(features),
+                "The channel-binding types must be announced when SCRAM-SHA-1-PLUS is offered, also when FAST mechanisms that use channel binding are offered too.");
+            assertEquals(advertisedChannelBindingTypesIn(features), SASLAuthentication.getAdvertisedChannelBindingTypes(session).orElseThrow(),
+                "The recorded channel-binding types must be exactly those rendered into the stream features, or the XEP-0474 hash will not match.");
+        }
+    }
+
+    /**
      * A SASL2 element is still offered when only FAST mechanisms are eligible, since the XEP-0484 inline feature it
      * carries is how those are advertised.
      *

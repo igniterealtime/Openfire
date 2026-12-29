@@ -91,10 +91,16 @@ public class SaslStreamFeatures
         }
 
         // Everything that is actually offered, and nothing that is not: a FAST mechanism that is filtered out here
-        // must not go on to contribute a channel-binding type or make a feature element look non-empty.
+        // must not make a feature element look non-empty.
         final Set<String> offered = new HashSet<>(standardMechanisms);
         offered.addAll(fastMechanisms);
-        final Set<String> channelBindingTypes = SaslMechanismEligibility.getAdvertisableChannelBindingTypes(session, offered);
+
+        // Channel-binding types are announced for the standard mechanisms only. FAST mechanisms name their binding
+        // type, and XEP-0440 clients abort when types are announced without a SCRAM-*-PLUS mechanism.
+        final Set<String> channelBindingTypes = SaslMechanismEligibility.getAdvertisableChannelBindingTypes(session, standardMechanisms);
+        if (channelBindingTypes.isEmpty() && fastMechanisms.stream().anyMatch(MechanismName::requiresChannelBinding)) {
+            Log.debug("Not announcing channel-binding types to session '{}': only FAST mechanisms {} use channel binding, and no standard mechanism among {} does.", session, fastMechanisms, standardMechanisms);
+        }
         Log.trace("Recorded advertised channel-binding types for session '{}': {}", session, channelBindingTypes);
         SASLAuthentication.setAdvertisedChannelBindingTypes(session, channelBindingTypes);
 

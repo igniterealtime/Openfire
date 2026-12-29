@@ -403,7 +403,6 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             }
             // Check for 'ghost' users (OF-910 / OF-2209 / OF-2369)
             if (isDeliveryRelatedErrorResponse(packet)) {
-                Log.info("Received a stanza that contained a delivery-related error response from {}. This is indicative of a 'ghost' user. Removing this user from all chat rooms.", packet.getFrom());
                 removeChatUser(packet.getFrom());
                 return;
             }
@@ -2231,13 +2230,22 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
     }
 
     /**
-     * Removes a user from all chat rooms.
+     * Removes a user that is believed to be a 'ghost' from all chat rooms.
+     * <p>
+     * Several delivery-related errors for the same user can arrive at the same time, for example when a failed
+     * connection to a remote domain bounces every stanza that was queued for it. The removals of one user from a
+     * room are serialised by the room lock; a removal that finds the user (or the room) already gone logs at debug
+     * level instead of reporting an inconsistency.
      *
      * @param userAddress The user's normal jid, not the chat nickname jid.
      */
     private void removeChatUser(final JID userAddress)
     {
         final Set<String> roomNames = occupantManager.roomNamesForAddress(userAddress);
+        if (roomNames.isEmpty()) {
+            Log.debug("User '{}' is not an occupant of any room of service '{}' (any more), so there is no ghost user to remove.", userAddress, chatServiceName);
+            return;
+        }
 
         for (final String roomName : roomNames)
         {
@@ -2246,16 +2254,27 @@ public class MultiUserChatServiceImpl implements Component, MultiUserChatService
             try {
                 final MUCRoom room = getChatRoom(roomName);
                 if (room == null) {
-                    // Mismatch between MUCUser#getRooms() and MUCRoom#localMUCRoomManager ?
-                    Log.warn("User '{}' appears to have been an occupant of room '{}' of service '{}' but that room does not seem to exist.", userAddress, roomName, chatServiceName);
+                    // A concurrent removal of the last occupant may have destroyed a non-persistent room (OF-3537).
+                    if (occupantManager.roomNamesForAddress(userAddress).contains(roomName)) {
+                        // Mismatch between MUCUser#getRooms() and MUCRoom#localMUCRoomManager ?
+                        Log.warn("User '{}' appears to have been an occupant of room '{}' of service '{}' but that room does not seem to exist.", userAddress, roomName, chatServiceName);
+                    } else {
+                        Log.debug("Ghost user '{}' was already removed from room '{}' of service '{}', which no longer exists.", userAddress, roomName, chatServiceName);
+                    }
                     continue;
                 }
                 final MUCOccupant occupant = room.getOccupantByFullJID(userAddress);
                 if (occupant == null) {
-                    // Mismatch between MUCUser#getRooms() and MUCRoom#occupants ?
-                    Log.warn("User '{}' appears to have been an occupant of room '{}' of service '{}' but the associated occupant data does not seem to exist.", userAddress, roomName, chatServiceName);
+                    // A concurrent removal of the same user that got the lock first also updated the occupant manager (OF-3537).
+                    if (occupantManager.roomNamesForAddress(userAddress).contains(roomName)) {
+                        // Mismatch between MUCUser#getRooms() and MUCRoom#occupants ?
+                        Log.warn("User '{}' appears to have been an occupant of room '{}' of service '{}' but the associated occupant data does not seem to exist.", userAddress, roomName, chatServiceName);
+                    } else {
+                        Log.debug("Ghost user '{}' was already removed from room '{}' of service '{}' by a concurrent removal of the same user.", userAddress, roomName, chatServiceName);
+                    }
                     continue;
                 }
+                Log.info("Received a stanza that contained a delivery-related error response from '{}'. This is indicative of a 'ghost' user. Removing this user from room '{}' of service '{}'.", userAddress, roomName, chatServiceName);
                 try {
                     room.leaveRoom(occupant);
                     // Ensure that all cluster nodes see the change to the room

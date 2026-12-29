@@ -396,6 +396,18 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
     private IQ handleIQGetToService(IQ packet) {
         final JID senderJID = packet.getFrom();
         final JID bareJidFrom = senderJID.asBareJID();
+
+        // Only service local, registered users: others have no PEP service here, and cannot get one (OF-3528).
+        // The reply is built from the original stanza, so that it is sent from the address that the request was sent to.
+        if ( !UserManager.getInstance().isRegisteredUser( senderJID, false ))
+        {
+            Log.debug("Refusing PEP request (IQ get, ID '{}') from '{}': not a local, registered user.", packet.getID(), senderJID);
+            final IQ reply = IQ.createResultIQ(packet);
+            reply.setChildElement(packet.getChildElement().createCopy());
+            reply.setError(PacketError.Condition.not_allowed);
+            return reply;
+        }
+
         packet = packet.createCopy();
         packet.setTo(bareJidFrom);
 
@@ -413,17 +425,20 @@ public class IQPEPHandler extends IQHandler implements ServerIdentitiesProvider,
     private IQ handleIQSetToService( IQ packet) {
         final JID senderJID = packet.getFrom();
         final JID bareJidFrom = senderJID.asBareJID();
-        packet = packet.createCopy();
-        packet.setTo(bareJidFrom);
 
-        // Only service local, registered users.
+        // Only service local, registered users. The reply is built from the original stanza, so that it is sent from
+        // the address that the request was sent to (OF-3528).
         if ( !UserManager.getInstance().isRegisteredUser( senderJID, false ))
         {
+            Log.debug("Refusing PEP request (IQ set, ID '{}') from '{}': not a local, registered user.", packet.getID(), senderJID);
             final IQ reply = IQ.createResultIQ(packet);
             reply.setChildElement(packet.getChildElement().createCopy());
             reply.setError(PacketError.Condition.not_allowed);
             return reply;
         }
+
+        packet = packet.createCopy();
+        packet.setTo(bareJidFrom);
 
         PEPService pepService = pepServiceManager.getPEPService(bareJidFrom);
 

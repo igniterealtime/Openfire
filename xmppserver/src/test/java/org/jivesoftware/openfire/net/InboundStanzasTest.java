@@ -22,6 +22,7 @@ import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.PacketRouter;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.session.LocalClientSession;
+import org.jivesoftware.openfire.session.LocalConnectionMultiplexerSession;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.xmpp.packet.JID;
 import org.xmpp.packet.Message;
+import org.xmpp.packet.Packet;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -54,6 +56,7 @@ public class InboundStanzasTest
     private static final String MESSAGE = "<message to='jane@" + Fixtures.XMPP_DOMAIN + "' type='chat'><body>hello</body></message>";
 
     private PacketRouter router;
+    private Connection connection;
     private LocalClientSession session;
     private StanzaHandler handler;
 
@@ -72,7 +75,7 @@ public class InboundStanzasTest
         router = mock(PacketRouter.class);
         final ConnectionConfiguration configuration = mock(ConnectionConfiguration.class);
         when(configuration.getTlsPolicy()).thenReturn(Connection.TLSPolicy.optional);
-        final Connection connection = mock(Connection.class);
+        connection = mock(Connection.class);
         when(connection.getConfiguration()).thenReturn(configuration);
         session = mock(LocalClientSession.class);
         when(session.getAddress()).thenReturn(new JID("john", Fixtures.XMPP_DOMAIN, "test", true));
@@ -99,6 +102,26 @@ public class InboundStanzasTest
 
         verify(router, times(1)).route(any(Message.class));
         verify(session, times(1)).incrementClientPacketCount();
+    }
+
+    /**
+     * A connection manager wraps the stanzas of its clients. As this one is not authenticated, processing results in an error.
+     */
+    @Test
+    public void stanzaFromConnectionManagerIsNotProcessedWhenTheServerStops() throws Exception
+    {
+        final String route = "<route from='cm.example.org' to='" + Fixtures.XMPP_DOMAIN + "' streamid='abc'>" + MESSAGE + "</route>";
+        final LocalConnectionMultiplexerSession multiplexerSession = mock(LocalConnectionMultiplexerSession.class);
+        final StanzaHandler multiplexerHandler = new MultiplexerStanzaHandler(router, connection);
+        multiplexerHandler.setSession(multiplexerSession);
+        multiplexerHandler.sessionCreated = true;
+
+        multiplexerHandler.process(route, new XMPPPacketReader());
+        verify(multiplexerSession, times(1)).process(any(Packet.class));
+        assertTrue(InboundStanzas.getInstance().refuse(Duration.ofSeconds(5)));
+        multiplexerHandler.process(route, new XMPPPacketReader());
+
+        verify(multiplexerSession, times(1)).process(any(Packet.class));
     }
 
     @Test

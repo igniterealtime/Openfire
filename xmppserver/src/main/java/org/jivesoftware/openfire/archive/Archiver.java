@@ -129,12 +129,13 @@ public abstract class Archiver<E> implements Runnable
 
                 // Continue filling up this batch as long as new archive candidates can be retrieved pretty much
                 // instantaneously, but don't take longer than the maximum allowed purge interval (this is intended
-                // to make sure that the database content is updated regularly)
+                // to make sure that the database content is updated regularly). At least one is attempted to be retrieved,
+                // also when the grace period leaves no time for more.
                 final Instant lastLoopStart = Instant.now();
                 final Duration maxLoopDuration = maxPurgeInterval.minus( gracePeriod );
                 Duration runtime = Duration.ZERO;
                 while ( ( workQueue.size() < maxWorkQueueSize ) // Don't allow the batch to grow to big.
-                    && ( runtime.compareTo( maxLoopDuration ) < 0 ) // Don't take to long between commits.
+                    && ( workQueue.isEmpty() || runtime.compareTo( maxLoopDuration ) < 0 ) // Don't take to long between commits.
                     && ( ( work = queue.poll( gracePeriod.toMillis(), TimeUnit.MILLISECONDS ) ) != null ) )
                 {
                     workQueue.add( work );

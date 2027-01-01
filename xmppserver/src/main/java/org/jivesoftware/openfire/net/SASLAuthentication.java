@@ -272,6 +272,11 @@ public class SASLAuthentication {
      */
     public static Element getSASLMechanismsElement(@Nonnull final ClientSession session)
     {
+        // OF-3506: Do not advertise SASL when TLS is required but has not been established yet.
+        if (isAwaitingRequiredEncryption(session)) {
+            return null;
+        }
+
         final Set<String> availableMechanisms = getAvailableMechanismsForClientSession(session);
 
         // OF-2072: Return null instead of an empty element, if so configured.
@@ -806,6 +811,26 @@ public class SASLAuthentication {
     }
 
     /**
+     * Checks if the session is a client session for which the connection is configured to require TLS, while TLS has
+     * not been established (yet). SASL authentication must not be offered or performed on such a connection.
+     *
+     * @param session The client session to check. Must not be null.
+     * @return true if TLS is required but the connection is not encrypted, otherwise false.
+     * @see <a href="https://igniterealtime.atlassian.net/browse/OF-3506">OF-3506</a>
+     */
+    private static boolean isAwaitingRequiredEncryption(@Nonnull final ClientSession session)
+    {
+        if (!(session instanceof LocalClientSession)) {
+            return false;
+        }
+        final Connection connection = ((LocalClientSession) session).getConnection();
+        if (connection == null || connection.getConfiguration() == null) {
+            return false;
+        }
+        return connection.getConfiguration().getTlsPolicy() == Connection.TLSPolicy.required && !connection.isEncrypted();
+    }
+
+    /**
      * Determines and returns the set of SASL mechanisms that are available for a given client session. This includes
      * mechanisms from the list of supported mechanisms, applying additional checks to ensure mechanism-specific
      * requirements (e.g., encryption and certificate validation) are met.
@@ -818,6 +843,13 @@ public class SASLAuthentication {
     private static Set<String> getAvailableMechanismsForClientSession(@Nonnull final ClientSession session )
     {
         final Set<String> result = new HashSet<>();
+
+        // OF-3506: When TLS is required, no mechanism is available until the connection is encrypted. This prevents
+        // credentials from being verified (and the result being disclosed) on a connection that is in plain text.
+        if (isAwaitingRequiredEncryption(session)) {
+            return result;
+        }
+
         for (String mech : getSupportedMechanisms()) {
             if (mech.equals("EXTERNAL")) {
                 boolean trustedCert = false;

@@ -1017,9 +1017,10 @@ public class PluginManager
             System.runFinalization();
 
             // Give the plugin some time to unload.
-            if (!PLUGIN_DIRECTORY_DESTROY_DELAY.getValue().isNegative() && PLUGIN_DIRECTORY_DESTROY_DELAY.getValue().isZero())
+            final Duration delay = PLUGIN_DIRECTORY_DESTROY_DELAY.getValue();
+            if (!delay.isNegative() && !delay.isZero())
             {
-                Thread.sleep(PLUGIN_DIRECTORY_DESTROY_DELAY.getValue().toMillis());
+                Thread.sleep(delay.toMillis());
 
                 // Ask the system to clean up references (OF-3208)
                 System.gc();

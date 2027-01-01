@@ -104,7 +104,7 @@ public class PluginLoadingComplexHierarchyTest
     public void setUp() throws IOException
     {
         // Speed up tests by reducing default timeouts.
-        PluginManager.PLUGIN_DIRECTORY_DESTROY_DELAY.setValue(Duration.ofMillis(500));
+        PluginManager.PLUGIN_DIRECTORY_DESTROY_DELAY.setValue(Duration.ofMillis(10));
         PluginManager.PLUGIN_DIRECTORY_DESTROY_TIMEOUT.setValue(Duration.ofMillis(5000));
 
         // Create a new, empty directory to be used as the base directory for the plugin manager.

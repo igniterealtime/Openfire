@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
@@ -175,6 +176,11 @@ public class AesEncryptor implements Encryptor {
         byte[] result = null;
         try
         {
+            if (mode == Cipher.DECRYPT_MODE && attribute.length < GCM_TAG_LENGTH_BITS / 8) {
+                // OF-3489: GCM output always ends with the authentication tag. Some providers (such as NSS) accept an
+                // empty input. Reject it here, so that such a value stays unreadable whichever provider is used.
+                throw new AEADBadTagException("Ciphertext is shorter than the authentication tag");
+            }
             Key aesKey = new SecretKeySpec(key, "AES");
             Cipher aesCipher = Cipher.getInstance(ALGORITHM_GCM);
             aesCipher.init(mode, aesKey, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2024 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -101,7 +101,8 @@ public class TaskEngine {
      */
     private TaskEngine() {
         timer = new Timer("TaskEngine-timer", true);
-        final ThreadFactory threadFactory = new NamedThreadFactory( "TaskEngine-pool-", true, Thread.NORM_PRIORITY, Thread.currentThread().getThreadGroup(), 0L );
+        // OF-3539: the pool creates its threads on behalf of the code that submits a task, which can be a plugin.
+        final ThreadFactory threadFactory = new DetachedThreadFactory( new NamedThreadFactory( "TaskEngine-pool-", true, Thread.NORM_PRIORITY, Thread.currentThread().getThreadGroup(), 0L ) );
         executor = new ThreadPoolExecutor(
             EXECUTOR_CORE_POOL_SIZE.getValue(),
             EXECUTOR_MAX_POOL_SIZE.getValue(),

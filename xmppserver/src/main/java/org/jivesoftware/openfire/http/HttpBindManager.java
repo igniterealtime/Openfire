@@ -367,9 +367,31 @@ public final class HttpBindManager implements CertificateEventListener {
 
     public static synchronized HttpBindManager getInstance() {
         if (instance == null) {
-            instance = new HttpBindManager();
+            // OF-3539: the Jetty contexts created here keep the context class loader, which can be that of a plugin.
+            runWithOwnContextClassLoader(() -> instance = new HttpBindManager());
         }
         return instance;
+    }
+
+    /**
+     * Runs an action with the class loader of Openfire as the context class loader of the current thread, and restores
+     * the context class loader of the thread afterwards.
+     *
+     * @param action The action to run (cannot be null).
+     */
+    private static void runWithOwnContextClassLoader(@Nonnull final Runnable action) {
+        final Thread currentThread = Thread.currentThread();
+        final ClassLoader original = currentThread.getContextClassLoader();
+        final ClassLoader own = HttpBindManager.class.getClassLoader();
+        if (original != own) {
+            Log.debug("Using Openfire's own class loader as the context class loader, not that of the caller: {}", original);
+        }
+        currentThread.setContextClassLoader(own);
+        try {
+            action.run();
+        } finally {
+            currentThread.setContextClassLoader(original);
+        }
     }
 
     private HttpBindManager() {
@@ -392,7 +414,18 @@ public final class HttpBindManager implements CertificateEventListener {
         }
     }
 
+    /**
+     * Starts the web server that provides BOSH and websocket connections, when it is enabled.
+     */
     public void start() {
+        // OF-3539: the Jetty server created here keeps the context class loader, which can be that of a plugin.
+        runWithOwnContextClassLoader(this::startServer);
+    }
+
+    /**
+     * Creates and starts the web server that provides BOSH and websocket connections, when it is enabled.
+     */
+    private void startServer() {
 
         if (!HTTP_BIND_ENABLED.getValue()) {
             return;

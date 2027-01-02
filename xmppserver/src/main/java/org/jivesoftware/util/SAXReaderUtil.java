@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2021-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -85,12 +85,13 @@ public final class SAXReaderUtil
                                                                                     .setDynamic(false)
                                                                                     .build();
 
+    // OF-3539: the pool creates its threads on behalf of the code that asks for parsing, which can be a plugin.
     private static final ThreadPoolExecutor parserService = new ThreadPoolExecutor(
                                                             PARSER_SERVICE_CORE_POOL_SIZE.getValue(),
                                                             PARSER_SERVICE_MAX_POOL_SIZE.getValue(),
                                                             PARSER_SERVICE_KEEP_ALIVE_TIME.getValue().toMillis(), TimeUnit.MILLISECONDS,
                                                             new SynchronousQueue<>(),
-                                                            new NamedThreadFactory("saxReaderUtil-", Executors.defaultThreadFactory(), false, Thread.NORM_PRIORITY));
+                                                            new DetachedThreadFactory(new NamedThreadFactory("saxReaderUtil-", Executors.defaultThreadFactory(), false, Thread.NORM_PRIORITY)));
 
     static
     {

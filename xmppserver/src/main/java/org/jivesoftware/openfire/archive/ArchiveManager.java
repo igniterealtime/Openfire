@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019-2022 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2019-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.container.BasicModule;
 import org.jivesoftware.openfire.mbean.ThreadPoolExecutorDelegate;
 import org.jivesoftware.openfire.mbean.ThreadPoolExecutorDelegateMBean;
+import org.jivesoftware.util.DetachedThreadFactory;
 import org.jivesoftware.util.NamedThreadFactory;
 import org.jivesoftware.util.SystemProperty;
 
@@ -31,6 +32,9 @@ import java.util.concurrent.*;
 
 /**
  * A manager of tasks that write archives into storage.
+ *
+ * Each task runs on a thread of its own. That thread does not inherit anything from the code that adds the task, such
+ * as its context class loader.
  *
  * @author Guus der Kinderen, guus.der.kinderen@gmail.com
  */
@@ -102,7 +106,8 @@ public class ArchiveManager extends BasicModule
             EXECUTOR_POOL_KEEP_ALIVE.getValue().toSeconds(),
             TimeUnit.SECONDS,
             new SynchronousQueue<>(),
-            new NamedThreadFactory( "archive-service-worker-", null, null, null ) );
+            // OF-3539: the executor creates its threads on behalf of the code that adds a task, which can be a plugin.
+            new DetachedThreadFactory( new NamedThreadFactory( "archive-service-worker-", null, false, Thread.NORM_PRIORITY ) ) );
 
         if (JMXManager.isEnabled()) {
             final ThreadPoolExecutorDelegateMBean mBean = new ThreadPoolExecutorDelegate(executor);

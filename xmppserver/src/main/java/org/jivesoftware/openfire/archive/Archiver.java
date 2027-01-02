@@ -68,7 +68,7 @@ public abstract class Archiver<E> implements Runnable
     // Reference to the queue in which work is produced.
     final PriorityBlockingQueue<ArchiveCandidate<E>> queue = new PriorityBlockingQueue<>();
 
-    private boolean running = true;
+    private volatile boolean running = true;
 
     private Instant lastProcessed = null;
 
@@ -116,7 +116,8 @@ public abstract class Archiver<E> implements Runnable
 
         // This loop is designed to write data to be stored in the database without much delay, while at the same
         // time allowing for batching of work that's produced at roughly the same time (which improves performance).
-        while ( running )
+        // What was offered before this archiver was stopped is stored: it can be more than what fits in one batch.
+        while ( running || !queue.isEmpty() )
         {
             // The batch of work for this iteration.
             new ArrayList<>();
@@ -128,12 +129,13 @@ public abstract class Archiver<E> implements Runnable
 
                 // Continue filling up this batch as long as new archive candidates can be retrieved pretty much
                 // instantaneously, but don't take longer than the maximum allowed purge interval (this is intended
-                // to make sure that the database content is updated regularly)
+                // to make sure that the database content is updated regularly). At least one is attempted to be retrieved,
+                // also when the grace period leaves no time for more.
                 final Instant lastLoopStart = Instant.now();
                 final Duration maxLoopDuration = maxPurgeInterval.minus( gracePeriod );
                 Duration runtime = Duration.ZERO;
                 while ( ( workQueue.size() < maxWorkQueueSize ) // Don't allow the batch to grow to big.
-                    && ( runtime.compareTo( maxLoopDuration ) < 0 ) // Don't take to long between commits.
+                    && ( workQueue.isEmpty() || runtime.compareTo( maxLoopDuration ) < 0 ) // Don't take to long between commits.
                     && ( ( work = queue.poll( gracePeriod.toMillis(), TimeUnit.MILLISECONDS ) ) != null ) )
                 {
                     workQueue.add( work );

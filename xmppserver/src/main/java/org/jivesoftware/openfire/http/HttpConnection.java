@@ -25,6 +25,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
 import javax.servlet.AsyncContext;
+import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -152,6 +153,22 @@ public class HttpConnection {
         }
 
         HttpBindServlet.respond(getSession(), this.context, body != null ? body : session.createEmptyBody(false), async);
+    }
+
+    /**
+     * Ends the request with an HTTP error, for data that will not be processed as the server is stopping. Any BOSH response
+     * would tell the client that its request was received.
+     */
+    void refuse()
+    {
+        synchronized (this) {
+            if (isClosed) {
+                return;
+            }
+            isClosed = true;
+        }
+        ((HttpServletResponse) context.getResponse()).setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+        context.complete();
     }
 
     /**

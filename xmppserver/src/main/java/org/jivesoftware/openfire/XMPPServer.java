@@ -48,6 +48,7 @@ import org.jivesoftware.openfire.keystore.IdentityStore;
 import org.jivesoftware.openfire.lockout.LockOutManager;
 import org.jivesoftware.openfire.mediaproxy.MediaProxyService;
 import org.jivesoftware.openfire.muc.MultiUserChatManager;
+import org.jivesoftware.openfire.net.InboundStanzas;
 import org.jivesoftware.openfire.net.MulticastDNSService;
 import org.jivesoftware.openfire.net.ServerTrafficCounter;
 import org.jivesoftware.openfire.pep.IQPEPHandler;
@@ -90,6 +91,7 @@ import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -667,6 +669,7 @@ public class XMPPServer {
     }
 
     public void start() {
+        InboundStanzas.getInstance().accept();
         try {
             initialize();
 
@@ -1229,6 +1232,15 @@ public class XMPPServer {
 
         if (terminatorTimer != null) {
             terminatorTimer.cancel();
+        }
+
+        // Before anything is stopped that is needed to process a stanza: what is acknowledged to a peer must not get lost.
+        try {
+            if (!InboundStanzas.getInstance().refuse(Duration.ofSeconds(10))) {
+                logger.warn("Stopping, although stanzas are still being processed.");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
 
         ClusterManager.shutdown();

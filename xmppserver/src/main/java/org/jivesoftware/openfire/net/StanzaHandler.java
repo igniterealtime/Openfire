@@ -403,6 +403,17 @@ public abstract class StanzaHandler {
                 session.getStreamManager().process( doc );
             }
         }
+        else if ("message".equals(tag) || "presence".equals(tag) || "iq".equals(tag) || "route".equals(tag)) {
+            if (!InboundStanzas.getInstance().enter()) {
+                Log.debug("Not processing a stanza that was received from {}, as the server is stopping.", session);
+                return;
+            }
+            try {
+                process(doc);
+            } finally {
+                InboundStanzas.getInstance().leave();
+            }
+        }
         else {
             process(doc);
         }

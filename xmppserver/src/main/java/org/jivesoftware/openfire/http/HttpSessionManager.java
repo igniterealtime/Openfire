@@ -407,9 +407,10 @@ public class HttpSessionManager {
      *
      * @param httpSession The session for which to execute a task
      * @param runnable The task to execute.
+     * @return completes when the task was executed, or will not be executed as an earlier task of the session failed.
      * @see <a href="https://stackoverflow.com/a/29893297/189203">Based on this approach by Ben Manes</a>
      */
-    public void execute(@Nonnull final HttpSession httpSession, @Nonnull final Runnable runnable)
+    public CompletableFuture<Void> execute(@Nonnull final HttpSession httpSession, @Nonnull final Runnable runnable)
     {
         final StreamID key = httpSession.getStreamID();
 
@@ -425,5 +426,6 @@ public class HttpSessionManager {
                 dispatchQueues.remove(key);
             }
         });
+        return future;
     }
 }

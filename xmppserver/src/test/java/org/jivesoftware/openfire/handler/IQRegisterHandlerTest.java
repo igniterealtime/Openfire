@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2026 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2026-2027 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -117,6 +117,7 @@ public class IQRegisterHandlerTest
     @AfterEach
     public void tearDown()
     {
+        handler.destroy();
         UserManager.setProvider(originalUserProvider);
         Fixtures.clearExistingProperties();
     }
@@ -741,6 +742,51 @@ public class IQRegisterHandlerTest
 
         verify(discoInfoHandler, description("jabber:iq:register must be advertised again once a setting is enabled (OF-3391)")).addServerFeature("jabber:iq:register");
         verify(discoInfoHandler, never().description("Enabling a setting must not remove the feature (OF-3391)")).removeServerFeature(anyString());
+    }
+
+    /** A read-only provider that can be instantiated by class name, as happens when the provider is configured by property. */
+    public static class ReadOnlyUserProvider extends Fixtures.StubUserProvider
+    {
+        @Override
+        public boolean isReadOnly()
+        {
+            return true;
+        }
+    }
+
+    /** OF-3391: the feature follows a runtime change of the user provider. */
+    @Test
+    public void testFeatureIsRemovedWhenUserProviderBecomesReadOnly()
+    {
+        JiveGlobals.setProperty("provider.user.className", ReadOnlyUserProvider.class.getName());
+
+        verify(discoInfoHandler, description("jabber:iq:register must stop being advertised once the user provider is read-only (OF-3391)")).removeServerFeature("jabber:iq:register");
+    }
+
+    /** OF-3391 */
+    @Test
+    public void testFeatureIsAddedWhenUserProviderBecomesWritable()
+    {
+        JiveGlobals.setProperty("provider.user.className", ReadOnlyUserProvider.class.getName());
+        clearInvocations(discoInfoHandler);
+
+        JiveGlobals.setProperty("provider.user.className", Fixtures.StubUserProvider.class.getName());
+
+        verify(discoInfoHandler, description("jabber:iq:register must be advertised once the user provider is writable (OF-3391)")).addServerFeature("jabber:iq:register");
+        verify(discoInfoHandler, never().description("A writable user provider must not remove the feature (OF-3391)")).removeServerFeature(anyString());
+    }
+
+    /** OF-3391: deleting the property restores the default user provider, which is writable. */
+    @Test
+    public void testFeatureIsAddedWhenUserProviderIsReset()
+    {
+        JiveGlobals.setProperty("provider.user.className", ReadOnlyUserProvider.class.getName());
+        clearInvocations(discoInfoHandler);
+
+        JiveGlobals.deleteProperty("provider.user.className");
+
+        verify(discoInfoHandler, description("jabber:iq:register must be advertised once the user provider is writable (OF-3391)")).addServerFeature("jabber:iq:register");
+        verify(discoInfoHandler, never().description("A writable user provider must not remove the feature (OF-3391)")).removeServerFeature(anyString());
     }
 
     // ----- System properties -----

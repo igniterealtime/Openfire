@@ -35,6 +35,8 @@ import org.jivesoftware.openfire.user.UserAlreadyExistsException;
 import org.jivesoftware.openfire.user.UserManager;
 import org.jivesoftware.openfire.user.UserNotFoundException;
 import org.jivesoftware.util.JiveGlobals;
+import org.jivesoftware.util.PropertyEventDispatcher;
+import org.jivesoftware.util.PropertyEventListener;
 import org.jivesoftware.util.SystemProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +50,7 @@ import org.xmpp.packet.StreamError;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -103,6 +106,39 @@ public class IQRegisterHandler extends IQHandler implements ServerFeaturesProvid
     private RosterManager rosterManager;
 
     private IQHandlerInfo info;
+
+    /**
+     * Updates the advertised feature when the user provider is replaced, as the new provider can differ in being read-only.
+     *
+     * This must run after {@link UserManager} has replaced the provider, which it does in a listener on
+     * {@link UserManager#USER_PROVIDER}. Listeners on a SystemProperty are invoked in no particular order, so another
+     * one of those could still see the old provider. All of them are invoked by one listener that SystemProperty
+     * registers with {@link PropertyEventDispatcher} when its class is loaded. The dispatcher invokes its listeners in
+     * order of registration, so this listener, registered later, sees the new provider.
+     */
+    private final PropertyEventListener userProviderListener = new PropertyEventListener() {
+        @Override
+        public void propertySet(final String property, final Map<String, Object> params) {
+            if (UserManager.USER_PROVIDER.getKey().equals(property)) {
+                updateAdvertisedFeature();
+            }
+        }
+
+        @Override
+        public void propertyDeleted(final String property, final Map<String, Object> params) {
+            propertySet(property, params);
+        }
+
+        @Override
+        public void xmlPropertySet(final String property, final Map<String, Object> params) {
+            // Ignored - the user provider is configured by a database property.
+        }
+
+        @Override
+        public void xmlPropertyDeleted(final String property, final Map<String, Object> params) {
+            // Ignored - the user provider is configured by a database property.
+        }
+    };
 
     /**
      * <p>Basic constructor does nothing.</p>
@@ -173,7 +209,14 @@ public class IQRegisterHandler extends IQHandler implements ServerFeaturesProvid
         
         JiveGlobals.migrateProperty("register.inband");
         JiveGlobals.migrateProperty("register.password");
-        
+
+        PropertyEventDispatcher.addListener(userProviderListener);
+    }
+
+    @Override
+    public void destroy() {
+        PropertyEventDispatcher.removeListener(userProviderListener);
+        super.destroy();
     }
 
     @Override
@@ -575,7 +618,7 @@ public class IQRegisterHandler extends IQHandler implements ServerFeaturesProvid
     }
 
     /**
-     * Brings the feature that is advertised in service discovery in line with the current settings.
+     * Brings the feature that is advertised in service discovery in line with the current settings and user provider.
      */
     private static synchronized void updateAdvertisedFeature() {
         final XMPPServer server = XMPPServer.getInstance();

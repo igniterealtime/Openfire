@@ -16,6 +16,7 @@
 
 package org.jivesoftware.openfire.nio;
 
+import com.google.common.annotations.VisibleForTesting;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
@@ -32,10 +33,12 @@ import org.jivesoftware.openfire.net.AbstractConnection;
 import org.jivesoftware.openfire.net.ServerTrafficCounter;
 import org.jivesoftware.openfire.net.StanzaHandler;
 import org.jivesoftware.openfire.server.diagnostics.AttemptRecorder;
+import org.jivesoftware.openfire.session.ConnectionSettings;
 import org.jivesoftware.openfire.session.DomainPair;
 import org.jivesoftware.openfire.session.LocalSession;
 import org.jivesoftware.openfire.session.Session;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
+import org.jivesoftware.openfire.spi.ConnectionType;
 import org.jivesoftware.openfire.spi.EncryptionArtifactFactory;
 import org.jivesoftware.util.channelbinding.ChannelBindingProviderManager;
 import org.slf4j.Logger;
@@ -52,6 +55,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.net.UnknownHostException;
 import java.security.cert.Certificate;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.Set;
@@ -78,6 +82,12 @@ public class NettyConnection extends AbstractConnection
      * handlers can record the milestones of the attempt without changes to their constructors.
      */
     public static final AttributeKey<AttemptRecorder> ATTEMPT_RECORDER = AttributeKey.valueOf("OF_OUTBOUND_ATTEMPT_RECORDER");
+
+    /**
+     * The progress of the negotiation of the outbound server-to-server connection that a channel belongs to, which
+     * extends the wait for the session while the negotiation progresses (OF-3515).
+     */
+    public static final AttributeKey<NegotiationProgress> NEGOTIATION_PROGRESS = AttributeKey.valueOf("OF_OUTBOUND_NEGOTIATION_PROGRESS");
     private final ConnectionConfiguration configuration;
     private final ChannelHandlerContext channelHandlerContext;
 
@@ -122,6 +132,14 @@ public class NettyConnection extends AbstractConnection
      */
     public Optional<AttemptRecorder> getAttemptRecorder() {
         return Optional.ofNullable(channelHandlerContext.channel().attr(ATTEMPT_RECORDER).get());
+    }
+
+    /**
+     * @return the progress of the negotiation of the outbound server-to-server connection that this connection belongs
+     *         to; empty for any other connection.
+     */
+    public Optional<NegotiationProgress> getNegotiationProgress() {
+        return Optional.ofNullable(channelHandlerContext.channel().attr(NEGOTIATION_PROGRESS).get());
     }
 
     public SocketAddress getPeer() {
@@ -418,12 +436,31 @@ public class NettyConnection extends AbstractConnection
             final SslContext sslContext = factory.createServerModeSslContext(directTLS);
             sslHandler = sslContext.newHandler(channelHandlerContext.alloc());
         }
+        applyHandshakeTimeout(sslHandler, configuration);
+
+        // OF-3515: on an outbound server-to-server connection, the handshake that starts now is the next negotiation step, and is allowed its own limit.
+        getNegotiationProgress().ifPresent(progress -> progress.stepCompleted(Duration.ofMillis(sslHandler.getHandshakeTimeoutMillis())));
 
         channelHandlerContext.pipeline().addFirst(SSL_HANDLER_NAME, sslHandler);
 
         if ( !clientMode && !directTLS ) {
             // Indicate the client that the server is ready to negotiate TLS
             deliverRawText( "<proceed xmlns=\"urn:ietf:params:xml:ns:xmpp-tls\"/>" );
+        }
+    }
+
+    /**
+     * Sets the time allowed for the TLS handshake on a server-to-server connection, in either direction, to
+     * {@link ConnectionSettings.Server#TLS_HANDSHAKE_TIMEOUT}. The handshakes of other connection types keep the default
+     * of the TLS implementation.
+     *
+     * @param sslHandler the handler that is to perform the handshake; not yet added to the pipeline.
+     * @param configuration the configuration of the connection.
+     */
+    @VisibleForTesting
+    static void applyHandshakeTimeout(@Nonnull final SslHandler sslHandler, @Nullable final ConnectionConfiguration configuration) {
+        if (configuration != null && configuration.getType() == ConnectionType.SOCKET_S2S) {
+            sslHandler.setHandshakeTimeoutMillis(ConnectionSettings.Server.TLS_HANDSHAKE_TIMEOUT.getValue().toMillis());
         }
     }
 

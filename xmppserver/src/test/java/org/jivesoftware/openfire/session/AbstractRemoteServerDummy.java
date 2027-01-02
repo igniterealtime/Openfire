@@ -21,6 +21,7 @@ import org.dom4j.Element;
 import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.keystore.KeystoreTestUtils;
 
+import javax.annotation.Nullable;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509KeyManager;
@@ -33,6 +34,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -64,6 +66,9 @@ public class AbstractRemoteServerDummy
     protected String streamErrorOnAuth;
     protected boolean closeOnStreamManagementEnable;
     protected volatile boolean streamManagementEnableReceived;
+    protected volatile Duration responseDelay = Duration.ZERO;
+    protected volatile Consumer<Element> dialbackVerifier;
+    protected volatile Duration dialbackVerificationDelay = Duration.ZERO;
 
     static {
         // Generating certificates is expensive. For performance, it's best to generate each set once, and then reuse those during the execution of the tests.
@@ -251,6 +256,32 @@ public class AbstractRemoteServerDummy
     public void setCloseOnStreamManagementEnable(boolean closeOnStreamManagementEnable)
     {
         this.closeOnStreamManagementEnable = closeOnStreamManagementEnable;
+    }
+
+    /**
+     * Makes this instance wait the given time before it sends each piece of data, as a server does on a slow link that
+     * still answers every step of the negotiation.
+     *
+     * @param responseDelay the time to wait before each send; zero to send at once.
+     */
+    public void setResponseDelay(Duration responseDelay)
+    {
+        this.responseDelay = responseDelay;
+    }
+
+    /**
+     * Makes this instance verify a Server Dialback key with the Authoritative Server before it answers, as a server
+     * that implements Server Dialback does: it waits the given time, asks the verifier to verify the key (with a
+     * db:verify request, as it would on a connection of its own to the Authoritative Server), then waits the given time
+     * again before it sends its answer.
+     *
+     * @param verifier receives each db:verify request; null to answer without verifying (the default).
+     * @param delay the time to wait before the request, and again before the answer.
+     */
+    public void setDialbackVerification(@Nullable Consumer<Element> verifier, Duration delay)
+    {
+        this.dialbackVerifier = verifier;
+        this.dialbackVerificationDelay = delay;
     }
 
     /**

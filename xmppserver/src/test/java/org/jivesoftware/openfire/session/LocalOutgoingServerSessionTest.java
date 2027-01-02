@@ -24,6 +24,8 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.keystore.*;
 import org.jivesoftware.openfire.net.DNSUtil;
 import org.jivesoftware.openfire.net.SrvRecord;
+import org.jivesoftware.openfire.nio.NegotiationProgress;
+import org.jivesoftware.openfire.server.ServerDialback;
 import org.jivesoftware.openfire.server.diagnostics.AttemptMilestones;
 import org.jivesoftware.openfire.server.diagnostics.AttemptRecorder;
 import org.jivesoftware.openfire.spi.ConnectionConfiguration;
@@ -50,6 +52,7 @@ import java.time.Duration;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -598,6 +601,111 @@ public class LocalOutgoingServerSessionTest
 
         // Verify results.
         assertEquals(AttemptMilestones.Stream.timedOut(SHORT_INITIALISE_TIMEOUT), recorder.snapshot().getStream().orElse(null), "a remote that never opens a stream must be recorded as timed out, with how long this server waited");
+    }
+
+    /**
+     * A remote on a slow link answers every step of the negotiation, each within the time allowed without progress, but
+     * the whole set-up takes longer than that time. The set-up must not be cut off (OF-3515).
+     */
+    @Test
+    public void testSlowButSteadySetUpIsNotCutOffAtTheNoProgressLimit() throws Exception
+    {
+        // Setup test fixture: no TLS, so dialback authenticates. The remote waits 1 s before each of its three answers
+        // (stream header, features, dialback result), so the set-up takes about 3 s, with at most 1 s between steps.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setResponseDelay(Duration.ofSeconds(1));
+
+        // Execute system under test: 2 s allowed without progress.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.NEW_SESSION, recorder.getOutcome(), "a set-up that keeps progressing must not be ended by the time allowed without progress, even when it takes longer than that time in total");
+        assertEquals(AttemptMilestones.Authentication.dialbackAfterExternalNotOffered(), recorder.snapshot().getAuthentication().orElse(null), "the slow set-up must complete authentication");
+    }
+
+    /**
+     * A remote that takes longer than the time allowed without progress to answer one step ends the set-up, even though
+     * it would answer later (OF-3515).
+     */
+    @Test
+    public void testSetUpThatStallsLongerThanTheNoProgressLimitTimesOut() throws Exception
+    {
+        // Setup test fixture: the remote waits 3 s before it answers the stream, longer than the 2 s allowed.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setResponseDelay(Duration.ofSeconds(3));
+
+        // Execute system under test.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a step that is not answered within the time allowed without progress must end the set-up");
+        assertEquals(AttemptMilestones.Stream.timedOut(SHORT_INITIALISE_TIMEOUT), recorder.snapshot().getStream().orElse(null), "the wait must be recorded against the stream, with the time allowed without progress");
+    }
+
+    /**
+     * While a Server Dialback key waits for its answer, the remote server asks this server, as Authoritative Server, to
+     * verify the key, on another connection. That request is progress of the set-up, so that an answer that arrives
+     * later than the time allowed without progress, but within that time of the request, still completes it (OF-3515).
+     */
+    @Test
+    public void testDialbackVerificationRequestIsProgressOfTheSetUp() throws Exception
+    {
+        // Setup test fixture: no TLS, so dialback authenticates. The remote asks this server to verify the key 1.5 s after
+        // receiving it, and answers 1.5 s after that: 3 s without an element on the connection, longer than the 2 s allowed.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        final AtomicBoolean verified = new AtomicBoolean();
+        remoteReceivingServerDummy.setDialbackVerification(request -> verified.set(ServerDialback.verifyReceivedKey(request, mock(Connection.class))), Duration.ofMillis(1500));
+
+        // Execute system under test: 2 s allowed without progress.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptMilestones.Stream.opened(RemoteReceivingServerDummy.XMPP_DOMAIN), recorder.snapshot().getStream().orElse(null), "the remote must have opened the stream, before any dialback could take place");
+        assertTrue(verified.get(), "the remote must have asked to verify the key that this server sent, and that key must verify");
+        assertEquals(AttemptRecorder.Outcome.NEW_SESSION, recorder.getOutcome(), "a request to verify the key that this server sent must count as progress, so that the answer that follows it completes the set-up");
+        assertEquals(AttemptMilestones.Authentication.dialbackAfterExternalNotOffered(), recorder.snapshot().getAuthentication().orElse(null), "the set-up must complete authentication by dialback");
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the set-up completed, its dialback key must no longer be held");
+    }
+
+    /**
+     * A set-up that sent a dialback key and then stalls, as the remote asks to verify the key only after the time
+     * allowed without progress, ends at that time, and no longer holds its key (OF-3515).
+     */
+    @Test
+    public void testDialbackKeyIsNotHeldAfterAFailedSetUp() throws Exception
+    {
+        // Setup test fixture: no TLS, so dialback authenticates. The remote asks to verify the key only after 3 s.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setDialbackVerification(request -> ServerDialback.verifyReceivedKey(request, mock(Connection.class)), Duration.ofSeconds(3));
+
+        // Execute system under test: 2 s allowed without progress.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a dialback key that is not answered or verified within the time allowed without progress must end the set-up");
+        assertEquals(0, NegotiationProgress.dialbackAnswersAwaited(), "once the set-up failed, its dialback key must no longer be held");
+    }
+
+    /**
+     * A set-up that keeps progressing is still ended once the maximum time for the whole set-up has passed, as each
+     * attempt holds a thread while it runs (OF-3515).
+     */
+    @Test
+    public void testSetUpThatKeepsProgressingIsEndedAtTheMaximumDuration() throws Exception
+    {
+        // Setup test fixture: the remote waits 1.5 s before each of its three answers, so that each step is within the
+        // 2 s allowed without progress, and the dialback result (at about 4.5 s) comes after the 4 s maximum.
+        remoteReceivingServerDummy.setEncryptionPolicy(Connection.TLSPolicy.disabled);
+        remoteReceivingServerDummy.setResponseDelay(Duration.ofMillis(1500));
+        final Duration maximum = Duration.ofSeconds(4);
+        JiveGlobals.setProperty("xmpp.server.session.initialise-max-duration", Long.toString(maximum.toSeconds()));
+
+        // Execute system under test.
+        final AttemptRecorder recorder = attemptOverOptionalTls(true, SHORT_INITIALISE_TIMEOUT);
+
+        // Verify results.
+        assertEquals(AttemptRecorder.Outcome.FAILED, recorder.getOutcome(), "a set-up that has not finished when the maximum duration has passed must be ended");
+        assertEquals(AttemptMilestones.Authentication.timedOut(maximum), recorder.snapshot().getAuthentication().orElse(null), "the set-up must be ended by the maximum duration, after the stream opened and while dialback was under way, and recorded with that duration");
     }
 
     @Test

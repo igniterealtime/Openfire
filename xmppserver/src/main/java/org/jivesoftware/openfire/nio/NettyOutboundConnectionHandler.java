@@ -148,6 +148,11 @@ public class NettyOutboundConnectionHandler extends NettyConnectionHandler<Respo
 
             if (event.isSuccess()) {
                 sslInitDone = true;
+                // OF-3515: a completed handshake is progress of the negotiation.
+                final NegotiationProgress progress = ctx.channel().attr(NettyConnection.NEGOTIATION_PROGRESS).get();
+                if (progress != null) {
+                    progress.stepCompleted();
+                }
 
                 final NettyConnection connection = ctx.channel().attr(NettyConnectionHandler.CONNECTION).get();
                 final boolean certificatesValid = SASLAuthentication.verifyCertificates(connection.getPeerCertificates(), domainPair.getRemote(), true);

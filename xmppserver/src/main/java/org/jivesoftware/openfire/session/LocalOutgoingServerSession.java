@@ -21,6 +21,7 @@ import org.dom4j.Element;
 import org.jivesoftware.openfire.*;
 import org.jivesoftware.openfire.auth.UnauthorizedException;
 import org.jivesoftware.openfire.event.ServerSessionEventDispatcher;
+import org.jivesoftware.openfire.nio.NegotiationProgress;
 import org.jivesoftware.openfire.nio.NettySessionInitializer;
 import org.jivesoftware.openfire.nio.NetworkEntityUnreachableException;
 import org.jivesoftware.openfire.server.OutgoingServerSocketReader;
@@ -87,12 +88,29 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
 
 
     /**
-     * Controls the S2S outgoing session initialise timeout time in seconds
+     * The time allowed, while an outgoing S2S session is set up after the TCP connection opened, without a completed
+     * negotiation step (a stream header, stream features, an answer to a STARTTLS or authentication request, or a
+     * completed TLS handshake). The set-up is ended when this time passes without progress, or when
+     * {@link #INITIALISE_MAX_DURATION} has passed. A TLS handshake is allowed at least
+     * {@link ConnectionSettings.Server#TLS_HANDSHAKE_TIMEOUT}.
      */
     public static final SystemProperty<Duration> INITIALISE_TIMEOUT_SECONDS = SystemProperty.Builder.ofType(Duration.class)
         .setKey("xmpp.server.session.initialise-timeout")
         .setDefaultValue(Duration.ofSeconds(10))
         .setMinValue(Duration.ZERO)
+        .setChronoUnit(ChronoUnit.SECONDS)
+        .setDynamic(true)
+        .build();
+
+    /**
+     * The longest time that the set-up of an outgoing S2S session can take after the TCP connection opened, however it
+     * progresses, as each attempt holds a thread while it runs. Never less than {@link #INITIALISE_TIMEOUT_SECONDS} is
+     * allowed.
+     */
+    public static final SystemProperty<Duration> INITIALISE_MAX_DURATION = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.server.session.initialise-max-duration")
+        .setDefaultValue(Duration.ofSeconds(120))
+        .setMinValue(Duration.ofSeconds(1))
         .setChronoUnit(ChronoUnit.SECONDS)
         .setDynamic(true)
         .build();
@@ -365,9 +383,8 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
             .getListener(ConnectionType.SOCKET_S2S, false);
         NettySessionInitializer sessionInitialiser = new NettySessionInitializer(domainPair, port, recorder);
         try {
-            // Wait for the future to give us a session...
-            // Set a read timeout so that we don't keep waiting forever
-            final LocalOutgoingServerSession session = (LocalOutgoingServerSession) sessionInitialiser.init(listener).get(INITIALISE_TIMEOUT_SECONDS.getValue().getSeconds(), TimeUnit.SECONDS);
+            // Wait for the future to give us a session, for as long as the negotiation progresses (OF-3515).
+            final LocalOutgoingServerSession session = (LocalOutgoingServerSession) sessionInitialiser.awaitSession(sessionInitialiser.init(listener), INITIALISE_TIMEOUT_SECONDS.getValue(), INITIALISE_MAX_DURATION.getValue());
             if (session != null && !awaitStreamManagementNegotiation(session, log, diagnosticLog)) {
                 sessionInitialiser.stop();
                 return null;
@@ -379,13 +396,16 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
                 "issue (eg: missing or invalid DNS records, restrictive firewalls, etc.).", domainPair.getRemote(), domainPair.getLocal());
             diagnosticLog.add("WARN: " + fmt("Cannot connect to XMPP domain '{}' (from '{}'): Unable to create a socket connection to a host that associated to the domain. This is typically caused by an outage (the remote server may be turned off) or a network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.).", domainPair.getRemote(), domainPair.getLocal()));
             sessionInitialiser.stop();
-        } catch (TimeoutException e) {
-            Log.warn("Cannot connect to XMPP domain '{}' (from '{}'): The connection attempt timed out after {}. This is typically caused by a " +
-                "network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.).",
-                domainPair.getRemote(), domainPair.getLocal(), INITIALISE_TIMEOUT_SECONDS.getValue());
-            diagnosticLog.add("WARN: " + fmt("Cannot connect to XMPP domain '{}' (from '{}'): The connection attempt timed out after {}. This is typically caused by a network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.).", domainPair.getRemote(), domainPair.getLocal(), INITIALISE_TIMEOUT_SECONDS.getValue()));
+        } catch (NegotiationProgress.NegotiationTimeoutException e) {
+            final String reason = e.isMaximumDurationReached()
+                ? fmt("The connection attempt did not complete within {} (property '{}'), although it was progressing.", e.getLimit(), INITIALISE_MAX_DURATION.getKey())
+                : fmt("The connection attempt made no progress for {}.", e.getLimit());
+            Log.warn("Cannot connect to XMPP domain '{}' (from '{}'): {} This is typically caused by a " +
+                "network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.), or a very slow link.",
+                domainPair.getRemote(), domainPair.getLocal(), reason);
+            diagnosticLog.add("WARN: " + fmt("Cannot connect to XMPP domain '{}' (from '{}'): {} This is typically caused by a network configuration issue (eg: missing or invalid DNS records, restrictive firewalls, etc.), or a very slow link.", domainPair.getRemote(), domainPair.getLocal(), reason));
             // Recorded before stopping, so that the close that follows is not taken for the remote closing the connection.
-            AttemptRecorder.safely(() -> recorder.gaveUpWaiting(INITIALISE_TIMEOUT_SECONDS.getValue()));
+            AttemptRecorder.safely(() -> recorder.gaveUpWaiting(e.getLimit()));
             sessionInitialiser.stop();
         } catch (Exception e) {
             // This might be RFC6120, section 5.4.2.2 "Failure Case" or even an unrelated problem. Handle 'normally'.
@@ -778,7 +798,7 @@ public class LocalOutgoingServerSession extends LocalServerSession implements Ou
             final int port = RemoteServerManager.getPortForServer(domainPair.getRemote());
             final ConnectionListener listener = XMPPServer.getInstance().getConnectionManager().getListener(ConnectionType.SOCKET_S2S, false);
             initialiser = new NettySessionInitializer(domainPair, port, this, getLocationForResumptionAttempt());
-            final LocalSession provider = initialiser.init(listener).get(INITIALISE_TIMEOUT_SECONDS.getValue().getSeconds(), TimeUnit.SECONDS);
+            final LocalSession provider = initialiser.awaitSession(initialiser.init(listener), INITIALISE_TIMEOUT_SECONDS.getValue(), INITIALISE_MAX_DURATION.getValue());
             if (!(provider instanceof LocalOutgoingServerSession connectionProvider)) {
                 Log.debug("Unable to resume detached session {}, as no new connection for {} could be authenticated: {}", this, domainPair, provider);
                 return;

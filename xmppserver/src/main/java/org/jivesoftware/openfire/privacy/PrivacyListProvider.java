@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2021 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -38,9 +39,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class PrivacyListProvider {
 
-    private static final PrivacyListProvider instance = new PrivacyListProvider();
-    
+    // Declared before the instance, which uses it while it is created.
     private static final Logger Log = LoggerFactory.getLogger(PrivacyListProvider.class);
+
+    private static final PrivacyListProvider instance = new PrivacyListProvider();
 
     private static final String PRIVACY_LIST_COUNT =
             "SELECT count(*) from ofPrivacyList";
@@ -78,7 +80,7 @@ public class PrivacyListProvider {
 
         // Checks if the PrivacyLists database is empty. 
         // In that case, we can optimize away many database calls. 
-        databaseContainsPrivacyLists = new AtomicBoolean(false);
+        databaseContainsPrivacyLists = new AtomicBoolean(true);
         loadDatabaseContainsPrivacyLists();
     }
 
@@ -354,7 +356,9 @@ public class PrivacyListProvider {
             con = DbConnectionManager.getConnection();
             pstmt = con.prepareStatement(PRIVACY_LIST_COUNT);
             rs = pstmt.executeQuery();
-            rs.next();
+            if (!rs.next()) {
+                throw new SQLException("Privacy list count query returned no rows");
+            }
             databaseContainsPrivacyLists.set(rs.getInt(1) != 0);
         }
         catch (Exception e) {

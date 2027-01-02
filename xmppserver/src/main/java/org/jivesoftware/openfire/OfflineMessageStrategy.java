@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.dom4j.Element;
+import org.dom4j.QName;
+import org.jivesoftware.openfire.carbons.Received;
 import org.jivesoftware.openfire.container.BasicModule;
 import org.jivesoftware.openfire.disco.ServerFeaturesProvider;
 import org.jivesoftware.openfire.privacy.PrivacyList;
@@ -195,6 +198,15 @@ public class OfflineMessageStrategy extends BasicModule implements ServerFeature
     }
 
     private void store(Message message) {
+        // The receiving server SHOULD remove the carbons <private/> element before delivering to the recipient. Errors
+        // that bounce the message keep it, so that they are not carbon-copied to the sender (OF-3468).
+        final Element messageEl = message.getElement();
+        final List<Element> privateElements = messageEl.elements(QName.get("private", Received.NAMESPACE));
+        if (!privateElements.isEmpty()) {
+            Log.trace("Removing {} carbons private element(s) from message with ID '{}' before storing it offline for {}", privateElements.size(), message.getID(), message.getTo());
+            privateElements.forEach(messageEl::remove);
+        }
+
         final OfflineMessage offlineMessage = messageStore.addMessage(message);
         // Inform listeners that an offline message was stored
         if (offlineMessage != null && !listeners.isEmpty()) {

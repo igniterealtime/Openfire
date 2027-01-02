@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2027 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -577,7 +577,7 @@ public class IQRegisterHandler extends IQHandler implements ServerFeaturesProvid
     /**
      * Brings the feature that is advertised in service discovery in line with the current settings.
      */
-    private static void updateAdvertisedFeature() {
+    private static synchronized void updateAdvertisedFeature() {
         final XMPPServer server = XMPPServer.getInstance();
         final IQDiscoInfoHandler discoInfoHandler = server == null ? null : server.getIQDiscoInfoHandler();
         if (discoInfoHandler == null) {

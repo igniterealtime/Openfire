@@ -26,6 +26,7 @@ import org.jivesoftware.openfire.Connection;
 import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.StreamID;
 import org.jivesoftware.openfire.XMPPServer;
+import org.jivesoftware.openfire.event.RecordingServerSessionEventListener;
 import org.jivesoftware.openfire.net.MXParser;
 import org.jivesoftware.openfire.net.SASLAuthentication;
 import org.jivesoftware.openfire.session.DomainPair;
@@ -43,6 +44,7 @@ import java.security.cert.Certificate;
 import java.util.List;
 import java.util.Locale;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -112,7 +114,8 @@ public class ServerDialbackCreateIncomingSessionTest
 
     /**
      * Asserts that, when a peer opens a dialback session addressing the XMPP domain in a different case, the session
-     * that is created records the normalised domain as its local domain, rather than the form the peer wrote.
+     * that is created records the normalised domain as its local domain, rather than the form the peer wrote, and is
+     * reported to server session event listeners as created.
      */
     @Test
     public void testCreatedSessionRecordsNormalisedLocalDomain() throws Exception
@@ -138,14 +141,18 @@ public class ServerDialbackCreateIncomingSessionTest
 
         // Execute system under test.
         final LocalIncomingServerSession result;
+        final List<RecordingServerSessionEventListener.Event> events;
         try (final MockedStatic<RemoteServerManager> remoteServers = mockStatic(RemoteServerManager.class);
-             final MockedStatic<SASLAuthentication> sasl = mockStatic(SASLAuthentication.class))
+             final MockedStatic<SASLAuthentication> sasl = mockStatic(SASLAuthentication.class);
+             final RecordingServerSessionEventListener listener = RecordingServerSessionEventListener.register())
         {
             remoteServers.when(() -> RemoteServerManager.canAccess(anyString())).thenReturn(true);
             sasl.when(() -> SASLAuthentication.verifyCertificates(any(), anyString(), anyBoolean())).thenReturn(true);
 
             result = dialback.createIncomingSession(reader);
+            events = listener.events();
         }
+        assertEquals(List.of(RecordingServerSessionEventListener.created(createdSession)), events, "The session that dialback created must be reported to server session event listeners as created, once.");
 
         // Verify result.
         assertSame(createdSession, result, "The session that was created must be returned.");

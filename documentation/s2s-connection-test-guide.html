@@ -654,6 +654,19 @@
                         without a stream error. This server cannot tell which side closed it; the logs of both servers
                         may say.</td>
                 </tr>
+                <tr>
+                    <td>Failed</td>
+                    <td><q data-key="server2server.settings.testing.check.tls.fail.closed_after_handshake">This server
+                        completed its side of the TLS 1.3 handshake, but the connection closed before the remote server
+                        sent anything over the encrypted connection. Over TLS 1.3, the remote server checks the
+                        certificate of this server only after that point, so it may have rejected that
+                        certificate.</q></td>
+                    <td>A remote server that rejects the certificate of this server sends a TLS alert that says why
+                        and closes the connection. When that alert is read, this check shows the handshake as failed
+                        with the reason in the alert. When it is lost (the connection can be aborted before this
+                        server reads it), only the close is known, and this result is shown. <a href="#check-6">Check
+                        6</a> is about the remote certificate, not this one, so it can still pass.</td>
+                </tr>
                 </tbody>
             </table>
 

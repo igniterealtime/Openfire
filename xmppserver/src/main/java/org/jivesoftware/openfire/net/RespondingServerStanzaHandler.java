@@ -275,6 +275,12 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
     protected void initiateSession(String stanza, XMPPPacketReader reader) throws Exception {
         boolean startOfStream = isStartOfStream(stanza);
 
+        // OF-3507: a restarted stream after a TLS 1.3 handshake shows that the remote accepted it, whatever happens next,
+        // including when the header is then ignored. Over direct TLS, the first stream header is recorded below.
+        if (startOfStream && sessionCreated) {
+            record(AttemptRecorder::streamHeaderReceived);
+        }
+
         // OF-3447: once session initiation is abandoned (e.g. the connection closed after SASL success), a stream header that still arrives is ignored.
         if (startOfStream && sessionCreated && session == null) {
             LOG.debug("Ignoring stream header from remote domain '{}', as session initiation was abandoned. Connection: {}", domainPair.getRemote(), connection);
@@ -307,6 +313,8 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                     LOG.info("Closing connection {}. As the initiating party in a server-to-server connection, we require the receiving party to supply a stream ID value. The peer that sent this stream element did not: {}", connection, stanza);
                     if (!sessionCreated) {
                         record(recorder -> recorder.stream(AttemptMilestones.Stream.missingId()));
+                        // OF-3507: over direct TLS, this header still shows that the remote accepted the handshake.
+                        record(AttemptRecorder::streamHeaderReceived);
                     } else {
                         record(recorder -> recorder.authentication(AttemptMilestones.Authentication.restartedStreamMissingId()));
                     }
@@ -331,6 +339,9 @@ public class RespondingServerStanzaHandler extends StanzaHandler {
                     // The first stream header from the remote: later ones restart the stream after TLS or SASL.
                     final String remoteName = parser.getAttributeValue("", "from");
                     record(recorder -> recorder.stream(AttemptMilestones.Stream.opened(remoteName == null ? null : AttemptMilestones.remoteText(remoteName))));
+                    // OF-3507: over direct TLS, this header follows the handshake. Recorded after the stream, so that a
+                    // close recorded before it is then held against authentication.
+                    record(AttemptRecorder::streamHeaderReceived);
                 }
 
                 // Create a new session with a new ID if a new stream has started on an existing connection

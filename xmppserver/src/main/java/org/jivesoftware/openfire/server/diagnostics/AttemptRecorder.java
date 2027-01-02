@@ -84,6 +84,9 @@ public final class AttemptRecorder
 
     private static final Logger Log = LoggerFactory.getLogger(AttemptRecorder.class);
 
+    // The protocol name of TLS 1.3, as javax.net.ssl.SSLSession.getProtocol() gives it.
+    private static final String TLS_1_3 = "TLSv1.3";
+
     private static final String WARNING_PREFIX = "WARN:";
     private static final String ERROR_PREFIX = "ERROR:";
 
@@ -128,6 +131,11 @@ public final class AttemptRecorder
     private boolean externalAccepted;
     // Whether the TLS handshake failed on the connection recorded last, so that its completion, if recorded later, is ignored.
     private boolean handshakeFailedOnThisConnection;
+    // Whether the close of the connection recorded last has been recorded.
+    private boolean closedOnThisConnection;
+    // The TLS 1.3 handshake that this server completed on the connection recorded last, until the remote sends a stream
+    // header or a stream error over it, which shows that the remote accepted it; otherwise null.
+    private Tls unansweredHandshake;
 
     /**
      * Starts recording an attempt, now.
@@ -251,6 +259,8 @@ public final class AttemptRecorder
         if (!gaveUp) {
             milestones.tcp(tcp);
             handshakeFailedOnThisConnection = false;
+            closedOnThisConnection = false;
+            unansweredHandshake = null;
         }
     }
 
@@ -268,7 +278,8 @@ public final class AttemptRecorder
      * authenticate. When authentication is failing, the stream is left as opened. Once authentication has been
      * recorded, the connection was set up, and the error is not part of this attempt's checks. A failure inferred from
      * the connection closing gives way to the error, which explains it: the close can reach this recorder first. An
-     * error that arrives after this server gave up waiting changes nothing, as the attempt had already ended.
+     * error that arrives after this server gave up waiting changes nothing, as the attempt had already ended. An error
+     * sent over TLS shows that the remote accepted the handshake (see {@link #streamHeaderReceived()}).
      *
      * @param errorText the stream error condition, with its text when the remote sent one.
      */
@@ -277,6 +288,7 @@ public final class AttemptRecorder
         if (gaveUp) {
             return;
         }
+        handshakeAnswered();
         AttemptMilestones recorded = milestones.build();
         if (recorded.getAuthentication().map(authentication -> authentication.outcome() == Authentication.Outcome.CLOSED || authentication.outcome() == Authentication.Outcome.CLOSED_AFTER_EXTERNAL_ACCEPTED).orElse(false)) {
             milestones.authentication(null);
@@ -356,12 +368,20 @@ public final class AttemptRecorder
      * recorded a failure is explained by that step, as this server closes the connection itself then, and nothing is
      * added; so is a close once authentication was recorded, and a close after this server gave up waiting, which is
      * this server stopping the connection. Over direct TLS, a close before the handshake finished is recorded by the
-     * handshake itself. A close after the remote accepted SASL EXTERNAL, before it restarted the stream, says so.
+     * handshake itself. A close after the remote accepted SASL EXTERNAL, before it restarted the stream, says so. A close
+     * after a TLS 1.3 handshake that the remote has not answered is held against TLS (see {@link #negotiated}).
      */
     public synchronized void connectionClosed()
     {
+        closedOnThisConnection = true;
         final AttemptMilestones recorded = milestones.build();
         if (gaveUp || recorded.getAuthentication().isPresent() || !nothingFailedSoFar(recorded)) {
+            return;
+        }
+        // OF-3507: the remote has not shown that it accepted the TLS 1.3 handshake, and may have rejected this server's
+        // certificate with an alert that was not read. Recording the close against the next step would report TLS as set up.
+        if (unansweredHandshake != null && recorded.getTls().map(unansweredHandshake::equals).orElse(false)) {
+            milestones.tls(Tls.closedAfterHandshake(unansweredHandshake.protocol(), unansweredHandshake.cipherSuite()));
             return;
         }
         switch (stepUnderWay(recorded)) {
@@ -431,7 +451,10 @@ public final class AttemptRecorder
     /**
      * Records a completed handshake, and the verdict on the remote certificate, unless the handshake already failed on
      * this connection. Over TLS 1.3, this server can complete its handshake before the remote has checked this server's
-     * certificate; the remote's rejection then arrives as an alert, which another thread can record first.
+     * certificate; the remote's rejection then arrives as an alert, which another thread can record first. Until the
+     * remote answers over TLS (see {@link #streamHeaderReceived()}), such a handshake is not known to be accepted: with a
+     * valid remote certificate, a close of the connection, recorded before or after it, is recorded as
+     * {@link Tls.Outcome#CLOSED_AFTER_HANDSHAKE}.
      *
      * @param tls the negotiated TLS.
      * @param certificate the verdict on the remote certificate.
@@ -441,8 +464,51 @@ public final class AttemptRecorder
         if (handshakeFailedOnThisConnection) {
             return;
         }
+        final boolean tls13 = TLS_1_3.equals(tls.protocol());
+        if (tls13) {
+            unansweredHandshake = tls;
+        }
+        if (closedOnThisConnection) {
+            // The connection closed before this completed handshake was recorded. Over TLS 1.3 with a valid remote
+            // certificate, that is the close recorded after it (see connectionClosed). A remote certificate that failed
+            // explains the close, as it does when the close is recorded after it. Otherwise, the close stands.
+            if (!tls13) {
+                return;
+            }
+            tls(certificate.outcome() == Certificate.Outcome.VALID ? Tls.closedAfterHandshake(tls.protocol(), tls.cipherSuite()) : tls);
+            certificate(certificate);
+            return;
+        }
         tls(tls);
         certificate(certificate);
+    }
+
+    /**
+     * Records that the remote sent a stream header, which over TLS shows that the remote accepted the handshake. A close
+     * recorded before the header was handled is then held against authentication, as it would have been after it.
+     */
+    public synchronized void streamHeaderReceived()
+    {
+        if (!gaveUp) {
+            handshakeAnswered();
+        }
+    }
+
+    /**
+     * The remote answered over TLS, so a TLS 1.3 handshake that this server completed was accepted: a close recorded
+     * against it before the answer was handled is recorded against authentication instead.
+     */
+    private void handshakeAnswered()
+    {
+        if (unansweredHandshake == null) {
+            return;
+        }
+        final Tls answered = unansweredHandshake;
+        unansweredHandshake = null;
+        if (milestones.build().getTls().map(tls -> tls.outcome() == Tls.Outcome.CLOSED_AFTER_HANDSHAKE).orElse(false)) {
+            milestones.tls(answered);
+            connectionClosed();
+        }
     }
 
     public synchronized void certificate(final Certificate certificate)

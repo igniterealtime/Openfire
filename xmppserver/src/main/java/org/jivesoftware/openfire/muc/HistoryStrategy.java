@@ -17,6 +17,7 @@
 package org.jivesoftware.openfire.muc;
 
 import org.dom4j.Element;
+import org.dom4j.QName;
 import org.dom4j.tree.DefaultElement;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.muc.spi.MUCPersistenceManager;
@@ -34,6 +35,9 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInput;
 import java.io.ObjectOutput;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.Lock;
@@ -230,8 +234,88 @@ public class HistoryStrategy implements Externalizable {
         }
     }
 
+    /**
+     * Merges messages that each carry a delayed-delivery element (XEP-0203) into the current chat history, in order of
+     * the time that element states. A message none of whose delayed-delivery elements states a time is not merged. When the strategy keeps a limited number of messages, the oldest by that time are
+     * dropped to keep within the limit; when it keeps none, nothing is added. Subject changes are not accepted here.
+     *
+     * Used by FMUC (XEP-0289) for the history that another node sends. Unlike {@link #addMessage(Message...)}, which
+     * drops the message that was added first, this drops the message that is oldest, so that a merged message older
+     * than all those held does not push out a newer one.
+     *
+     * @param messages The messages to merge, each with a delayed-delivery element.
+     */
+    void mergeMessages(@Nonnull final List<Message> messages)
+    {
+        final List<Message> toMerge = messages.stream()
+            // A message without a stamp that is a time cannot be placed, and would sort after every message that has one.
+            .filter(message -> !isSubjectChangeRequest(message) && MessageComparator.keyOf(message).time != null)
+            .collect(Collectors.toList());
+        if (toMerge.isEmpty()) {
+            return;
+        }
+
+        final HistoryStrategy effective = resolveEffective();
+        final Type strategyType = effective.getType();
+        if (strategyType != Type.all && strategyType != Type.number) {
+            return;
+        }
+        final int strategyMaxNumber = effective.getMaxNumber();
+
+        // Load the history that the database holds first, so that what is merged is merged with it rather than put in
+        // its place. Done outside of the lock below, as getHistoryFromCache does for the same reason. When it cannot be
+        // loaded, nothing is cached in its place, so that a later read or merge loads it again; the merged messages are
+        // not lost from it if the caller also logs them to the database, as FMUC does.
+        if (!loadIntoCache()) {
+            Log.warn("Not merging {} message(s) into the history of room {}, whose stored history could not be loaded.", toMerge.size(), roomJID);
+            return;
+        }
+
+        final Lock lock = MUC_HISTORY_CACHE.getLock(roomJID);
+        lock.lock();
+        try {
+            final CacheableOptional<Messages> optional = MUC_HISTORY_CACHE.get(roomJID);
+            final List<Message> merged = new ArrayList<>();
+            if (optional != null && !optional.isAbsent()) {
+                merged.addAll(optional.get().asCollection());
+            }
+            merged.addAll(toMerge);
+            // A stable sort: messages of the same time keep the order in which they were held, then merged.
+            sortByStamp(merged);
+            final int keep = strategyType == Type.number ? Math.max(0, strategyMaxNumber) : merged.size();
+            final Messages history = new Messages();
+            for (final Message message : merged.subList(Math.max(0, merged.size() - keep), merged.size())) {
+                history.add(message, Type.all, 0);
+            }
+
+            // Explicitly add back to cache (Hazelcast won't update-by-reference).
+            MUC_HISTORY_CACHE.put(roomJID, CacheableOptional.of(history));
+        } finally {
+            lock.unlock();
+        }
+    }
+
     boolean isHistoryEnabled() {
         return resolveEffective().getType() != Type.none;
+    }
+
+    /**
+     * Loads the history that the database holds for this room into the cache, when the cache holds none for it.
+     *
+     * @return false when the history had to be loaded and could not be; true otherwise.
+     */
+    private boolean loadIntoCache() {
+        if (MUC_HISTORY_CACHE.containsKey(roomJID)) {
+            return true;
+        }
+        try {
+            final MUCRoom room = XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatService(roomJID).getChatRoom(roomJID.getNode());
+            MUCPersistenceManager.loadHistory(room);
+            return true;
+        } catch (Exception e) {
+            Log.error("Unable to load history for room {} from database.", roomJID, e);
+            return false;
+        }
     }
 
     /**
@@ -246,14 +330,7 @@ public class HistoryStrategy implements Externalizable {
      */
     protected Queue<Message> getHistoryFromCache() {
         // Ensure room history is in cache. Doing this outside of the lock below, to reduce the likelihood of deadlocks occurring.
-        if (!MUC_HISTORY_CACHE.containsKey(roomJID)) {
-            try {
-                final MUCRoom room = XMPPServer.getInstance().getMultiUserChatManager().getMultiUserChatService(roomJID).getChatRoom(roomJID.getNode());
-                MUCPersistenceManager.loadHistory(room);
-            } catch (Exception e) {
-                Log.error("Unable to load history for room {} from database.", roomJID, e);
-            }
-        }
+        loadIntoCache();
 
         // Obtain history from cache.
         final Lock lock = MUC_HISTORY_CACHE.getLock(roomJID);
@@ -278,7 +355,7 @@ public class HistoryStrategy implements Externalizable {
     public Iterator<Message> getMessageHistory(){
         final LinkedList<Message> list = new LinkedList<>(getHistoryFromCache());
         // Sort messages. Messages may be out of order when running inside of a cluster
-        list.sort(new MessageComparator());
+        sortByStamp(list);
         return list.iterator();
     }
 
@@ -292,7 +369,7 @@ public class HistoryStrategy implements Externalizable {
     public ListIterator<Message> getReverseMessageHistory(){
         final LinkedList<Message> list = new LinkedList<>(getHistoryFromCache());
         // Sort messages. Messages may be out of order when running inside of a cluster
-        list.sort(new MessageComparator());
+        sortByStamp(list);
         return list.listIterator(list.size());
     }
 
@@ -579,12 +656,119 @@ public class HistoryStrategy implements Externalizable {
         }
     }
 
-    private static class MessageComparator implements Comparator<Message> {
+    /**
+     * Sorts messages by their stamps, as {@link MessageComparator} orders them, reading each message's stamp once rather
+     * than in every comparison. The sort is stable: messages of one time keep their order.
+     *
+     * @param messages the messages, sorted in place.
+     * @param keyOf reads the key by which a message is ordered.
+     */
+    static void sortByStamp(@Nonnull final List<Message> messages, @Nonnull final java.util.function.Function<Message, StampKey> keyOf)
+    {
+        final List<Map.Entry<StampKey, Message>> keyed = new ArrayList<>(messages.size());
+        for (final Message message : messages) {
+            keyed.add(new AbstractMap.SimpleImmutableEntry<>(keyOf.apply(message), message));
+        }
+        keyed.sort(Map.Entry.comparingByKey());
+        // Written back through an iterator: the callers pass linked lists, which an index would walk from the start each time.
+        final ListIterator<Message> writer = messages.listIterator();
+        for (final Map.Entry<StampKey, Message> entry : keyed) {
+            writer.next();
+            writer.set(entry.getValue());
+        }
+    }
+
+    /**
+     * Sorts messages by their stamps, reading each message's stamp once.
+     *
+     * @param messages the messages, sorted in place.
+     */
+    static void sortByStamp(@Nonnull final List<Message> messages)
+    {
+        sortByStamp(messages, MessageComparator::keyOf);
+    }
+
+    /**
+     * The key by which a message is ordered: the stamp it is ordered by, and that stamp as a time when it is one.
+     */
+    static final class StampKey implements Comparable<StampKey>
+    {
+        private final String stamp;
+        private final Instant time;
+
+        private StampKey(@Nullable final String stamp, @Nullable final Instant time)
+        {
+            this.stamp = stamp;
+            this.time = time;
+        }
+
+        @Override
+        public int compareTo(@Nonnull final StampKey other)
+        {
+            // Stamps of one instant can differ as text (with or without fractions of a second), so compare them as
+            // times. A stamp that is not a time sorts after every one that is, so that the order stays consistent.
+            if (time != null && other.time != null) {
+                return time.compareTo(other.time);
+            }
+            if (time != null || other.time != null) {
+                return time != null ? -1 : 1;
+            }
+            return String.valueOf(stamp).compareTo(String.valueOf(other.stamp));
+        }
+    }
+
+    static class MessageComparator implements Comparator<Message> {
         @Override
         public int compare(Message o1, Message o2) {
-            String stamp1 = o1.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
-            String stamp2 = o2.getChildElement("delay", "urn:xmpp:delay").attributeValue("stamp");
-            return stamp1.compareTo(stamp2);
+            return keyOf(o1).compareTo(keyOf(o2));
+        }
+
+        /**
+         * Returns the key by which a message is ordered, parsing each of its stamps at most once: the stamp of its last
+         * delay element whose stamp is a time. The room adds its own delay last, after any that the sender gave, so a
+         * sender cannot reorder the history by backdating or postdating its message, nor by a stamp that is not a time.
+         * Otherwise the stamp of its first delay element.
+         *
+         * @param message the message.
+         * @return its key.
+         */
+        @Nonnull
+        /**
+         * Returns the time by which a message is ordered, as {@link #keyOf} reads it, or null when none of its stamps is
+         * a time. A cut-off applied while walking the ordered history must read this time, so that it agrees with the
+         * order.
+         *
+         * @param message the message.
+         * @return the time by which the message is ordered, or null.
+         */
+        @Nullable
+        static Instant orderingTime(@Nonnull final Message message) {
+            return keyOf(message).time;
+        }
+
+        static StampKey keyOf(@Nonnull final Message message) {
+            final List<Element> delays = message.getElement().elements(QName.get("delay", "urn:xmpp:delay"));
+            for (int i = delays.size() - 1; i >= 0; i--) {
+                final String stamp = delays.get(i).attributeValue("stamp");
+                final Instant time = parse(stamp);
+                if (time != null) {
+                    return new StampKey(stamp, time);
+                }
+            }
+            final Element first = message.getChildElement("delay", "urn:xmpp:delay");
+            return new StampKey(first == null ? null : first.attributeValue("stamp"), null);
+        }
+
+        @Nullable
+        private static Instant parse(@Nullable final String stamp) {
+            if (stamp == null) {
+                return null;
+            }
+            try {
+                return OffsetDateTime.parse(stamp).toInstant();
+            } catch (final DateTimeParseException e) {
+                return null;
+            }
         }
     }
 

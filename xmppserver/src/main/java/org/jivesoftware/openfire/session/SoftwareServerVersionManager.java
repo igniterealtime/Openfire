@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019-2020 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2019-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -49,6 +49,10 @@ public class SoftwareServerVersionManager extends BasicModule implements ServerS
 
     @Override
     public void sessionCreated(Session session) {
+        // An incoming server session only receives: a query on it would never be sent.
+        if (!(session instanceof OutgoingServerSession)) {
+            return;
+        }
         try {
             IQ versionRequest = new IQ(IQ.Type.get);
             versionRequest.setTo(session.getAddress());

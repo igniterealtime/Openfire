@@ -52,6 +52,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -113,6 +114,53 @@ public class RequestingStreamManager extends StreamManager
         .setMinValue( 0 )
         .setDynamic( true )
         .build();
+
+    /**
+     * Is told of each stanza that the peer did not acknowledge and that Stream Management gives up on without
+     * returning an error to its sender (see {@link #onClose(PacketRouter, JID)}): a presence, an IQ result, a stanza of
+     * type 'error'. The sender of such a stanza is not told by a stanza that it did not arrive. A part of the server
+     * that sends stanzas on which its state depends, such as a group chat service that tells another service of its
+     * occupants, can learn it this way.
+     *
+     * A listener is invoked on the thread that closes or resumes the session, after the errors for other stanzas were
+     * routed, without a lock of Stream Management or of routing being held. It is to return quickly.
+     */
+    @FunctionalInterface
+    public interface DroppedStanzaListener
+    {
+        /**
+         * Invoked when an unacknowledged stanza is given up on without an error being returned to its sender.
+         *
+         * @param stanza the stanza, as it was sent.
+         */
+        void stanzaDropped( @Nonnull Packet stanza );
+    }
+
+    /**
+     * The listeners that are told of dropped stanzas.
+     */
+    private static final List<DroppedStanzaListener> DROPPED_STANZA_LISTENERS = new CopyOnWriteArrayList<>();
+
+    /**
+     * Registers a listener that is told of each unacknowledged stanza that is given up on without an error being
+     * returned to its sender, on any connection that Openfire opened to another server.
+     *
+     * @param listener the listener.
+     */
+    public static void addDroppedStanzaListener( @Nonnull final DroppedStanzaListener listener )
+    {
+        DROPPED_STANZA_LISTENERS.add( listener );
+    }
+
+    /**
+     * Removes a listener that was registered with {@link #addDroppedStanzaListener(DroppedStanzaListener)}.
+     *
+     * @param listener the listener.
+     */
+    public static void removeDroppedStanzaListener( @Nonnull final DroppedStanzaListener listener )
+    {
+        DROPPED_STANZA_LISTENERS.remove( listener );
+    }
 
     /**
      * The progress of a request to enable Stream Management that Openfire sent to the peer.
@@ -230,6 +278,12 @@ public class RequestingStreamManager extends StreamManager
      * (see {@link #onClose(PacketRouter, JID, Collection, Consumer)}). Guarded by the lock of this instance.
      */
     private boolean closing = false;
+
+    /**
+     * Whether the stream was abandoned (see {@link #abandon()}), after which none of the stanzas that the peer did not
+     * acknowledge is routed again when the session closes. Guarded by the lock of this instance.
+     */
+    private boolean abandoned = false;
 
     /**
      * Whether the stream was resumed, and the peer has not sent a valid acknowledgement on it since it was most recently
@@ -717,6 +771,28 @@ public class RequestingStreamManager extends StreamManager
     }
 
     /**
+     * Abandons the stream, before its session is closed while its connection may still deliver what was written to it,
+     * as when the connection is closed because it stalled rather than because it broke. Resumption is disabled for
+     * good, so that the session is closed rather than detached: the close ends the stream for the peer, which can
+     * then not resume it. When the session closes, none of the stanzas that the peer did not acknowledge is routed
+     * again: each is handled as a stanza that was sent again before (see {@link #onClose(PacketRouter, JID)}). Openfire
+     * cannot tell whether the peer received them, and the abandoned connection can still deliver them, so that a copy
+     * routed over a new connection would reach the peer twice. Stanzas that were queued and never sent are routed as
+     * usual.
+     *
+     * A session that is being resumed when its stream is abandoned has no connection for its owner to close. The
+     * connection that it is resumed on is closed as soon as the resumption completes (see {@link #onResume(JID, long)}).
+     */
+    public void abandon()
+    {
+        synchronized ( this ) {
+            abandoned = true;
+            // Under the same lock as the abandonment, so that a resumption that completes in between cannot leave the session to be detached rather than closed.
+            formalClose();
+        }
+    }
+
+    /**
      * Answers an element of the peer that is unexpected on this stream with {@code <failed/>}, in the namespace of that
      * element. Unlike {@link #sendError(PacketError)}, this leaves the state of Stream Management as it is.
      *
@@ -743,11 +819,16 @@ public class RequestingStreamManager extends StreamManager
      * its sender as a 'service-unavailable' error. When the session was closed because more stanzas went unacknowledged
      * than {@link #MAX_UNACKNOWLEDGED} allows, no stanza is sent again: each is handled as one that was sent again
      * before. Openfire cannot tell whether the peer received them, and sent again in one go, they would exceed the
-     * maximum on the new connection before the peer could acknowledge them. No error is returned for a stanza of type
+     * maximum on the new connection before the peer could acknowledge them. The same applies when the stream was
+     * abandoned ({@link #abandon()}), as the abandoned connection can still deliver them. No error is returned for a stanza of type
      * 'error' (RFC 6120 § 8.3.1),
      * an IQ result (RFC 6120 § 8.2.3), or a presence, of any type (RFC 6121 § 8.5.3.2.2): those are dropped. A stanza
      * that is routed again keeps a marker in memory, with which the session that sends it next tracks it as sent again
      * (see {@link #copyRoutedAgainMarker(Packet, Packet)}).
+     *
+     * An error that returns a stanza names this server as the entity that generated it (see
+     * {@link #isErrorGeneratedBy(Packet, String)}). Of a stanza that is dropped, the listeners registered with
+     * {@link #addDroppedStanzaListener(DroppedStanzaListener)} are told, after the errors are routed.
      *
      * Stanzas that were sent while a request to enable Stream Management awaited an answer are not tracked, and are
      * therefore not handled. When Stream Management is not enabled, no stanzas are handled.
@@ -802,9 +883,12 @@ public class RequestingStreamManager extends StreamManager
         final List<UnacknowledgedStanzaQueue.Entry> unacknowledged = new ArrayList<>();
         final boolean handleStanzas;
         final boolean exceededMaximum;
+        final boolean wasAbandoned;
         synchronized ( this ) {
             // OF-2425: Sent again in one go, more stanzas than the maximum would exceed it on the new connection too, before the peer could acknowledge them.
             exceededMaximum = hasExceededMaximumUnacknowledgedStanzas();
+            // The abandoned connection can still deliver them, so that a copy sent over a new connection would arrive twice.
+            wasAbandoned = abandoned;
             // OF-2425: Stays enabled until all domain pairs are done, so that stanzas that are queued meanwhile are handled below.
             handleStanzas = isEnabled() && !closing;
             if ( handleStanzas ) {
@@ -817,6 +901,7 @@ public class RequestingStreamManager extends StreamManager
         Handled handled = new Handled( 0, 0, 0 );
         int queuedCount = 0;
         final List<Packet> errors = new ArrayList<>();
+        final List<Packet> dropped = new ArrayList<>();
         for ( final DomainPair domainPair : domainPairs ) {
             // OF-2425: Not under the mutex: removing a route can wait for a cluster lock, held by a node that connects meanwhile.
             try {
@@ -833,7 +918,7 @@ public class RequestingStreamManager extends StreamManager
                 synchronized ( this ) {
                     queued = takeOf( queuedStanzas, domainPair );
                 }
-                handled = handled.plus( routeAgainOrReturn( takeOf( unacknowledged, domainPair, UnacknowledgedStanzaQueue.Entry::getPacket ), !exceededMaximum, router, serverAddress, errors ) );
+                handled = handled.plus( routeAgainOrReturn( takeOf( unacknowledged, domainPair, UnacknowledgedStanzaQueue.Entry::getPacket ), !exceededMaximum && !wasAbandoned, router, serverAddress, errors, dropped ) );
                 routeQueued( queued, router );
                 queuedCount += queued.size();
             }
@@ -849,12 +934,13 @@ public class RequestingStreamManager extends StreamManager
             setNamespace( null );
         }
         // OF-2425: The stanzas are routed without holding the lock, as routing can deliver them to another session.
-        handled = handled.plus( routeAgainOrReturn( unacknowledged, !exceededMaximum, router, serverAddress, errors ) );
+        handled = handled.plus( routeAgainOrReturn( unacknowledged, !exceededMaximum && !wasAbandoned, router, serverAddress, errors, dropped ) );
         routeQueued( queued, router );
         queuedCount += queued.size();
         routeErrors( errors, router );
+        tellOfDropped( dropped );
         if ( unacknowledgedCount > 0 || queuedCount > 0 ) {
-            Log.debug( "Session {} closed without being resumed, with {} unacknowledged stanza(s): {} routed again, {} returned to the sender as an error, {} dropped as no error can be returned for them. None routed again, as the maximum of unacknowledged stanzas was exceeded: {}. Queued stanzas that were never sent, routed again: {}. Routes removed first: {}", session, unacknowledgedCount, handled.sentAgain(), handled.returned(), handled.dropped(), exceededMaximum, queuedCount, domainPairs );
+            Log.debug( "Session {} closed without being resumed, with {} unacknowledged stanza(s): {} routed again, {} returned to the sender as an error, {} dropped as no error can be returned for them. None routed again, as the maximum of unacknowledged stanzas was exceeded: {}, or the stream was abandoned: {}. Queued stanzas that were never sent, routed again: {}. Routes removed first: {}", session, unacknowledgedCount, handled.sentAgain(), handled.returned(), handled.dropped(), exceededMaximum, wasAbandoned, queuedCount, domainPairs );
         }
     }
 
@@ -915,10 +1001,12 @@ public class RequestingStreamManager extends StreamManager
      * @param router the router used to route the stanzas.
      * @param serverAddress this server's bare-domain address, used to stamp delay information on messages and presences.
      * @param errors the list to which the errors that are to be returned to the senders of stanzas are added.
+     * @param droppedStanzas the list to which the stanzas that are dropped are added, of which the listeners are to be
+     *                       told with {@link #tellOfDropped(List)}.
      * @return how the stanzas were handled.
      */
     @Nonnull
-    private Handled routeAgainOrReturn(@Nonnull final Collection<UnacknowledgedStanzaQueue.Entry> unacknowledged, final boolean mayRouteAgain, @Nonnull final PacketRouter router, @Nonnull final JID serverAddress, @Nonnull final List<Packet> errors)
+    private Handled routeAgainOrReturn(@Nonnull final Collection<UnacknowledgedStanzaQueue.Entry> unacknowledged, final boolean mayRouteAgain, @Nonnull final PacketRouter router, @Nonnull final JID serverAddress, @Nonnull final List<Packet> errors, @Nonnull final List<Packet> droppedStanzas)
     {
         int sentAgain = 0;
         int returned = 0;
@@ -934,12 +1022,13 @@ public class RequestingStreamManager extends StreamManager
                     sentAgain++;
                     continue;
                 }
-                final Packet error = createErrorResponse( packet );
+                final Packet error = createErrorResponse( packet, serverAddress );
                 Log.trace( "Not routing unacknowledged '{}' stanza of type '{}' with ID '{}' of session {} again (sent again before: {}, maximum of unacknowledged stanzas exceeded: {}). Returning it to its sender as an error: {}", packet.getElement().getName(), packet.getElement().attributeValue( "type" ), packet.getID(), session, entry.isSentAgain(), !mayRouteAgain, error != null );
                 if ( error != null ) {
                     errors.add( error );
                     returned++;
                 } else {
+                    droppedStanzas.add( packet );
                     dropped++;
                 }
             } catch ( Exception e ) {
@@ -1031,6 +1120,11 @@ public class RequestingStreamManager extends StreamManager
      * 'recipient-unavailable' would reveal that availability to an entity that is not authorized to know it. The error
      * swaps the addresses of the stanza, and has its ID (RFC 6120 § 8.3.1), but does not include its content.
      *
+     * The error names this server as the entity that generated it, in the 'by' attribute of its error element (RFC 6120
+     * § 8.3.2). It comes from the address that the stanza was sent to, as any error for it does, so without that
+     * attribute its sender could not tell it from an error that the recipient returned, which shows that the recipient
+     * can be reached.
+     *
      * No error is returned for:
      * <ul>
      *     <li>a stanza of type 'error', as an error must not be answered with an error (RFC 6120 § 8.3.1);</li>
@@ -1044,10 +1138,11 @@ public class RequestingStreamManager extends StreamManager
      * </ul>
      *
      * @param packet The stanza.
+     * @param serverAddress this server's bare-domain address, which the error names as the entity that generated it.
      * @return the error response, or null when no error is to be returned for the stanza.
      */
     @Nullable
-    private static Packet createErrorResponse(@Nonnull final Packet packet)
+    private static Packet createErrorResponse(@Nonnull final Packet packet, @Nonnull final JID serverAddress)
     {
         if ( "error".equals( packet.getElement().attributeValue( "type" ) ) ) {
             return null;
@@ -1058,6 +1153,7 @@ public class RequestingStreamManager extends StreamManager
             }
             final IQ error = IQ.createResultIQ( iq );
             error.setError( PacketError.Condition.service_unavailable );
+            markAsGeneratedBy( error, serverAddress );
             return error;
         }
         if ( packet instanceof Message message ) {
@@ -1068,10 +1164,70 @@ public class RequestingStreamManager extends StreamManager
             error.setThread( message.getThread() );
             error.setType( Message.Type.error );
             error.setError( PacketError.Condition.service_unavailable );
+            markAsGeneratedBy( error, serverAddress );
             return error;
         }
         // OF-2425: A presence of any type is dropped, as RFC 6121 § 8.5.3.2.2 says for one sent to an unavailable resource.
         return null;
+    }
+
+    /**
+     * The name of the attribute of an error element that names the entity that generated the error (RFC 6120 § 8.3.2).
+     */
+    public static final String ERROR_GENERATED_BY_ATTRIBUTE = "by";
+
+    /**
+     * Names this server as the entity that generated the error of a stanza.
+     *
+     * @param error A stanza that has an error element.
+     * @param serverAddress this server's bare-domain address.
+     */
+    private static void markAsGeneratedBy(@Nonnull final Packet error, @Nonnull final JID serverAddress)
+    {
+        final Element element = error.getElement().element( "error" );
+        if ( element != null ) {
+            element.addAttribute( ERROR_GENERATED_BY_ATTRIBUTE, serverAddress.getDomain() );
+        }
+    }
+
+    /**
+     * Returns whether a stanza is an error that this server generated for a stanza that Stream Management gave up on,
+     * rather than one that the entity that it comes from returned: its error element names this server in its 'by'
+     * attribute (RFC 6120 § 8.3.2).
+     *
+     * @param stanza A stanza.
+     * @param serverDomain the domain of this server.
+     * @return true when the stanza carries an error that names the domain as the entity that generated it.
+     */
+    public static boolean isErrorGeneratedBy(@Nonnull final Packet stanza, @Nonnull final String serverDomain)
+    {
+        final Element element = stanza.getElement().element( "error" );
+        return element != null && serverDomain.equalsIgnoreCase( element.attributeValue( ERROR_GENERATED_BY_ATTRIBUTE ) );
+    }
+
+    /**
+     * Tells the listeners of stanzas that were given up on without an error being returned to their senders. This must
+     * be invoked without holding the lock of this instance or a mutex of
+     * {@link OutgoingSessionPromise#getMutex(DomainPair)}, as {@link #routeErrors(List, PacketRouter)} is. A listener
+     * that throws does not keep the others from being told.
+     *
+     * @param dropped The stanzas, in the order in which they were sent.
+     */
+    private void tellOfDropped(@Nonnull final List<Packet> dropped)
+    {
+        if ( dropped.isEmpty() || DROPPED_STANZA_LISTENERS.isEmpty() ) {
+            return;
+        }
+        for ( final Packet stanza : dropped ) {
+            for ( final DroppedStanzaListener listener : DROPPED_STANZA_LISTENERS ) {
+                try {
+                    listener.stanzaDropped( stanza );
+                } catch ( Exception e ) {
+                    // The stanza itself is not logged, as it can have private content.
+                    Log.warn( "A listener threw an exception when told that an unacknowledged '{}' stanza with ID '{}' of session {} was dropped.", stanza.getElement().getName(), stanza.getID(), session, e );
+                }
+            }
+        }
     }
 
     /**
@@ -1096,6 +1252,11 @@ public class RequestingStreamManager extends StreamManager
      * When the maximum number of unacknowledged stanzas was exceeded while the session was detached, the stream is
      * closed instead, after which the session closes as one that cannot be resumed.
      *
+     * When the stream was abandoned (see {@link #abandon()}) while the session was detached or being resumed, the new
+     * connection is closed instead, under the lock that guards the abandonment, so that an abandoned stream never
+     * carries on: nothing is sent on it, and the session closes as an abandoned one, which handles the stanzas that
+     * 'h' does not acknowledge without routing any of them again.
+     *
      * The caller validated 'h' (see {@link #validateOutboundAcknowledgement(long)}).
      *
      * @param serverAddress this server's bare-domain address, used to stamp delay information on stanzas sent again.
@@ -1113,6 +1274,14 @@ public class RequestingStreamManager extends StreamManager
                 return;
             }
             final Connection connection = session.getConnection();
+            if ( abandoned ) {
+                // Whoever abandoned the stream found the session without a connection to close, as it was being resumed.
+                Log.debug( "Closing resumed session {}, as its stream was abandoned before it was resumed. Nothing is sent on it.", session );
+                if ( connection != null ) {
+                    connection.close();
+                }
+                return;
+            }
             if ( !isEnabled() || connection == null ) {
                 Log.debug( "Not sending stanzas on resumed session {}, as Stream Management is not enabled ({}) or it has no connection ({}).", session, isEnabled(), connection );
                 return;
@@ -1156,19 +1325,23 @@ public class RequestingStreamManager extends StreamManager
         // OF-2425: Routed without holding the lock, as routing can deliver them to another session.
         if ( !notSentAgain.isEmpty() ) {
             final PacketRouter router = XMPPServer.getInstance().getPacketRouter();
+            final List<Packet> dropped = new ArrayList<>();
             for ( final UnacknowledgedStanzaQueue.Entry entry : notSentAgain ) {
                 final Packet packet = entry.getPacket();
                 try {
-                    final Packet error = createErrorResponse( packet );
+                    final Packet error = createErrorResponse( packet, serverAddress );
                     Log.trace( "Not sending unacknowledged '{}' stanza of type '{}' with ID '{}' of resumed session {} again, as it was sent again before. Returning it to its sender as an error: {}", packet.getElement().getName(), packet.getElement().attributeValue( "type" ), packet.getID(), session, error != null );
                     if ( error != null ) {
                         router.route( error );
+                    } else {
+                        dropped.add( packet );
                     }
                 } catch ( Exception e ) {
                     // The stanza itself is not logged, as it can have private content.
                     Log.warn( "Unable to return an unacknowledged '{}' stanza of type '{}' with ID '{}', of resumed session {}, to its sender.", packet.getElement().getName(), packet.getElement().attributeValue( "type" ), packet.getID(), session, e );
                 }
             }
+            tellOfDropped( dropped );
         }
     }
 

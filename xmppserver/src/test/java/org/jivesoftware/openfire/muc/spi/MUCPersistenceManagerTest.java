@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2025-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,10 @@ import org.xmpp.packet.Packet;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -218,5 +222,75 @@ public class MUCPersistenceManagerTest
 
         JiveGlobals.setProperty("xmpp.muc.loading.workers", "5");
         assertThat(MUCPersistenceManager.ROOM_LOADING_WORKERS.getValue(), is(5));
+    }
+
+    // =====================================
+    // Tests for parseFmucInboundNodes
+    // =====================================
+
+    /**
+     * Verifies that the rooms that may join a federated room are read back in the order in which they were stored, one
+     * on each line.
+     */
+    @Test
+    public void testParseFmucInboundNodesKeepsTheStoredOrder()
+    {
+        final Set<JID> result = MUCPersistenceManager.parseFmucInboundNodes("b@conference.example.org\na@conference.example.org\nc@rooms.example.com");
+
+        assertEquals(List.of(new JID("b@conference.example.org"), new JID("a@conference.example.org"), new JID("c@rooms.example.com")), new ArrayList<>(result),
+            "the permitted rooms must be read in the order in which they were stored, so that the admin console shows them as they were entered");
+    }
+
+    /**
+     * Verifies that an empty stored list (which permits no room) is read as an empty set, rather than failing the
+     * loading of the room.
+     */
+    @Test
+    public void testParseFmucInboundNodesReadsAnEmptyListAsAnEmptySet()
+    {
+        final Set<JID> result = MUCPersistenceManager.parseFmucInboundNodes("");
+
+        assertNotNull(result, "an empty stored list must not be read as 'unset'");
+        assertTrue(result.isEmpty(), "an empty stored list permits no room");
+    }
+
+    /**
+     * Verifies that blank lines, surrounding white space and lines that are not addresses are skipped, so that one bad
+     * line does not stop the room from loading.
+     */
+    @Test
+    public void testParseFmucInboundNodesSkipsBlankAndInvalidLines()
+    {
+        final Set<JID> result = MUCPersistenceManager.parseFmucInboundNodes("\n  a@conference.example.org \r\n\n@\nb@conference.example.org\n");
+
+        assertEquals(List.of(new JID("a@conference.example.org"), new JID("b@conference.example.org")), new ArrayList<>(result),
+            "blank and invalid lines must be skipped, and the valid addresses kept in order");
+    }
+
+    /**
+     * Verifies that a missing stored list stays unset.
+     */
+    @Test
+    public void testParseFmucInboundNodesReadsNullAsNull()
+    {
+        assertNull(MUCPersistenceManager.parseFmucInboundNodes(null), "a missing stored list must stay unset");
+    }
+
+    // =====================================
+    // Tests for the stored form of the permitted rooms
+    // =====================================
+
+    /**
+     * Verifies that an empty list of permitted rooms is stored as no value rather than as an empty string, so that a
+     * version of Openfire that reads an empty string as an error can still load the room.
+     */
+    @Test
+    public void emptyPermittedListIsStoredAsNull()
+    {
+        assertNull(MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>()), "an empty list must be stored as no value");
+        assertNull(MUCPersistenceManager.formatFmucInboundNodes(null), "an unset list must be stored as no value");
+        assertEquals("b@conference.example.org\na@conference.example.org",
+            MUCPersistenceManager.formatFmucInboundNodes(new LinkedHashSet<>(List.of(new JID("b@conference.example.org"), new JID("a@conference.example.org")))),
+            "a list with rooms is stored one on each line, in order");
     }
 }

@@ -119,6 +119,20 @@ public class MUCOccupant implements Cacheable, Externalizable {
     private JID reportedFmucJID;
 
     /**
+     * The bare address of the FMUC node (a room that is federated with the room that this occupant is in) through
+     * which this occupant is known, or null when no node is recorded. This value is kept in memory only.
+     */
+    private transient JID fmucNode;
+
+    /**
+     * True for an occupant known through an FMUC node that did not include the occupant's real address in the
+     * 'muc#user' item it announced: the room then does not show that address, so that a federated room never reveals
+     * more of a user than the room the user joined chose to. This value is kept in
+     * memory only.
+     */
+    private transient boolean fmucAddressWithheld;
+
+    /**
      * A cached value for the cache size of this instance.
      */
     private transient int cacheSize;
@@ -404,6 +418,50 @@ public class MUCOccupant implements Cacheable, Externalizable {
         return getReportedFmucAddress() != null;
     }
 
+    /**
+     * Returns the FMUC node (a room that is federated with the room that this occupant is in) through which this
+     * occupant is known.
+     *
+     * @return the bare address of the node, or null when no node is recorded for this occupant.
+     */
+    public JID getFmucNode() {
+        return fmucNode;
+    }
+
+    /**
+     * Records the FMUC node through which this occupant is known.
+     *
+     * @param fmucNode the bare address of the node, or null for none.
+     */
+    void setFmucNode( final JID fmucNode ) {
+        this.fmucNode = fmucNode;
+    }
+
+    /**
+     * Records whether the FMUC node through which this occupant is known withheld its real address, in which case the
+     * presence that the room shows for the occupant does not carry that address. The address is still known to the
+     * room (it is the user address of this occupant), as it is sent between nodes.
+     *
+     * @param withheld true when the node did not include the real address in the 'muc#user' item it announced.
+     */
+    void setFmucAddressWithheld( final boolean withheld ) {
+        synchronized (this) {
+            this.fmucAddressWithheld = withheld;
+            if (extendedInformation != null) {
+                calculateExtendedInformation();
+            }
+        }
+    }
+
+    /**
+     * Returns whether the FMUC node through which this occupant is known withheld its real address.
+     *
+     * @return true when the room does not show the real address of this occupant.
+     */
+    public boolean isFmucAddressWithheld() {
+        return fmucAddressWithheld;
+    }
+
     private void setRoleAddress(JID jid) {
         occupantJID = jid;
         // Set the new sender (and addressee) of the user presence in the room
@@ -443,6 +501,9 @@ public class MUCOccupant implements Cacheable, Externalizable {
      * example, because post-processing should not expose the modified 'to' address), then a copy of the original
      * stanza should be provided as an argument to this method.
      *
+     * Nothing is sent to an occupant that is known through another node of a federated room (XEP-0289): that
+     * occupant is reached through its node, and its real address is never sent anything from this room.
+     *
      * @param packet The packet to send
      * @see <a href="https://igniterealtime.atlassian.net/browse/OF-2163">issue OF-2163</a>
      */
@@ -460,11 +521,10 @@ public class MUCOccupant implements Cacheable, Externalizable {
         }
 
         if (this.isRemoteFmuc()) {
-            // Sending stanzas to individual occupants that are on remote FMUC nodes defeats the purpose of FMUC, which is to reduce message. This reduction is based on sending data just once, and have it 'fan out' on the remote node (as opposed to sending each occupant on that node a distinct stanza from this node).
-            Log.warn( "Sending data directly to an entity ({}) on a remote FMUC node. Instead of individual messages, we expect data to be sent just once (and be fanned out locally by the remote node).", this, new Throwable() );
-
-            // Check if stanza needs to be enriched with FMUC metadata.
-            augmentOutboundStanzaWithFMUCData(packet);
+            // An occupant known through another node of a federated room (XEP-0289) is not in this room: its real address
+            // is never sent anything from the room. What it needs reaches it through its node, which FMUC sends to.
+            Log.debug( "Not sending a stanza to occupant {}, which is known through another FMUC node: {}", this, packet.toXML() );
+            return;
         }
 
         packet.setTo(userJid);
@@ -488,7 +548,11 @@ public class MUCOccupant implements Cacheable, Externalizable {
      * If the provided stanza already contains an FMUC element with relevant data, this data is left unchanged.
      *
      * @param packet The stanza to augment
+     * @deprecated Nothing is sent to an occupant known through another FMUC node any more (see {@link #send(Packet)}),
+     * so Openfire no longer calls this; FMUC adds its own element to what it sends to another node. There is no
+     * replacement.
      */
+    @Deprecated(forRemoval = true, since = "5.2.0") // Remove in or after Openfire 5.3.0
     public void augmentOutboundStanzaWithFMUCData( @Nonnull Packet packet )
     {
         if ( !isRemoteFmuc() ) {
@@ -584,6 +648,13 @@ public class MUCOccupant implements Cacheable, Externalizable {
         ElementUtil.setProperty(extendedInformation, "x.item:jid", userJid.toString());
         ElementUtil.setProperty(extendedInformation, "x.item:affiliation", affiliation.toString());
         ElementUtil.setProperty(extendedInformation, "x.item:role", role.toString());
+        if (fmucAddressWithheld) {
+            // The FMUC node through which this occupant is known withheld its real address: it is not shown here.
+            final Element item = extendedInformation.element("item");
+            if (item != null && item.attribute("jid") != null) {
+                item.remove(item.attribute("jid"));
+            }
+        }
         updatePresence();
     }
 

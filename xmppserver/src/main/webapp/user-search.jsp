@@ -1,6 +1,6 @@
 <%--
   -
-  - Copyright (C) 2004-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -35,7 +35,6 @@
     // Get parameters
     boolean search = ParamUtils.getBooleanParameter(request,"search");
     String username = ParamUtils.getParameter(request,"username");
-    username = JID.escapeNode(username);
 
     // Handle a cancel
     if (request.getParameter("cancel") != null) {
@@ -48,7 +47,8 @@
     if (search) {
         User user = null;
         try {
-            user = webManager.getUserManager().getUser(username);
+            // OF-3402: Escape inside the try, so that a value that cannot be escaped is reported as not found.
+            user = webManager.getUserManager().getUser(JID.escapeNode(username));
         }
         catch (Exception e2) {
             errors.put("username","username");

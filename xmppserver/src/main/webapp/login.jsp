@@ -145,10 +145,15 @@
 
     if (login) {
         String loginUsername = username;
-        if (loginUsername != null) {
-            loginUsername = JID.escapeNode(loginUsername);
-        }
         try {
+            if (loginUsername != null) {
+                try {
+                    loginUsername = JID.escapeNode(loginUsername);
+                } catch (IllegalArgumentException e) {
+                    // OF-3402: Treat a username that cannot be escaped as a failed login, rather than producing an error page.
+                    throw new UnauthorizedException("Username '" + username + "' cannot be used in an XMPP address.", e);
+                }
+            }
             if (secret != null && nodeID != null) {
                 if (StringUtils.hash(AdminConsolePlugin.secret).equals(secret) && ClusterManager.isClusterMember(Base64.getUrlDecoder().decode(nodeID))) {
                     authToken = AuthToken.generateUserToken(loginUsername);
@@ -163,7 +168,14 @@
                     if (LoginLimitManager.getInstance().hasHitConnectionLimit(loginUsername, request.getRemoteAddr())) {
                         throw new UnauthorizedException("User '" + loginUsername +"' or address '" + request.getRemoteAddr() + "' has his login attempt limit.");
                     }
-                    if (!AdminManager.getInstance().isUserAdmin(loginUsername, true)) {
+                    final boolean isAdmin;
+                    try {
+                        isAdmin = AdminManager.getInstance().isUserAdmin(loginUsername, true);
+                    } catch (IllegalArgumentException e) {
+                        // OF-3402: Treat a username that cannot be used in an XMPP address as a failed login, rather than producing an error page.
+                        throw new UnauthorizedException("Username '" + username + "' cannot be used in an XMPP address.", e);
+                    }
+                    if (!isAdmin) {
                         throw new UnauthorizedException("User '" + loginUsername + "' not allowed to login.");
                     }
                     authToken = AuthFactory.authenticate(loginUsername, password);

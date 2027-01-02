@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2016 IgniteRealtime.org, 2017-2019 Ignite Realtime Foundation. All rights reserved
+ * Copyright (C) 2016 IgniteRealtime.org, 2017-2026 Ignite Realtime Foundation. All rights reserved
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,8 @@ import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.admin.AdminManager;
 import org.jivesoftware.util.ClassUtils;
 import org.jivesoftware.util.JiveGlobals;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.xmpp.packet.JID;
 
 import java.util.LinkedHashSet;
@@ -44,6 +46,8 @@ import java.util.Set;
  */
 public class AuthorizationBasedAuthProviderMapper implements AuthProviderMapper
 {
+    private static final Logger Log = LoggerFactory.getLogger( AuthorizationBasedAuthProviderMapper.class );
+
     /**
      * Name of the property of which the value is expected to be the classname of the AuthProvider which will serve the
      * administrative users.
@@ -101,7 +105,17 @@ public class AuthorizationBasedAuthProviderMapper implements AuthProviderMapper
     {
         // TODO add optional caching, to prevent retrieving the administrative users upon every invocation.
         final JID jid = XMPPServer.getInstance().createJID( username, null );
-        final boolean isAdmin = AdminManager.getAdminProvider().getAdmins().contains( jid );
+        boolean isAdmin;
+        try
+        {
+            isAdmin = AdminManager.getAdminProvider().getAdmins().contains( jid );
+        }
+        catch ( IllegalArgumentException e )
+        {
+            // OF-3402: An admin list that cannot be loaded must not stop users from being served. Treat the user as a non-admin.
+            Log.debug( "Unable to load the admins to choose the provider for '{}'; using the provider for non-admins: {}", username, e.getMessage() );
+            isAdmin = false;
+        }
 
         if ( isAdmin )
         {

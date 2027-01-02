@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2017-2019 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,9 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.AbstractCollection;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * Provides a view of an array of usernames as a Collection of User objects. If
  * any of the usernames cannot be loaded, they are transparently skipped when
@@ -28,6 +31,8 @@ import java.util.AbstractCollection;
  * @author Matt Tucker
  */
 public class UserCollection extends AbstractCollection<User> {
+
+    private static final Logger Log = LoggerFactory.getLogger(UserCollection.class);
 
     private String[] elements;
 
@@ -107,6 +112,10 @@ public class UserCollection extends AbstractCollection<User> {
                 }
                 catch (UserNotFoundException unfe) {
                     // Ignore.
+                }
+                catch (IllegalArgumentException e) {
+                    // OF-3402: Skip a user whose name cannot be used in an XMPP address, instead of failing the entire listing.
+                    Log.warn("Ignoring user '{}', as its username cannot be used in an XMPP address: {}", elements[currentIndex], e.getMessage());
                 }
                 if (element != null) {
                     return element;

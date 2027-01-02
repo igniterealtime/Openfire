@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2019-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2019-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,13 +17,25 @@ package  org.jivesoftware.openfire.ldap;
 
 import org.junit.jupiter.api.Test;
 
+import javax.naming.NamingEnumeration;
+import javax.naming.directory.BasicAttributes;
+import javax.naming.directory.SearchControls;
+import javax.naming.directory.SearchResult;
+import javax.naming.ldap.LdapContext;
 import javax.naming.ldap.LdapName;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests that verify the functionality of {@link LdapManager}.
@@ -169,5 +181,141 @@ public class LdapManagerTest
         // Verify result.
         assertNotNull( result );
         assertEquals( "(|(foo)(bar))", result );
+    }
+
+    /**
+     * Asserts that a value that cannot be used in an XMPP address does not count towards the range of results that is
+     * requested, so that the requested page holds the values that follow the skipped ones.
+     */
+    @Test
+    public void retrieveListDoesNotCountUnusableValuesTowardsRange() throws Exception
+    {
+        // Setup test fixture.
+        final Map<String, String> properties = new HashMap<>();
+        properties.put("ldap.host", "localhost");
+        properties.put("ldap.port", "389");
+        properties.put("ldap.baseDN", "dc=example,dc=org");
+        final LdapManager manager = spy(new LdapManager(properties));
+        final LdapContext ctx = mock(LdapContext.class);
+        doReturn(ctx).when(manager).getContext(any());
+        final NamingEnumeration<SearchResult> answer = searchResults("uid", " aaron", "bob", "carol", "dave");
+        when(ctx.search(anyString(), anyString(), any(SearchControls.class))).thenReturn(answer);
+
+        // Execute system under test.
+        final List<String> result = manager.retrieveList("uid", "(uid=*)", 1, 2, null, true);
+
+        // Verify result.
+        assertEquals(List.of("carol", "dave"), result, "Expected the value that cannot be used in an XMPP address to be left out, without taking up a place in the requested range.");
+    }
+
+    /**
+     * Asserts that a value that can be escaped, but that is still not a valid node part of an XMPP address (here: one
+     * that holds a tab), does not count towards the range of results that is requested.
+     */
+    @Test
+    public void retrieveListDoesNotCountValuesThatAreNotAValidNodeAfterEscapingTowardsRange() throws Exception
+    {
+        // Setup test fixture.
+        final Map<String, String> properties = new HashMap<>();
+        properties.put("ldap.host", "localhost");
+        properties.put("ldap.port", "389");
+        properties.put("ldap.baseDN", "dc=example,dc=org");
+        final LdapManager manager = spy(new LdapManager(properties));
+        final LdapContext ctx = mock(LdapContext.class);
+        doReturn(ctx).when(manager).getContext(any());
+        final NamingEnumeration<SearchResult> answer = searchResults("uid", "a\tb", "bob", "carol", "dave");
+        when(ctx.search(anyString(), anyString(), any(SearchControls.class))).thenReturn(answer);
+
+        // Execute system under test.
+        final List<String> result = manager.retrieveList("uid", "(uid=*)", 1, 2, null, true);
+
+        // Verify result.
+        assertEquals(List.of("carol", "dave"), result, "Expected the value with a tab to be left out, without taking up a place in the requested range.");
+    }
+
+    /**
+     * Asserts that an entry without the requested attribute does not count towards the range of results that is
+     * requested, and does not end the search.
+     */
+    @Test
+    public void retrieveListDoesNotCountEntriesWithoutAttributeTowardsRange() throws Exception
+    {
+        // Setup test fixture.
+        final Map<String, String> properties = new HashMap<>();
+        properties.put("ldap.host", "localhost");
+        properties.put("ldap.port", "389");
+        properties.put("ldap.baseDN", "dc=example,dc=org");
+        final LdapManager manager = spy(new LdapManager(properties));
+        final LdapContext ctx = mock(LdapContext.class);
+        doReturn(ctx).when(manager).getContext(any());
+        final NamingEnumeration<SearchResult> answer = searchResults("uid", null, "bob", "carol", "dave");
+        when(ctx.search(anyString(), anyString(), any(SearchControls.class))).thenReturn(answer);
+
+        // Execute system under test.
+        final List<String> result = manager.retrieveList("uid", "(cn=*)", 1, 2, null, true);
+
+        // Verify result.
+        assertEquals(List.of("carol", "dave"), result, "Expected the entry without the attribute to be left out, without taking up a place in the requested range or ending the search.");
+    }
+
+    /**
+     * Asserts that values in the alternate base DN that cannot be used in an XMPP address do not count towards the range
+     * of results that is requested, also when the range starts in the base DN.
+     */
+    @Test
+    public void retrieveListDoesNotCountUnusableValuesInAlternateBaseDNTowardsRange() throws Exception
+    {
+        // Setup test fixture.
+        final Map<String, String> properties = new HashMap<>();
+        properties.put("ldap.host", "localhost");
+        properties.put("ldap.port", "389");
+        properties.put("ldap.baseDN", "dc=example,dc=org");
+        properties.put("ldap.alternateBaseDN", "dc=example,dc=net");
+        final LdapManager manager = spy(new LdapManager(properties));
+        final LdapContext ctx = mock(LdapContext.class);
+        doReturn(ctx).when(manager).getContext(any());
+        final NamingEnumeration<SearchResult> baseAnswer = searchResults("uid", "anna", " aaron");
+        final NamingEnumeration<SearchResult> alternateAnswer = searchResults("uid", " bert", "c\td", "carol", "dave", "erik");
+        when(ctx.search(anyString(), anyString(), any(SearchControls.class))).thenReturn(baseAnswer, alternateAnswer);
+
+        // Execute system under test.
+        final List<String> result = manager.retrieveList("uid", "(uid=*)", 1, 2, null, true);
+
+        // Verify result.
+        assertEquals(List.of("carol", "dave"), result, "Expected the values that cannot be used in an XMPP address to be left out of both base DNs, without taking up a place in the requested range.");
+    }
+
+    /**
+     * Creates search results that each hold one value for the provided attribute.
+     *
+     * @param attribute the name of the attribute
+     * @param values the values, one per search result; a null value gives a result without the attribute
+     * @return the search results
+     */
+    private static NamingEnumeration<SearchResult> searchResults(final String attribute, final String... values)
+    {
+        final List<SearchResult> results = new ArrayList<>();
+        for (final String value : values) {
+            final BasicAttributes attributes = value == null ? new BasicAttributes() : new BasicAttributes(attribute, value);
+            results.add(new SearchResult("uid=" + value, null, attributes));
+        }
+        final Iterator<SearchResult> iterator = results.iterator();
+        return new NamingEnumeration<>()
+        {
+            @Override
+            public SearchResult next() { return iterator.next(); }
+
+            @Override
+            public boolean hasMore() { return iterator.hasNext(); }
+
+            @Override
+            public void close() {}
+
+            @Override
+            public boolean hasMoreElements() { return iterator.hasNext(); }
+
+            @Override
+            public SearchResult nextElement() { return iterator.next(); }
+        };
     }
 }

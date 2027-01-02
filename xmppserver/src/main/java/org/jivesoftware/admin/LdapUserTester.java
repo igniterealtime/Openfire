@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -124,7 +124,15 @@ public class LdapUserTester {
                 String username = (String) answer.next().getAttributes().get(
                         manager.getUsernameField()).get();
                 // Escape username and add to results.
-                usernames.add(JID.escapeNode(username));
+                try {
+                    final String escaped = JID.escapeNode(username);
+                    // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                    JID.nodeprep(escaped);
+                    usernames.add(escaped);
+                } catch (IllegalArgumentException e) {
+                    // OF-3402: Skip a username that cannot be escaped, instead of failing the entire test.
+                    Log.warn("Ignoring LDAP user '{}', as its username cannot be used in an XMPP address: {}", username, e.getMessage());
+                }
             }
             // Close the enumeration.
             answer.close();

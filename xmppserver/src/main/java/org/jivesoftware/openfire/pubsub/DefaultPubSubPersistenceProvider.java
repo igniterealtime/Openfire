@@ -16,6 +16,7 @@
 
 package org.jivesoftware.openfire.pubsub;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.jivesoftware.database.DbConnectionManager;
 import org.jivesoftware.database.DbConnectionManager.DatabaseType;
 import org.jivesoftware.openfire.XMPPServer;
@@ -554,12 +555,14 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
             rs = pstmt.executeQuery();
             
             Map<Node.UniqueIdentifier, Node.UniqueIdentifier> parentMappings = new HashMap<>();
+            final Set<Node.UniqueIdentifier> skippedNodes = new HashSet<>();
             
             // Rebuild loaded non-leaf nodes
             while(rs.next()) {
-                loadNode(serviceID, nodes, parentMappings, rs);
+                loadNode(serviceID, nodes, parentMappings, skippedNodes, rs);
             }
             DbConnectionManager.fastcloseStmt(rs, pstmt);
+            excludeDescendantsOfSkippedNodes(nodes, parentMappings, skippedNodes);
 
             if (nodes.isEmpty()) {
             	log.info("No nodes found in pubsub for service {}", service.getServiceID() );
@@ -653,11 +656,12 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
 			pstmt.setString(2, encodeNodeID(nodeIdentifier.getNodeId()));
 			rs = pstmt.executeQuery();
 			Map<Node.UniqueIdentifier, Node.UniqueIdentifier> parentMapping = new HashMap<>();
+			final Set<Node.UniqueIdentifier> skippedNodes = new HashSet<>();
 			
 			// Rebuild loaded non-leaf nodes
 			if (rs.next())
 			{
-				loadNode(nodeIdentifier.getServiceIdentifier(), nodes, parentMapping, rs);
+				loadNode(nodeIdentifier.getServiceIdentifier(), nodes, parentMapping, skippedNodes, rs);
 			}
 			DbConnectionManager.fastcloseStmt(rs, pstmt);
             Node.UniqueIdentifier parentId = parentMapping.get(nodeIdentifier);
@@ -672,7 +676,7 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
 				if (rs.next()) {
 					// Load the parent into the same nodes map, discarding any grandparent mapping
 					// as resolving the full ancestry chain is the responsibility of loadNodes(), not here.
-					loadNode(parentId.getServiceIdentifier(), nodes, new HashMap<>(), rs);
+					loadNode(parentId.getServiceIdentifier(), nodes, new HashMap<>(), skippedNodes, rs);
 				} else {
 					log.warn("Could not find parent node {} for node {}", parentId, nodeIdentifier);
 				}
@@ -681,6 +685,10 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
 				CollectionNode parent = (CollectionNode) nodes.get(parentId);
 				if (parent != null) {
 					nodes.get(nodeIdentifier).changeParent(parent);
+				} else if (skippedNodes.contains(parentId)) {
+					// OF-3402: Without its parent, a later save of the node would erase the stored relationship.
+					log.warn("Ignoring node {}, as its parent {} is not loaded.", nodeIdentifier, parentId);
+					nodes.remove(nodeIdentifier);
 				}
 			}
 				
@@ -754,12 +762,64 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
 		}
 	}
 
-    private void loadNode(PubSubService.UniqueIdentifier serviceId, Map<Node.UniqueIdentifier, Node> loadedNodes, Map<Node.UniqueIdentifier, Node.UniqueIdentifier> parentMappings, ResultSet rs) {
+    /**
+     * Removes the descendants of skipped nodes from the loaded nodes and from the parent mappings. Such a node is not
+     * installed: without its parent, a later save of the node would erase its stored relationship with that parent.
+     *
+     * @param loadedNodes the loaded nodes, from which the descendants are removed
+     * @param parentMappings the parent of each loaded node, from which the descendants are removed
+     * @param skippedNodes the nodes that were skipped while loading
+     */
+    @VisibleForTesting
+    static void excludeDescendantsOfSkippedNodes(Map<Node.UniqueIdentifier, Node> loadedNodes, Map<Node.UniqueIdentifier, Node.UniqueIdentifier> parentMappings, Set<Node.UniqueIdentifier> skippedNodes) {
+        final Set<Node.UniqueIdentifier> excluded = new HashSet<>(skippedNodes);
+        boolean added;
+        do {
+            added = false;
+            for (final Map.Entry<Node.UniqueIdentifier, Node.UniqueIdentifier> entry : parentMappings.entrySet()) {
+                if (excluded.contains(entry.getValue()) && excluded.add(entry.getKey())) {
+                    // OF-3402: Leave out the descendants of a skipped node, so that a save cannot erase their relationship.
+                    log.warn("Ignoring node {}, as its parent {} is not loaded.", entry.getKey(), entry.getValue());
+                    added = true;
+                }
+            }
+        } while (added);
+        loadedNodes.keySet().removeAll(excluded);
+        parentMappings.keySet().removeAll(excluded);
+    }
+
+    /**
+     * Creates a node from the current row of the result set, and adds it to the loaded nodes. A row whose creator is
+     * not a valid XMPP address is logged and skipped. A skipped node that has a parent is added to the skipped nodes, so
+     * that its descendants can be left out. A skipped node without a parent, such as a root collection node, is not
+     * added: leaving out all of its descendants would leave the service without nodes.
+     *
+     * @param serviceId the service that the node belongs to
+     * @param loadedNodes the nodes loaded so far, to which the node is added
+     * @param parentMappings the parent of each loaded node, to which the parent of the node is added
+     * @param skippedNodes the nodes skipped so far, to which the node is added when it is skipped and has a parent
+     * @param rs a result set positioned on a row of node data
+     */
+    @VisibleForTesting
+    void loadNode(PubSubService.UniqueIdentifier serviceId, Map<Node.UniqueIdentifier, Node> loadedNodes, Map<Node.UniqueIdentifier, Node.UniqueIdentifier> parentMappings, Set<Node.UniqueIdentifier> skippedNodes, ResultSet rs) {
         Node node;
         try {
             Node.UniqueIdentifier nodeId = new Node.UniqueIdentifier( serviceId, decodeNodeID(rs.getString(1)) );
             boolean leaf = rs.getInt(2) == 1;
-            JID creator = new JID(rs.getString(22));
+            final JID creator;
+            try {
+                creator = new JID(rs.getString(22));
+            } catch (IllegalArgumentException e) {
+                // OF-3402: Skip a node whose stored creator is not a valid XMPP address.
+                log.warn("Ignoring node {}, as its creator '{}' is not a valid XMPP address: {}", nodeId, rs.getString(22), e.getMessage());
+                if (rs.getString(5) != null) {
+                    skippedNodes.add(nodeId);
+                } else {
+                    // OF-3402: Keep the descendants of a skipped node without a parent, such as the root, so that the service keeps its nodes.
+                    log.debug("Not leaving out the descendants of node {}, as it has no parent.", nodeId);
+                }
+                return;
+            }
 
             String parent = decodeNodeID(rs.getString(5));
             if (parent != null) { // beware: 'empty string' is a valid node ID! OF-2084
@@ -862,7 +922,16 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
         }
     }
 
-    private void loadAffiliations(PubSubService.UniqueIdentifier serviceId, Map<Node.UniqueIdentifier, Node> nodes, ResultSet rs) {
+    /**
+     * Adds the affiliation in the current row of the result set to the node that it belongs to. A row that holds an
+     * address that is not a valid XMPP address is logged and skipped.
+     *
+     * @param serviceId the service that the nodes belong to
+     * @param nodes the loaded nodes
+     * @param rs a result set positioned on a row of affiliation data
+     */
+    @VisibleForTesting
+    void loadAffiliations(PubSubService.UniqueIdentifier serviceId, Map<Node.UniqueIdentifier, Node> nodes, ResultSet rs) {
         try {
             String nodeID = decodeNodeID(rs.getString(1));
             Node node = lookupNode(nodes, serviceId, nodeID);
@@ -870,7 +939,15 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
                 log.warn("Affiliations found for a non-existent node: {}", nodeID);
                 return;
             }
-            NodeAffiliate affiliate = new NodeAffiliate(node, new JID(rs.getString(2)));
+            final JID jid;
+            try {
+                jid = new JID(rs.getString(2));
+            } catch (IllegalArgumentException e) {
+                // OF-3402: Skip an affiliation whose stored address is not a valid XMPP address.
+                log.warn("Ignoring affiliation of '{}' with node {}, as it is not a valid XMPP address: {}", rs.getString(2), node.getUniqueIdentifier(), e.getMessage());
+                return;
+            }
+            NodeAffiliate affiliate = new NodeAffiliate(node, jid);
             affiliate.setAffiliation(NodeAffiliate.Affiliation.valueOf(rs.getString(3)));
             node.addAffiliate(affiliate);
         }
@@ -973,7 +1050,8 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
     }
 
     /**
-     * Loads a single subscription row from the result set and attaches it to the relevant node.
+     * Loads a single subscription row from the result set and attaches it to the relevant node. A row that holds an
+     * address that is not a valid XMPP address is logged and skipped.
      *
      * @param service the service whose nodes are being loaded. Used to look up the node in {@code nodes} and to
      *                determine properties of the service without resolving the service from the (possibly
@@ -981,7 +1059,8 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
      * @param nodes   the nodes loaded so far, keyed by their unique identifier.
      * @param rs      the result set, positioned on the subscription row to load.
      */
-    private void loadSubscriptions(PubSubService service, Map<Node.UniqueIdentifier, Node> nodes, ResultSet rs) {
+    @VisibleForTesting
+    void loadSubscriptions(PubSubService service, Map<Node.UniqueIdentifier, Node> nodes, ResultSet rs) {
         try {
             String nodeID = decodeNodeID(rs.getString(1));
             Node node = lookupNode(nodes, service.getUniqueIdentifier(), nodeID);
@@ -990,8 +1069,16 @@ public class DefaultPubSubPersistenceProvider implements PubSubPersistenceProvid
                 return;
             }
             String subID = rs.getString(2);
-            JID subscriber = new JID(rs.getString(3));
-            JID owner = new JID(rs.getString(4));
+            final JID subscriber;
+            final JID owner;
+            try {
+                subscriber = new JID(rs.getString(3));
+                owner = new JID(rs.getString(4));
+            } catch (IllegalArgumentException e) {
+                // OF-3402: Skip a subscription whose stored addresses are not valid XMPP addresses.
+                log.warn("Ignoring subscription {} of '{}' (owner '{}') to node {}, as it does not hold valid XMPP addresses: {}", subID, rs.getString(3), rs.getString(4), node.getUniqueIdentifier(), e.getMessage());
+                return;
+            }
             if (node.getAffiliate(owner) == null) {
                 log.warn("Subscription found for a non-existent affiliate: {} in node: {}", owner, node.getUniqueIdentifier());
                 return;

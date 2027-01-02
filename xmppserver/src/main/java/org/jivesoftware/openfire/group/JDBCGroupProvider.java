@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2023 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -193,20 +193,26 @@ public class JDBCGroupProvider extends AbstractGroupProvider {
                 String user = rs.getString(1);
                 if (user != null) {
                     JID userJID;
-                    if (user.contains("@")) {
-                        if ( !assumePersistedDataIsEscaped()) {
-                            // OF-1837: When the database does not hold escaped data, escape values before processing them further.
-                            final int splitIndex = user.lastIndexOf( "@" );
-                            final String node = user.substring( 0, splitIndex );
-                            userJID = new JID( JID.escapeNode( node ) + user.substring( splitIndex ) );
-                        } else {
-                            userJID = new JID(user);
+                    try {
+                        if (user.contains("@")) {
+                            if ( !assumePersistedDataIsEscaped()) {
+                                // OF-1837: When the database does not hold escaped data, escape values before processing them further.
+                                final int splitIndex = user.lastIndexOf( "@" );
+                                final String node = user.substring( 0, splitIndex );
+                                userJID = new JID( JID.escapeNode( node ) + user.substring( splitIndex ) );
+                            } else {
+                                userJID = new JID(user);
+                            }
                         }
-                    }
-                    else {
-                        // OF-1837: When the database does not hold escaped data, escape values before processing them further.
-                        final String processedNode = assumePersistedDataIsEscaped() ? user : JID.escapeNode( user );
-                        userJID = server.createJID(processedNode, null);
+                        else {
+                            // OF-1837: When the database does not hold escaped data, escape values before processing them further.
+                            final String processedNode = assumePersistedDataIsEscaped() ? user : JID.escapeNode( user );
+                            userJID = server.createJID(processedNode, null);
+                        }
+                    } catch (IllegalArgumentException e) {
+                        // OF-3402: Skip a member that cannot be represented as an XMPP address, instead of failing to load the group.
+                        Log.warn("Ignoring member '{}' of group '{}', as it cannot be used as an XMPP address: {}", user, groupName, e.getMessage());
+                        continue;
                     }
 
                     if (userJID.getResource() != null) {

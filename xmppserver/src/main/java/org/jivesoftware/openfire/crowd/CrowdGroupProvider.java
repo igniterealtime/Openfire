@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2012 Issa Gorissen <issa-gorissen@usa.net>, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2012 Issa Gorissen <issa-gorissen@usa.net>, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -121,7 +121,12 @@ public class CrowdGroupProvider extends AbstractGroupProvider {
             ArrayList<JID> results = new ArrayList<>();
 
             for (String username : users) {
-                results.add(server.createJID(username, null));
+                try {
+                    results.add(server.createJID(username, null));
+                } catch (IllegalArgumentException e) {
+                    // OF-3402: Skip a member that cannot be represented as an XMPP address, instead of failing to load the group.
+                    LOG.warn("Ignoring member '{}' of Crowd group '{}', as it cannot be used as an XMPP address: {}", username, groupName, e.getMessage());
+                }
             }
             
             groupMembershipCache.put(groupName, results);

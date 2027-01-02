@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -91,6 +91,20 @@ class LocalRoutingTable<R extends RoutableChannelHandler> {
     void removeRoute(DomainPair pair) {
         final RoutableChannelHandler removed = routes.remove(pair);
         Log.trace( "Remove local route '{}' (for pair: '{}') {}", removed == null ? "(null)" : removed.getAddress(), pair, removed != null ? "removed" : "not removed (was not present).");
+    }
+
+    /**
+     * Removes a route of a local {@link RoutableChannelHandler}, but only when the specified handler is the one that the
+     * route leads to.
+     *
+     * @param pair DomainPair associated to the route.
+     * @param route the handler that the route must lead to for it to be removed.
+     * @return true if the route was removed.
+     */
+    boolean removeRoute(DomainPair pair, R route) {
+        final boolean removed = routes.remove(pair, route);
+        Log.trace( "Remove local route '{}' (for pair: '{}') {}", route.getAddress(), pair, removed ? "removed" : "not removed (was not present, or leads elsewhere).");
+        return removed;
     }
 
     public void start() {

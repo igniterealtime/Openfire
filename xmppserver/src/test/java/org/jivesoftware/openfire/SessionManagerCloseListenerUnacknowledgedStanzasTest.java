@@ -93,6 +93,7 @@ public class SessionManagerCloseListenerUnacknowledgedStanzasTest
     public void setUp()
     {
         routingTable = mock(RoutingTable.class, withSettings().lenient());
+        doReturn(new ReentrantLock()).when(routingTable).getClientRouteLock(any(JID.class));
         packetRouter = mock(PacketRouter.class, withSettings().lenient());
         senderSessionRegisteredWhenRouted.clear();
         recipientRouteExistedWhenRouted.clear();

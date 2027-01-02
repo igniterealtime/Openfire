@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2007-2009 Jive Software, 2021-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2007-2009 Jive Software, 2021-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -54,7 +54,12 @@ public class ClientSessionTask extends RemoteSessionTask {
 
     Session getSession() {
         if (session == null) {
-            session = XMPPServer.getInstance().getRoutingTable().getClientRoute(address);
+            if (operation == Operation.removeDetached) {
+                // OF-3543: Not looked up by route, which can lead to a session on another cluster node that replaced the detached one.
+                session = XMPPServer.getInstance().getSessionManager().getDetachedClientSession(address);
+            } else {
+                session = XMPPServer.getInstance().getRoutingTable().getClientRoute(address);
+            }
         }
         return session;
     }

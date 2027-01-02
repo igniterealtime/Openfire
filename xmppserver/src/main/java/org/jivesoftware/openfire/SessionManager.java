@@ -52,6 +52,7 @@ import org.xmpp.packet.*;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.management.ObjectName;
+import java.io.Serializable;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,6 +90,19 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     private static final SystemProperty<Duration> BIND_CONFLICT_SERVICE_LOCK_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
         .setKey("xmpp.session.bind.conflict.lock-timeout")
         .setDefaultValue(Duration.ofSeconds(1))
+        .setMinValue(Duration.ZERO)
+        .setChronoUnit(ChronoUnit.MILLIS)
+        .setDynamic(true)
+        .build();
+
+    /**
+     * The maximum amount of time that resource binding waits for a session that is ending for the same full address to
+     * be removed, after which the bind is refused with a conflict. A bind waits only while at most half of the threads
+     * of the resource-binding pool do so: otherwise, it is refused at once when that session has not yet been removed.
+     */
+    private static final SystemProperty<Duration> BIND_ADDRESS_LOCK_TIMEOUT = SystemProperty.Builder.ofType(Duration.class)
+        .setKey("xmpp.session.bind.address.lock-timeout")
+        .setDefaultValue(Duration.ofSeconds(10))
         .setMinValue(Duration.ZERO)
         .setChronoUnit(ChronoUnit.MILLIS)
         .setDynamic(true)
@@ -142,6 +156,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     public static final String ISS_CACHE_NAME = "Incoming Server Session Info Cache";
     public static final String DOMAIN_SESSIONS_CACHE_NAME = "Sessions by Hostname"; // although it's "by domain" rather than "by hostname", changing the name would require changes in the Hazelcast plugin!
     public static final String C2S_INFO_CACHE_NAME = "Client Session Info Cache";
+    /**
+     * Name of the cache that provides the locks of full client addresses (see {@link #getAddressLock(JID)}). It holds no
+     * entries.
+     */
+    public static final String C2S_ADDRESS_LOCKS_CACHE_NAME = "Client Session Address Locks";
 
     public static final int NEVER_KICK = -1;
 
@@ -149,6 +168,12 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      * Key of the session data that holds the detached session that a bind of a resource to a session replaced.
      */
     private static final String REPLACED_DETACHED_SESSION = "openfire.bind.replaced-detached-session";
+
+    /**
+     * Key of the session data that holds the address of a detached session on another cluster node that the client of
+     * a session tried to resume, and that is to be ended once that session has bound a resource or has closed.
+     */
+    private static final String DEFERRED_DETACHED_TERMINATION = "openfire.resume.deferred-detached-termination";
 
     private XMPPServer server;
     private PacketRouter router;
@@ -178,6 +203,12 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      * @see #sessionInfoKeysByClusterNode which holds content added by cluster nodes other than the local node.
      */
     private Cache<String, ClientSessionInfo> sessionInfoCache;
+
+    /**
+     * Provides the locks of full client addresses. Nothing is stored in it, so that holding one of its locks never makes
+     * writes to a cache that holds data wait.
+     */
+    private Cache<String, Serializable> addressLocksCache;
 
     /**
      * A map that, for all nodes in the cluster except for the local one, tracks session jids of session infos.
@@ -265,6 +296,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     private ThreadPoolExecutor bindConflictExecutor;
 
     /**
+     * The number of binds that wait for the lock of their address.
+     */
+    private final AtomicInteger addressLockWaits = new AtomicInteger();
+
+    /**
      * Object name used to register delegate MBean (JMX) for the 'session-bind-conflict' thread pool executor.
      */
     private ObjectName bindConflictExecutorObjectName;
@@ -283,6 +319,11 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      * outgoing server session is chosen by the remote server, so that two sessions can have the same one (OF-2425).
      */
     private final Set<LocalSession> detachedSessions = ConcurrentHashMap.newKeySet();
+
+    /**
+     * The detached client sessions of {@link #detachedSessions} by their full address.
+     */
+    private final Map<JID, LocalClientSession> detachedClientSessionsByAddress = new ConcurrentHashMap<>();
 
     /**
      * Local session manager responsible for keeping sessions connected to this JVM that are not
@@ -353,6 +394,10 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      */
     public void addDetached(LocalSession localSession) {
         Log.trace( "Marking session '{}' ({}) as detached.", localSession.getAddress(), localSession.getStreamID() );
+        // Indexed before it is registered: a removal in between then finds it in both, or in neither.
+        if (localSession instanceof LocalClientSession clientSession && clientSession.getAddress() != null) {
+            detachedClientSessionsByAddress.put(clientSession.getAddress(), clientSession);
+        }
         this.detachedSessions.add(localSession);
     }
 
@@ -482,7 +527,7 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      *
      * @param session The (detached) session to be terminated.
      */
-    private synchronized void terminateDetachedClientSession(LocalSession session) {
+    private void terminateDetachedClientSession(LocalSession session) {
         if (!(session instanceof LocalClientSession clientSession)) {
             Log.trace("Silently ignoring a request to terminate a non LocalClientSession: {}", session);
             return;
@@ -494,32 +539,12 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         }
 
         // OF-1923 / OF-3318: Only close the session if it has not been replaced by another session for the same full JID.
-        if (isRouteOwner(clientSession)) {
-            try {
-                if ((clientSession.getPresence().isAvailable() || !clientSession.wasAvailable()) &&
-                    routingTable.hasClientRoute(session.getAddress())) {
-                    // Send an unavailable presence to the user's subscribers
-                    // Note: This gives us a chance to send an unavailable presence to the
-                    // entities that the user sent directed presences
-                    Presence presence = new Presence();
-                    presence.setType(Presence.Type.unavailable);
-                    presence.setFrom(session.getAddress());
-                    router.route(presence);
-                }
-            } finally {
-                try {
-                    // Remove the session
-                    removeSession(clientSession);
-                } finally {
-                    // OF-3442: Only once the session is removed are its unacknowledged stanzas routed like stanzas for an unavailable resource.
-                    session.getStreamManager().onClose(router, serverAddress);
-                }
-            }
-        } else {
-            // This could be the start of data state inconsistency. See OF-3044.
-            Log.warn("Not removing detached session '{}' ({}) that appears to have been replaced by another session.", session.getAddress(), session.getStreamID());
+        try {
+            // A detached session that was replaced is not removed. This could be the start of data state inconsistency (see OF-3044).
             // TODO investigate if the session should be removed (see OF-3320).
-            // OF-3442: The route is owned by the session that replaced this one, so this session's unacknowledged stanzas can be handled.
+            endClientSession(clientSession, clientSession.getPresence().isAvailable() || !clientSession.wasAvailable(), false);
+        } finally {
+            // OF-3442: Only once the session is removed, or found to be replaced, are its unacknowledged stanzas routed like stanzas for an unavailable resource.
             session.getStreamManager().onClose(router, serverAddress);
         }
     }
@@ -534,9 +559,26 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     public synchronized boolean removeDetached(LocalSession localSession) {
         if (this.detachedSessions.remove(localSession)) {
             Log.trace( "Removing detached session '{}' ({}).", localSession.getAddress(), localSession.getStreamID() );
+            if (localSession instanceof LocalClientSession clientSession && clientSession.getAddress() != null) {
+                detachedClientSessionsByAddress.remove(clientSession.getAddress(), clientSession);
+            }
             return true;
         }
         return false;
+    }
+
+    /**
+     * Returns the detached client session of this cluster node that has the provided full address, if there is one.
+     * Unlike a lookup in the routing table, this finds such a session also when another session, possibly on another
+     * cluster node, has taken the route for that address.
+     *
+     * @param address a full address.
+     * @return the detached client session with that address, or null when this cluster node has none.
+     */
+    @Nullable
+    public LocalClientSession getDetachedClientSession(@Nonnull final JID address)
+    {
+        return detachedClientSessionsByAddress.get(address);
     }
 
     /**
@@ -1021,12 +1063,26 @@ public class SessionManager extends BasicModule implements ClusterEventListener
      * the session unavailable means that the session is not eligible for receiving messages from
      * other clients.
      *
+     * <p>The route is left unchanged when another session has replaced this one for its address.
+     *
      * @param session the session that received an unavailable presence.
      */
     public void sessionUnavailable(LocalClientSession session) {
         if (routingTable != null && !session.getAddress().toBareJID().trim().isEmpty()) {
-            // Update route to unavailable session (anonymous or not)
-            routingTable.addClientRoute(session.getAddress(), session); // Note that _adding_ the route is not a typo, as previously assumed. See OF-2210 and OF-2012.
+            // Ownership is checked and the route updated under one lock, so that a replaced session cannot take back the route of the session that replaced it.
+            final Lock lock = routingTable.getClientRouteLock(session.getAddress());
+            lock.lock();
+            try {
+                final ClientSession current = routingTable.getClientRoute(session.getAddress());
+                if (current != null && !isSameSession(session, current)) {
+                    Log.debug("Not updating the route of '{}' for session {} that became unavailable, as {} has replaced it.", session.getAddress(), session.getStreamID(), describeSession(current));
+                    return;
+                }
+                // Update route to unavailable session (anonymous or not)
+                routingTable.addClientRoute(session.getAddress(), session); // Note that _adding_ the route is not a typo, as previously assumed. See OF-2210 and OF-2012.
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -1498,6 +1554,66 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     }
 
     /**
+     * Returns the lock of a full address, which keeps the end of a client session for that address apart from the
+     * binding of that address by another session. Unlike the lock of the route, it does not cover the other resources
+     * of the user. Take it before the lock of the route, never while holding that.
+     *
+     * @param address a full address.
+     * @return the lock of that address (never null).
+     */
+    @VisibleForTesting
+    Lock getAddressLock(@Nonnull final JID address)
+    {
+        // OF-3543: Not a lock of a cache that holds data: in a cluster, such a lock also makes writes of that key wait, also those of nodes that do not take this lock.
+        return addressLocksCache.getLock(address.toString());
+    }
+
+    /**
+     * Ends a client session: if it still owns the route for its address, routes an unavailable presence on its behalf,
+     * which informs the user's contacts and the entities that the session sent directed presence to, and removes it.
+     *
+     * <p>The lock of the address is held from that check until the session has been removed. A session that binds the
+     * same address meanwhile, which needs that lock, therefore takes the route only after this session is gone: the
+     * presence does not apply to that session, is sent before that session can send its own, and the route of this
+     * session no longer stands in its way. Other resources of the same user are not held up by this.
+     *
+     * @param session the session that is ending.
+     * @param sendPresence whether to route the unavailable presence when the session owns the route.
+     * @param removeWhenReplaced whether to remove the session also when another session replaced it for its address.
+     * @return true if the session owned the route for its address.
+     */
+    private boolean endClientSession(@Nonnull final LocalClientSession session, final boolean sendPresence, final boolean removeWhenReplaced)
+    {
+        final Lock lock = getAddressLock(session.getAddress());
+        lock.lock();
+        try {
+            final boolean owner = isRouteOwner(session);
+            try {
+                if (!owner) {
+                    // OF-3543: Expected when the client bound the same resource anew, possibly on another cluster node.
+                    Log.debug("Ending session '{}' ({}) was replaced by another session for its address: not sending unavailable presence for it{}.", session.getAddress(), session.getStreamID(), removeWhenReplaced ? "" : ", and not removing it");
+                } else if (sendPresence) {
+                    final Presence presence = new Presence();
+                    presence.setType(Presence.Type.unavailable);
+                    presence.setFrom(session.getAddress());
+                    try {
+                        router.route(presence);
+                    } catch (final RuntimeException e) {
+                        Log.warn("Unable to route the unavailable presence of ending session '{}' ({}).", session.getAddress(), session.getStreamID(), e);
+                    }
+                }
+            } finally {
+                if (owner || removeWhenReplaced) {
+                    removeSession(session);
+                }
+            }
+            return owner;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
      * Determines whether the supplied session currently owns the client route for its own address.
      *
      * @param session the session being evaluated (may be null).
@@ -1509,12 +1625,18 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         if (session == null) {
             return false;
         }
-        final ClientSession current = routingTable.getClientRoute(session.getAddress());
+        // Resource binding holds this lock while it replaces a session, so the answer reflects a replacement in progress.
+        final ClientSession current;
+        final Lock lock = routingTable.getClientRouteLock(session.getAddress());
+        lock.lock();
+        try {
+            current = routingTable.getClientRoute(session.getAddress());
+        } finally {
+            lock.unlock();
+        }
 
-        // Ownership is verified by comparing StreamID, replacing an earlier implementation that depended on object
-        // identity. Object identity would in fact be correct (as paths that use it are local-first even in a cluster,
-        // so it returns the very same local instance). The StreamID comparison is defensive hardening.
-        return current != null && Objects.equals(session.getStreamID(), current.getStreamID());
+        // Not decided by object identity: the route can lead to a session on another cluster node (OF-3543).
+        return current != null && isSameSession(session, current);
     }
 
     /**
@@ -1538,6 +1660,9 @@ public class SessionManager extends BasicModule implements ClusterEventListener
 
     /**
      * Removes a session.
+     * <p>
+     * A session derived from {@code fullJID} that is hosted on another cluster node is removed only when that node has
+     * left the cluster.
      *
      * @param session the session or null when session is derived from fullJID.
      * @param fullJID the address of the session.
@@ -1552,7 +1677,8 @@ public class SessionManager extends BasicModule implements ClusterEventListener
             return false;
         }
 
-        if (session == null) {
+        final boolean lookedUp = session == null;
+        if (lookedUp) {
             session = getSession(fullJID);
         }
 
@@ -1562,12 +1688,43 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         // route or mark it offline.
         // Ownership is captured before removal (the route still exists at this point). Bookkeeping (session_destroyed
         // dispatch) is still performed for stale sessions below, so they are not leaked.
-        final ClientSession current = (session == null) ? null : routingTable.getClientRoute(fullJID);
-        final boolean ownsRoute = current != null && Objects.equals(session.getStreamID(), current.getStreamID());
-        final boolean replacedByOther = current != null && !ownsRoute; // a route exists, owned by a different session
+        // Ownership is checked and the route removed under one lock: a session that replaces this one installs its route
+        // under that lock, and must not lose it to a check that was made before it did.
+        final ClientSession current;
+        final boolean ownsRoute;
+        final boolean removed;
+        final Lock routeLock = routingTable.getClientRouteLock(fullJID);
+        routeLock.lock();
+        try {
+            current = (session == null) ? null : routingTable.getClientRoute(fullJID);
+            if (current != null && lookedUp && session instanceof RemoteSession) {
+                // OF-3517: never ask a looked-up remote session for its stream ID: a node that has left removes it again, endlessly.
+                final NodeID lookedUpNode = ((RemoteSession) session).getNodeID();
+                final NodeID routeNode = (current instanceof RemoteSession) ? ((RemoteSession) current).getNodeID() : null; // null: a local session
+                if (!lookedUpNode.equals(routeNode)) {
+                    // OF-3318: the client has bound to this or another cluster node since. Leave that session and its route alone.
+                    Log.debug("Not removing {}: it was looked up as a session on cluster node {}, but its route now points to a session on {}.", fullJID, lookedUpNode, routeNode == null ? "this cluster node" : routeNode);
+                    return false;
+                }
+                if (CacheFactory.getClusterNodeInfo(routeNode.toByteArray()) != null) {
+                    // OF-3517: both reads name the same node when the client bound there before this call. Only a departed node's route is removed here.
+                    Log.debug("Not removing {}: its route points to a session on cluster node {}, which is still part of the cluster.", fullJID, routeNode);
+                    return false;
+                }
+                ownsRoute = true;
+            } else {
+                ownsRoute = current != null && isSameSession(session, current);
+            }
 
-        // Remove route to the removed session (anonymous or not), but only when this session owns it.
-        boolean removed = ownsRoute && routingTable.removeClientRoute(fullJID);
+            // Remove route to the removed session (anonymous or not), but only when this session owns it.
+            removed = ownsRoute && routingTable.removeClientRoute(fullJID);
+        } finally {
+            routeLock.unlock();
+        }
+        final boolean replacedByOther = current != null && !ownsRoute; // a route exists, owned by a different session
+        if (replacedByOther) {
+            Log.debug("Not removing the route of '{}' for closing session {}, as {} has replaced it.", fullJID, session.getStreamID(), describeSession(current));
+        }
 
         if (removed) {
             // Fire session event.
@@ -1603,11 +1760,43 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         }
 
         if (removed || preauth_removed) {
-            // Decrement the counter of user sessions
-            connectionsCounter.decrementAndGet();
+            // Decrement the counter of user sessions, which counts only the sessions of this cluster node (OF-3517).
+            if (!(session instanceof RemoteSession)) {
+                connectionsCounter.decrementAndGet();
+            }
             return true;
         }
         return false;
+    }
+
+    /**
+     * Checks whether two client sessions are the same session.
+     *
+     * <p>A session that is hosted by this cluster node is never the same as a session that is hosted by another one. That
+     * case is answered without a call to another cluster node.</p>
+     *
+     * @param session a client session.
+     * @param other another client session.
+     * @return true when both are the same session.
+     */
+    private static boolean isSameSession(@Nonnull final ClientSession session, @Nonnull final ClientSession other) {
+        if ((session instanceof RemoteSession) != (other instanceof RemoteSession)) {
+            return false;
+        }
+        return Objects.equals(session.getStreamID(), other.getStreamID());
+    }
+
+    /**
+     * Describes a client session for a log entry, without a call to another cluster node for a session that it hosts.
+     *
+     * @param session a client session.
+     * @return a short description of the session.
+     */
+    @Nonnull
+    private static String describeSession(@Nonnull final ClientSession session) {
+        return session instanceof RemoteSession remoteSession
+            ? "a session on cluster node " + remoteSession.getNodeID()
+            : "session " + session.getStreamID();
     }
 
     public int getConflictKickLimit() {
@@ -1678,8 +1867,53 @@ public class SessionManager extends BasicModule implements ClusterEventListener
             CacheFactory.doSynchronousClusterTask(new ClientSessionTask(desiredJid, RemoteSessionTask.Operation.removeDetached), true);
         }
 
+        // OF-3543: A session that is ending for this address holds this lock until it is removed, so that its unavailable presence cannot apply to the session bound here.
+        final Lock addressLock = getAddressLock(desiredJid);
+        final Duration addressLockTimeout = BIND_ADDRESS_LOCK_TIMEOUT.getValue();
+        boolean addressLockAcquired;
+        try {
+            addressLockAcquired = addressLock.tryLock();
+            if (!addressLockAcquired) {
+                // OF-3543: A bind that waits holds a thread of the bind pool, which refuses all binds when it has none left. Let at most half of it wait for address locks.
+                final int maxWaits = (bindConflictExecutor != null ? bindConflictExecutor.getMaximumPoolSize() : BIND_CONFLICT_SERVICE_MAX_POOL_SIZE.getValue()) / 2;
+                if (addressLockWaits.incrementAndGet() > maxWaits) {
+                    addressLockWaits.decrementAndGet();
+                    Log.debug("Rejecting bind of '{}' without waiting for its address lock, as {} other binds already wait for theirs.", desiredJid, maxWaits);
+                    return BindResult.CONFLICT;
+                }
+                try {
+                    addressLockAcquired = addressLock.tryLock(addressLockTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                } finally {
+                    addressLockWaits.decrementAndGet();
+                }
+            }
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Log.warn("Interrupted while acquiring the address lock for '{}'. Rejecting bind.", desiredJid);
+            return BindResult.CONFLICT;
+        }
+        if (!addressLockAcquired) {
+            Log.warn("Could not acquire the address lock for '{}' within {}, as a session for that address is still ending. Rejecting bind to preserve single-session-per-JID.", desiredJid, addressLockTimeout);
+            return BindResult.CONFLICT;
+        }
+        try {
+            return resolveConflictAndBindUnderAddressLock(session, authToken, resource, desiredJid, BIND_CONFLICT_SERVICE_LOCK_TIMEOUT.getValue());
+        } finally {
+            addressLock.unlock();
+        }
+    }
+
+    /**
+     * Performs the part of {@link #resolveConflictAndBind} that runs while the lock of the address is held: it takes the
+     * lock of the route, resolves any conflict and installs the route.
+     */
+    private BindResult resolveConflictAndBindUnderAddressLock(@Nonnull final LocalClientSession session,
+                                                              @Nonnull final AuthToken authToken,
+                                                              @Nonnull final String resource,
+                                                              @Nonnull final JID desiredJid,
+                                                              @Nonnull final Duration timeout)
+    {
         final Lock lock = routingTable.getClientRouteLock(desiredJid);
-        final Duration timeout = BIND_CONFLICT_SERVICE_LOCK_TIMEOUT.getValue();
 
         final boolean acquired;
         try {
@@ -1786,6 +2020,41 @@ public class SessionManager extends BasicModule implements ClusterEventListener
     }
 
     /**
+     * Arranges for any detached session for the provided address on other cluster nodes to be ended once the provided
+     * session has bound a resource, or has closed without binding one. Use this when the client of the provided session
+     * tried to resume such a session on this cluster node, which is not possible.
+     *
+     * <p>When the client binds the same resource, the detached session has been replaced by the time that it is ended,
+     * so that it ends without sending presence on behalf of the new session. In other cases, its unavailable presence is
+     * sent as usual.
+     *
+     * @param session the session of the client that tried to resume a session.
+     * @param address the full address of the session that the client tried to resume.
+     * @see #terminateDeferredDetachedSessions(LocalClientSession)
+     */
+    public void deferTerminationOfDetachedSessions(@Nonnull final LocalClientSession session, @Nonnull final JID address)
+    {
+        Log.debug("Ending any detached session of '{}' on other cluster nodes once session {} has bound a resource or has closed.", address, session.getStreamID());
+        session.setSessionData(DEFERRED_DETACHED_TERMINATION, address);
+    }
+
+    /**
+     * Asks the other cluster nodes to end any detached session for the address that was provided to
+     * {@link #deferTerminationOfDetachedSessions(LocalClientSession, JID)} for the provided session, if any. This does
+     * not wait for them to do so. Invoke this after a resource was bound to the session, or when it closes.
+     *
+     * @param session the session for which ending detached sessions on other cluster nodes may have been deferred.
+     */
+    public void terminateDeferredDetachedSessions(@Nonnull final LocalClientSession session)
+    {
+        if (!(session.removeSessionData(DEFERRED_DETACHED_TERMINATION) instanceof JID address)) {
+            return;
+        }
+        Log.debug("Asking other cluster nodes to end any detached session of '{}', as session {} has bound '{}' or is closing.", address, session.getStreamID(), session.getAddress());
+        CacheFactory.doClusterTask(new ClientSessionTask(address, RemoteSessionTask.Operation.removeDetached));
+    }
+
+    /**
      * Returns true if the specified address belongs to a preauthenticated session. Preauthenticated
      * sessions are only available to the local cluster node when running inside a cluster.
      *
@@ -1848,6 +2117,8 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         {
             final LocalClientSession session = (LocalClientSession) handback;
             Log.trace("onConnectionClosing invoked for session with address {} and streamID {}: isDetached={}, resume={}, currentConnection={}.", session.getAddress(), session.getStreamID(), session.isDetached(), session.getStreamManager().getResume(), session.getConnection());
+            // OF-3543: A session that closes without binding a resource can no longer replace the session that its client tried to resume.
+            terminateDeferredDetachedSessions(session);
 
             // A close notification can arrive for a connection that has since been superseded by a resumed session
             // (XEP-0198, traditional or inline SASL2): the old connection is closed deliberately as part of the
@@ -1876,23 +2147,15 @@ public class SessionManager extends BasicModule implements ClusterEventListener
             // can briefly exist for the same full JID - for example after a reconnect. Only one owns the route). Verifying
             // ownership (as terminateDetached() does for OF-1923) prevents sending unavailable presence for a live session
             // when a stale session closes.
-            result = result.thenRunAsync(() -> {
-                if ((session.getPresence().isAvailable() || !session.wasAvailable()) && isRouteOwner(session)) {
-                    // Send an unavailable presence to the user's subscribers. This gives us a chance to send an
-                    // unavailable presence to the entities that the user sent directed presences
-                    final Presence presence = new Presence();
-                    presence.setType(Presence.Type.unavailable);
-                    presence.setFrom(session.getAddress());
+            // Note that the session can't be removed before the unavailable presence has been sent (as session-provided data is used by the broadcast).
+            result = result.thenRunAsync(() -> endClientSession(session, session.getPresence().isAvailable() || !session.wasAvailable(), true));
 
-                    router.route(presence);
-                }
-            });
-
-            // In the completion stage remove the session (which means it'll be removed no matter if the previous stage had exceptions).
+            // In the completion stage, remove the session if the previous stage failed (which means it'll be removed no matter if that stage had exceptions).
             return result.whenComplete((v,t) -> {
                 try {
-                    // Note that the session can't be removed before the unavailable presence has been sent (as session-provided data is used by the broadcast).
-                    removeSession(session);
+                    if (t != null) {
+                        removeSession(session);
+                    }
                 } finally {
                     // OF-3442: Only once the session is removed are its unacknowledged stanzas routed like stanzas for an unavailable resource.
                     session.getStreamManager().onClose(router, serverAddress);
@@ -2118,6 +2381,7 @@ public class SessionManager extends BasicModule implements ClusterEventListener
         incomingServerSessionInfoCache = CacheFactory.createCache(ISS_CACHE_NAME);
         domainSessionsCache = CacheFactory.createCache(DOMAIN_SESSIONS_CACHE_NAME);
         sessionInfoCache = CacheFactory.createCache(C2S_INFO_CACHE_NAME);
+        addressLocksCache = CacheFactory.createCache(C2S_ADDRESS_LOCKS_CACHE_NAME);
 
         // Listen to cluster events
         ClusterManager.addListener(this, 15);

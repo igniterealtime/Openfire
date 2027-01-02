@@ -15,13 +15,11 @@
  */
 package org.jivesoftware.openfire.streammanagement;
 
+import org.jivesoftware.openfire.SessionManager;
 import org.jivesoftware.openfire.XMPPServer;
 import org.jivesoftware.openfire.auth.AuthToken;
 import org.jivesoftware.openfire.session.ClientSession;
-import org.jivesoftware.openfire.session.ClientSessionTask;
 import org.jivesoftware.openfire.session.LocalClientSession;
-import org.jivesoftware.openfire.session.RemoteSessionTask;
-import org.jivesoftware.util.cache.CacheFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.xmpp.packet.JID;
@@ -138,7 +136,8 @@ final class ClientResumption implements Resumption<LocalClientSession>
             Log.debug("Not able for client of '{}' to resume a session on this cluster node. No session was found for this client.", fullJid);
             if (StreamManager.LOCATION_TERMINATE_OTHERS_ENABLED.getValue()) {
                 // When the client tries to resume a connection on this host, it is unlikely to try other hosts. Remove any detached sessions living elsewhere in the cluster. (OF-2753)
-                CacheFactory.doClusterTask(new ClientSessionTask(fullJid, RemoteSessionTask.Operation.removeDetached));
+                // OF-3543: Only once the client has bound a resource, so that a session that it replaces ends without sending presence for it.
+                SessionManager.getInstance().deferTerminationOfDetachedSessions(session, fullJid);
             }
             return ResumeRequestValidationResult.failure(PacketError.Condition.item_not_found);
         }
@@ -147,7 +146,8 @@ final class ClientResumption implements Resumption<LocalClientSession>
             Log.debug("Not allowing a client of '{}' to resume a session on this cluster node. The session can only be resumed on the Openfire cluster node where the original session was connected.", fullJid);
             if (StreamManager.LOCATION_TERMINATE_OTHERS_ENABLED.getValue()) {
                 // When the client tries to resume a connection on this host, it is unlikely to try other hosts. Remove any detached sessions living elsewhere in the cluster. (OF-2753)
-                CacheFactory.doClusterTask(new ClientSessionTask(fullJid, RemoteSessionTask.Operation.removeDetached));
+                // OF-3543: Only once the client has bound a resource, so that a session that it replaces ends without sending presence for it.
+                SessionManager.getInstance().deferTerminationOfDetachedSessions(session, fullJid);
             }
             return ResumeRequestValidationResult.failure(PacketError.Condition.unexpected_request);
         }

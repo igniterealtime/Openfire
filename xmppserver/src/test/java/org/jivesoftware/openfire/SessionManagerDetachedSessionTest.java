@@ -49,6 +49,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -82,6 +83,7 @@ public class SessionManagerDetachedSessionTest
     public void setUp()
     {
         routingTable = mock(RoutingTable.class, withSettings().strictness(Strictness.LENIENT));
+        doReturn(new ReentrantLock()).when(routingTable).getClientRouteLock(any(JID.class));
         final PacketRouter packetRouter = mock(PacketRouter.class, withSettings().strictness(Strictness.LENIENT));
 
         final XMPPServer server = Fixtures.mockXMPPServer();

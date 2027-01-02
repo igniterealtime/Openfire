@@ -218,7 +218,12 @@ public class DbConnectionManager {
     public static Connection getTransactionConnection() throws SQLException {
         Connection con = getConnection();
         if (isTransactionsSupported()) {
-            con.setAutoCommit(false);
+            try {
+                con.setAutoCommit(false);
+            } catch (SQLException e) {
+                closeConnection(con);
+                throw e;
+            }
         }
         return con;
     }

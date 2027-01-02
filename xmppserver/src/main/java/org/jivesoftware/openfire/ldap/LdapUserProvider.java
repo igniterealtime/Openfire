@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2004-2008 Jive Software, 2016-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2004-2008 Jive Software, 2016-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -363,13 +363,27 @@ public class LdapUserProvider implements UserProvider {
         );
         if (manager.isFindUsersFromGroupsEnabled()) {
             userlist = userlist.stream()
-                .filter(user ->
-                    !GroupManager.getInstance().getGroups(
-                        XMPPServer.getInstance().createJID(user, null))
-                    .isEmpty())
+                .filter(this::isMemberOfAnyGroup)
                 .collect(Collectors.toList());
         }
         return new UserCollection(userlist.toArray(new String[userlist.size()]));
+    }
+
+    /**
+     * Checks whether a user is a member of at least one group. A user whose name cannot be used in an XMPP address is
+     * reported as not being a member.
+     *
+     * @param username the (escaped) username of the user.
+     * @return true if the user is a member of at least one group, otherwise false.
+     */
+    private boolean isMemberOfAnyGroup(final String username) {
+        try {
+            return !GroupManager.getInstance().getGroups(XMPPServer.getInstance().createJID(username, null)).isEmpty();
+        } catch (IllegalArgumentException e) {
+            // OF-3402: Skip a user whose name cannot be used in an XMPP address, instead of failing the entire search.
+            Log.warn("Ignoring user '{}', as its username cannot be used in an XMPP address: {}", username, e.getMessage());
+            return false;
+        }
     }
 
     @Override

@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2005-2008 Jive Software, 2017-2025 Ignite Realtime Foundation. All rights reserved.
+ * Copyright (C) 2005-2008 Jive Software, 2017-2026 Ignite Realtime Foundation. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -251,7 +251,16 @@ public class JDBCUserProvider implements UserProvider {
                     if (assumePersistedDataIsEscaped()) {
                         username = rs.getString(1);
                     } else {
-                        username = JID.escapeNode( rs.getString(1) );
+                        final String unescaped = rs.getString(1);
+                        try {
+                            username = JID.escapeNode( unescaped );
+                            // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                            JID.nodeprep( username );
+                        } catch (IllegalArgumentException e) {
+                            // OF-3402: Skip a username that cannot be escaped, instead of failing the entire listing.
+                            Log.warn("Ignoring user '{}', as its username cannot be used in an XMPP address: {}", unescaped, e.getMessage());
+                            continue;
+                        }
                     }
                     usernames.add(username);
                 }
@@ -268,7 +277,16 @@ public class JDBCUserProvider implements UserProvider {
                     if (assumePersistedDataIsEscaped()) {
                         username = rs.getString(1);
                     } else {
-                        username = JID.escapeNode( rs.getString(1) );
+                        final String unescaped = rs.getString(1);
+                        try {
+                            username = JID.escapeNode( unescaped );
+                            // OF-3402: escapeNode refuses only a leading or trailing space; nodeprep refuses the other names that cannot be used.
+                            JID.nodeprep( username );
+                        } catch (IllegalArgumentException e) {
+                            // OF-3402: Skip a username that cannot be escaped, instead of failing the entire listing.
+                            Log.warn("Ignoring user '{}', as its username cannot be used in an XMPP address: {}", unescaped, e.getMessage());
+                            continue;
+                        }
                     }
                     usernames.add(username);
                     count++;

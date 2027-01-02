@@ -1,6 +1,6 @@
 <%--
   -
-  - Copyright (C) 2004-2008 Jive Software, 2016-2025 Ignite Realtime Foundation. All rights reserved.
+  - Copyright (C) 2004-2008 Jive Software, 2016-2026 Ignite Realtime Foundation. All rights reserved.
   -
   - Licensed under the Apache License, Version 2.0 (the "License");
   - you may not use this file except in compliance with the License.
@@ -171,7 +171,14 @@
         String admin = request.getParameter("administrator");
         boolean isGroup = ParamUtils.getBooleanParameter(request, "isGroup", false);
         if (admin != null) {
-            admin = JID.escapeNode( admin );
+            try {
+                admin = JID.escapeNode( admin );
+            } catch (IllegalArgumentException e) {
+                // OF-3402: Report a value that cannot be escaped as an invalid administrator, rather than producing an error page.
+                admin = null;
+            }
+        }
+        if (admin != null) {
             if (ldap) {
                 // Try to verify that the username exists in LDAP
                 Map<String, String> settings = (Map<String, String>) session.getAttribute("ldapSettings");
